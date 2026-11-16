@@ -1,0 +1,17 @@
+{
+  "name": "tuma-functions",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check payment-pricing.js && node --check paychangu-verification.js && node --check runner-application.js && node --check didit-session.js && node --check didit-webhook.js",
+    "test": "node --test payment-pricing.test.js paychangu-verification.test.js public-runner-profile.test.js runner-application.test.js didit-session.test.js didit-webhook.test.js",
+    "test:emulator": "node --test runner-application.emulator.test.js didit-webhook.emulator.test.js runner-approval.emulator.test.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.0.0",
+    "firebase-functions": "^7.0.0"
+  }
+}

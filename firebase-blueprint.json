@@ -1,0 +1,124 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "TUMA user profile document keyed by Firebase UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "role": { "type": "string", "enum": ["customer", "runner", "operations_admin", "super_admin"] },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "accountStatus": { "type": "string", "enum": ["pending", "active", "suspended", "disabled"] },
+        "emailVerified": { "type": "boolean" },
+        "cityHub": { "type": "string" },
+        "preferredArea": { "type": "string" },
+        "language": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "role", "email", "accountStatus"]
+    },
+    "Task": {
+      "title": "TUMA Task",
+      "description": "Canonical errand and task lifecycle document",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "referenceCode": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "category": { "type": "string" },
+        "categoryTitle": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "cityHub": { "type": "string", "enum": ["Lilongwe", "Blantyre", "Zomba", "Mzuzu", "Other"] },
+        "preferredTime": { "type": "string" },
+        "urgency": { "type": "string", "enum": ["standard", "express", "same_day", "scheduled"] },
+        "estimatedFareMWK": { "type": "number" },
+        "paymentPreference": { "type": "string" },
+        "paymentStatus": { "type": "string" },
+        "hasItemBudget": { "type": "boolean" },
+        "itemBudgetMWK": { "type": "number" },
+        "assignedRunnerId": { "type": "string" },
+        "assignedRunnerName": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "request_received",
+            "runner_assigned",
+            "heading_to_pickup",
+            "in_progress",
+            "ready_for_handover",
+            "completed",
+            "cancelled"
+          ]
+        },
+        "failedPinAttempts": { "type": "number" },
+        "securityPinHash": { "type": "string" },
+        "securityPinVerificationMode": { "type": "string" },
+        "assignmentAudit": { "type": "object" },
+        "cancellationAudit": { "type": "object" },
+        "assignmentHistory": { "type": "array" },
+        "handoverOverrideAudit": { "type": "array" },
+        "clarification": { "type": "object" },
+        "clarificationStatus": { "type": "string", "enum": ["pending", "resolved"] },
+        "clarificationAudit": { "type": "array" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "referenceCode", "customerId", "category", "cityHub", "estimatedFareMWK", "status"]
+    },
+    "HandoverSecret": {
+      "title": "Task Handover Secret",
+      "description": "Isolated physical delivery security PIN secret",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string" },
+        "securityPin": { "type": "string", "minLength": 4, "maxLength": 6 },
+        "securityPinHash": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["taskId", "securityPin"]
+    },
+    "ClarificationAudit": {
+      "title": "Clarification Audit Entry",
+      "description": "Subcollection audit record for Operations clarification resolution or dismissal",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "taskId": { "type": "string" },
+        "action": { "type": "string", "enum": ["customer_response", "ops_resolution", "ops_dismissal"] },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["customer", "operations_admin", "super_admin", "admin"] },
+        "channel": { "type": "string", "enum": ["phone_call", "whatsapp", "radio", "in_app"] },
+        "notes": { "type": "string" },
+        "answer": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "taskId", "action", "actorUid", "actorRole", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profile documents"
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Canonical errand documents"
+    },
+    "/tasks/{taskId}/secrets/{secretId}": {
+      "schema": { "$ref": "#/entities/HandoverSecret" },
+      "description": "Isolated task handover secrets"
+    },
+    "/tasks/{taskId}/clarification_audits/{auditId}": {
+      "schema": { "$ref": "#/entities/ClarificationAudit" },
+      "description": "Operations clarification mediation subcollection audit logs"
+    }
+  }
+}

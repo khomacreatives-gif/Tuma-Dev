@@ -1,0 +1,609 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ==========================================
+    // 1. CORE AUTH & ROLE RESOLUTION HELPERS
+    // ==========================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function isAdmin() {
+      return isAuthenticated() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (getUserData().role in ['admin', 'operations_admin', 'super_admin']);
+    }
+
+    function isApprovedRunnerData(runnerData) {
+      return runnerData.role == 'runner' &&
+        runnerData.accountStatus == 'active' &&
+        runnerData.contactVerificationStatus == 'verified' &&
+        runnerData.identityVerificationStatus == 'approved' &&
+        runnerData.operationalApprovalStatus == 'approved';
+    }
+
+    function isRunner() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuthenticated() &&
+        exists(userPath) &&
+        isApprovedRunnerData(get(userPath).data);
+    }
+
+    function isEligibleRunnerProfile(runnerId, city) {
+      let runnerPath = /databases/$(database)/documents/users/$(runnerId);
+      return exists(runnerPath) &&
+        isEligibleRunnerForCityData(get(runnerPath).data, city);
+    }
+
+    function isEligibleRunnerForCityData(runnerData, city) {
+      return isApprovedRunnerData(runnerData) &&
+        runnerData.cityHub == city;
+    }
+
+    function isRunnerForCity(city) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuthenticated() &&
+        exists(userPath) &&
+        isEligibleRunnerForCityData(get(userPath).data, city);
+    }
+
+    // ==========================================
+    // 2. TASK DOMAIN HELPERS
+    // ==========================================
+
+    function isTaskCustomer(taskData) {
+      return isAuthenticated() && taskData.customerId == request.auth.uid;
+    }
+
+    function isAssignedRunner(taskData) {
+      return isAuthenticated() && ('assignedRunnerId' in taskData) && taskData.assignedRunnerId == request.auth.uid;
+    }
+
+    // Protection for write-once creation invariants
+    function immutableTaskFieldsUnchanged() {
+      return request.resource.data.id == resource.data.id &&
+             request.resource.data.referenceCode == resource.data.referenceCode &&
+             request.resource.data.customerId == resource.data.customerId &&
+             request.resource.data.createdAt == resource.data.createdAt &&
+             request.resource.data.category == resource.data.category &&
+             request.resource.data.cityHub == resource.data.cityHub &&
+             request.resource.data.pickup == resource.data.pickup &&
+             request.resource.data.destination == resource.data.destination &&
+             request.resource.data.estimatedFareMWK == resource.data.estimatedFareMWK &&
+             request.resource.data.fareBreakdown == resource.data.fareBreakdown &&
+             request.resource.data.hasItemBudget == resource.data.hasItemBudget &&
+             (!('itemBudgetMWK' in resource.data) || request.resource.data.itemBudgetMWK == resource.data.itemBudgetMWK) &&
+             (
+               (!('securityPinHash' in resource.data) && !('securityPinHash' in request.resource.data)) ||
+               ('securityPinHash' in resource.data && 'securityPinHash' in request.resource.data && request.resource.data.securityPinHash == resource.data.securityPinHash)
+             ) &&
+             !('securityPin' in request.resource.data);
+    }
+
+    // Permitted Customer Clarification Response (Phase 7C-4):
+    // Allows task customer to reply to a pending runner clarification during active errand stages.
+    // Strictly scoped: affects ONLY ['clarification', 'clarificationStatus', 'updatedAt'].
+    // Enforces nested immutability of runner question, notes, timestamp, and category.
+    function isCustomerClarificationResponse() {
+      let diff = request.resource.data.diff(resource.data).affectedKeys();
+      let oldClar = resource.data.clarification;
+      let newClar = request.resource.data.clarification;
+      return isAuthenticated() &&
+        resource.data.customerId == request.auth.uid &&
+        (resource.data.clarificationStatus == 'pending' || resource.data.clarificationStatus == 'awaiting_customer_response') &&
+        (resource.data.status == 'heading_to_pickup' || resource.data.status == 'in_progress') &&
+        diff.hasOnly(['clarification', 'clarificationStatus', 'updatedAt']) &&
+        request.resource.data.clarificationStatus == 'resolved' &&
+        'clarification' in resource.data &&
+        'clarification' in request.resource.data &&
+        newClar.status == 'resolved' &&
+        newClar.customerResponse is string &&
+        newClar.customerResponse.size() >= 1 &&
+        newClar.customerResponse.size() <= 500 &&
+        newClar.customerResponse.matches('.*[^ \t\r\n].*') &&
+        newClar.keys().hasAll(['id', 'category', 'categoryLabel', 'requestedAt', 'status', 'customerResponse']) &&
+        newClar.keys().hasOnly(['id', 'taskId', 'category', 'categoryLabel', 'runnerNote', 'requestedAt', 'status', 'customerResponse', 'customerRespondedAt', 'customerResponseChoice']) &&
+        newClar.id == oldClar.id &&
+        newClar.category == oldClar.category &&
+        newClar.categoryLabel == oldClar.categoryLabel &&
+        newClar.requestedAt == oldClar.requestedAt &&
+        (!('taskId' in oldClar) || newClar.taskId == oldClar.taskId) &&
+        (
+          (('runnerNote' in oldClar) && ('runnerNote' in newClar) && newClar.runnerNote == oldClar.runnerNote) ||
+          (!('runnerNote' in oldClar) && !('runnerNote' in newClar))
+        );
+    }
+
+    // Permitted Customer Updates:
+    // - Reviewing item spend & budget issues
+    // - Confirming physical delivery handover
+    // - Submitting post-completion feedback
+    // - Requesting operations support
+    // - Requesting task cancellation (or cancelling an unassigned request)
+    // NOTE: Clarification responses must go strictly through isCustomerClarificationResponse()
+    function isCustomerTaskUpdate() {
+      let diff = request.resource.data.diff(resource.data).affectedKeys();
+      return isTaskCustomer(resource.data) && (
+        diff.hasOnly([
+          'customerReviewedSpend', 'customerReviewedChange',
+          'budgetIssueReported', 'budgetIssueNote',
+          'handoverCustomerConfirmed', 'handoverStatus',
+          'rating', 'feedbackText', 'feedbackSubmitted',
+          'supportRequested', 'supportTicketId',
+          'cancellationReason', 'cancellationRequestedAt',
+          'updatedAt'
+        ]) ||
+        (resource.data.status == 'request_received' &&
+         request.resource.data.status == 'cancelled' &&
+         diff.hasOnly([
+           'status', 'cancelledAt', 'cancellationReason', 'cancellationRequestedAt', 'updatedAt'
+         ]))
+      );
+    }
+
+    // Permitted Runner Task Claim:
+    // Allows an active runner in the same cityHub to claim an unassigned task,
+    // moving it from 'request_received' to 'runner_assigned'
+    function isRunnerClaimTask() {
+      let diff = request.resource.data.diff(resource.data).affectedKeys();
+      return isRunnerForCity(resource.data.cityHub) &&
+        // Task must be available and unassigned
+        resource.data.status == 'request_received' &&
+        (!('assignedRunnerId' in resource.data) || resource.data.assignedRunnerId == null) &&
+        // Runner can only assign their own authenticated UID
+        request.resource.data.assignedRunnerId == request.auth.uid &&
+        // Target status must be runner_assigned
+        request.resource.data.status == 'runner_assigned' &&
+        diff.hasOnly([
+          'status',
+          'statusLabel',
+          'timeline',
+          'assignedRunnerId',
+          'assignedRunnerName',
+          'assignedRunnerPhone',
+          'assignedRunnerTransport',
+          'acceptedAt',
+          'updatedAt'
+        ]);
+    }
+
+    // Valid Runner Operational Status Transitions:
+    // runner_assigned -> heading_to_pickup -> in_progress -> ready_for_handover -> completed
+    function isValidRunnerStatusTransition(currentStatus, nextStatus) {
+      return (currentStatus == nextStatus) ||
+        (currentStatus == 'runner_assigned' && nextStatus == 'heading_to_pickup') ||
+        (currentStatus == 'heading_to_pickup' && nextStatus == 'in_progress') ||
+        (currentStatus == 'in_progress' && nextStatus == 'ready_for_handover') ||
+        (currentStatus == 'ready_for_handover' && nextStatus == 'completed');
+    }
+
+    // Permitted Runner Updates:
+    // - Updating operational lifecycle state & milestones
+    // - Logging in-flight item expenses & requesting reconciliation
+    // - Asking for in-flight clarification from customer
+    // - Handover verification attempts (PIN hash matching & event audit)
+    function isRunnerTaskUpdate() {
+      let diff = request.resource.data.diff(resource.data).affectedKeys();
+      return isAssignedRunner(resource.data) &&
+        // Runner CANNOT reassign task to another runner
+        request.resource.data.assignedRunnerId == resource.data.assignedRunnerId &&
+        // Validate status progression if status is updated
+        (!diff.contains('status') || isValidRunnerStatusTransition(resource.data.status, request.resource.data.status)) &&
+        diff.hasOnly([
+          'status',
+          'statusLabel',
+          'timeline',
+          'acceptedAt',
+          'completedAt',
+          'itemSpendRecord',
+          'reconciliationStatus',
+          'clarification',
+          'clarificationStatus',
+          'handoverStatus',
+          'handoverEvents',
+          'failedPinAttempts',
+          'updatedAt'
+        ]);
+    }
+
+    function isValidAssignmentHistoryAppend() {
+      let oldHist = resource.data.assignmentHistory;
+      let newHist = request.resource.data.assignmentHistory;
+      let oldSize = oldHist.size();
+      let newEntry = newHist[oldSize];
+      return newHist.size() == oldSize + 1 &&
+        newHist.hasAll(oldHist) &&
+        (oldSize == 0 || (newHist[0] == oldHist[0] && newHist[oldSize - 1] == oldHist[oldSize - 1])) &&
+        newEntry.actorUid == request.auth.uid &&
+        newEntry.newRunnerId == request.resource.data.assignedRunnerId &&
+        (!('assignedRunnerId' in resource.data) || resource.data.assignedRunnerId == null || newEntry.previousRunnerId == resource.data.assignedRunnerId) &&
+        newEntry.action in ['operations_reassignment', 'operations_assignment', 'runner_claim', 'initial_assignment'];
+    }
+
+    function isValidInitialAssignmentHistory() {
+      let newHist = request.resource.data.assignmentHistory;
+      let newEntry = newHist[newHist.size() - 1];
+      return newHist is list &&
+        newHist.size() >= 1 &&
+        newEntry.actorUid == request.auth.uid &&
+        newEntry.newRunnerId == request.resource.data.assignedRunnerId &&
+        (!('assignedRunnerId' in resource.data) || resource.data.assignedRunnerId == null || newEntry.previousRunnerId == resource.data.assignedRunnerId) &&
+        newEntry.action in ['operations_reassignment', 'operations_assignment', 'runner_claim', 'initial_assignment'];
+    }
+
+    function isValidHandoverOverrideAuditAppend() {
+      let oldAudit = resource.data.handoverOverrideAudit;
+      let newAudit = request.resource.data.handoverOverrideAudit;
+      let oldSize = oldAudit.size();
+      let newEntry = newAudit[oldSize];
+      return newAudit.size() == oldSize + 1 &&
+        newAudit.hasAll(oldAudit) &&
+        (oldSize == 0 || (newAudit[0] == oldAudit[0] && newAudit[oldSize - 1] == oldAudit[oldSize - 1])) &&
+        newEntry.actorUid == request.auth.uid &&
+        newEntry.action in ['override_complete', 'reset_attempts'] &&
+        (newEntry.action != 'override_complete' || (
+          newEntry.verificationMethod in ['verbal_recipient_confirmation', 'physical_dropoff_verified', 'emergency_customer_bypass'] &&
+          newEntry.customerConfirmed == true &&
+          request.resource.data.status == 'completed' &&
+          request.resource.data.handoverStatus == 'handover_confirmed' &&
+          request.resource.data.completedAt is string
+        )) &&
+        (newEntry.action != 'reset_attempts' || (
+          request.resource.data.status == 'ready_for_handover' &&
+          request.resource.data.handoverStatus == 'awaiting_runner_pin' &&
+          request.resource.data.failedPinAttempts == 0
+        ));
+    }
+
+    function isValidInitialHandoverOverrideAudit() {
+      let newAudit = request.resource.data.handoverOverrideAudit;
+      let newEntry = newAudit[0];
+      return newAudit is list &&
+        newAudit.size() == 1 &&
+        newEntry.actorUid == request.auth.uid &&
+        newEntry.action in ['override_complete', 'reset_attempts'] &&
+        (newEntry.action != 'override_complete' || (
+          newEntry.verificationMethod in ['verbal_recipient_confirmation', 'physical_dropoff_verified', 'emergency_customer_bypass'] &&
+          newEntry.customerConfirmed == true &&
+          request.resource.data.status == 'completed' &&
+          request.resource.data.handoverStatus == 'handover_confirmed' &&
+          request.resource.data.completedAt is string
+        )) &&
+        (newEntry.action != 'reset_attempts' || (
+          request.resource.data.status == 'ready_for_handover' &&
+          request.resource.data.handoverStatus == 'awaiting_runner_pin' &&
+          request.resource.data.failedPinAttempts == 0
+        ));
+    }
+
+    // Operations Clarification Mediation Audit Verification (Phase 7C-4 Subcollection Migration):
+    function isValidClarificationAuditDoc(incoming, taskId) {
+      let userRole = getUserData().role;
+      return incoming.keys().hasOnly(['id', 'taskId', 'action', 'actorUid', 'actorName', 'actorRole', 'channel', 'notes', 'answer', 'createdAt']) &&
+        incoming.taskId == taskId &&
+        incoming.actorUid == request.auth.uid &&
+        incoming.actorRole == userRole &&
+        userRole in ['operations_admin', 'super_admin', 'admin'] &&
+        incoming.action in ['ops_resolution', 'ops_dismissal'] &&
+        incoming.channel in ['phone_call', 'whatsapp', 'radio', 'in_app'] &&
+        incoming.actorName is string && incoming.actorName.size() >= 1 && incoming.actorName.size() <= 100 &&
+        incoming.notes is string && incoming.notes.size() >= 10 && incoming.notes.size() <= 500 &&
+        incoming.createdAt == request.time &&
+        (
+          (incoming.action == 'ops_resolution' &&
+           'answer' in incoming &&
+           incoming.answer is string &&
+           incoming.answer.size() >= 1 &&
+           incoming.answer.size() <= 500) ||
+          (incoming.action == 'ops_dismissal' &&
+           !('answer' in incoming))
+        );
+    }
+
+    function isValidTaskTransitionForAudit(taskId, action) {
+      let parentPath = /databases/$(database)/documents/tasks/$(taskId);
+      let preTask = get(parentPath).data;
+      let postTask = getAfter(parentPath).data;
+
+      return 
+        preTask.status in ['heading_to_pickup', 'in_progress'] &&
+        (preTask.clarificationStatus == 'pending' || preTask.clarificationStatus == 'awaiting_customer_response') &&
+        postTask.status == preTask.status &&
+        postTask.clarificationStatus == 'resolved' &&
+        postTask.clarification.status == 'resolved' &&
+        (action != 'ops_resolution' || (postTask.clarification.customerResponse == request.resource.data.answer)) &&
+        postTask.id == preTask.id &&
+        postTask.customerId == preTask.customerId;
+    }
+
+    function isAdminClarificationMediationUpdate() {
+      let diff = request.resource.data.diff(resource.data).affectedKeys();
+      return diff.hasOnly(['status', 'clarification', 'clarificationStatus', 'updatedAt']) &&
+        request.resource.data.status == resource.data.status &&
+        request.resource.data.clarificationStatus == 'resolved' &&
+        request.resource.data.clarification.status == 'resolved' &&
+        isAdmin();
+    }
+
+    // Permitted Operations Admin Updates:
+    // - Managing runner dispatch & assignment
+    // - Operational interventions, milestone overrides, dispute resolution
+    // - Controlled operations task cancellation with write-once audit trail (Phase 7C-1)
+    // - Controlled operations runner reassignment with append-only assignment history (Phase 7C-2)
+    // - Controlled operations handover lockout override with append-only audit trail (Phase 7C-3)
+    // - Controlled operations clarification mediation with append-only audit trail (Phase 7C-4)
+    function isAdminTaskUpdate() {
+      let diff = request.resource.data.diff(resource.data).affectedKeys();
+      return isAdmin() &&
+        (!diff.contains('assignedRunnerId') ||
+          !('assignedRunnerId' in request.resource.data) ||
+          request.resource.data.assignedRunnerId == null ||
+          isEligibleRunnerProfile(request.resource.data.assignedRunnerId, resource.data.cityHub)) &&
+        (!diff.contains('assignmentAudit') || (
+          (!('assignmentAudit' in resource.data) || resource.data.assignmentAudit == null) &&
+          request.resource.data.assignmentAudit.assignedByUid == request.auth.uid
+        )) &&
+        (!diff.contains('cancellationAudit') || (
+          (!('cancellationAudit' in resource.data) || resource.data.cancellationAudit == null) &&
+          request.resource.data.cancellationAudit.cancelledByUid == request.auth.uid
+        )) &&
+        (!diff.contains('assignmentHistory') || (
+          (!('assignmentHistory' in resource.data) && isValidInitialAssignmentHistory()) ||
+          (('assignmentHistory' in resource.data) &&
+             resource.data.assignmentHistory is list &&
+             request.resource.data.assignmentHistory is list &&
+             isValidAssignmentHistoryAppend())
+        )) &&
+        (!diff.contains('handoverOverrideAudit') || (
+          !diff.contains('assignedRunnerId') &&
+          !diff.contains('assignedRunnerName') &&
+          !diff.contains('assignedRunnerPhone') &&
+          !diff.contains('assignedRunnerTransport') &&
+          !diff.contains('assignmentHistory') &&
+          !diff.contains('cancellationAudit') &&
+          resource.data.status == 'ready_for_handover' &&
+          resource.data.handoverStatus == 'needs_ops_review' &&
+          resource.data.failedPinAttempts >= 3 &&
+          ((!('handoverOverrideAudit' in resource.data) && isValidInitialHandoverOverrideAudit()) ||
+           (('handoverOverrideAudit' in resource.data) &&
+             resource.data.handoverOverrideAudit is list &&
+             request.resource.data.handoverOverrideAudit is list &&
+             isValidHandoverOverrideAuditAppend()))
+        )) &&
+        (!diff.contains('handoverEvents') || (
+          !('handoverEvents' in resource.data) ||
+          (resource.data.handoverEvents is list &&
+           request.resource.data.handoverEvents is list &&
+           request.resource.data.handoverEvents.size() >= resource.data.handoverEvents.size() &&
+           request.resource.data.handoverEvents.hasAll(resource.data.handoverEvents))
+        )) &&
+        (request.resource.data.status != 'completed' || (
+          resource.data.status == 'completed' ||
+          (resource.data.status == 'ready_for_handover' &&
+           resource.data.handoverStatus == 'needs_ops_review' &&
+           resource.data.failedPinAttempts >= 3)
+        )) &&
+        diff.hasOnly([
+          'status',
+          'statusLabel',
+          'timeline',
+          'assignedRunnerId',
+          'assignedRunnerName',
+          'assignedRunnerPhone',
+          'assignedRunnerTransport',
+          'acceptedAt',
+          'completedAt',
+          'reconciliationStatus',
+          'clarification',
+          'clarificationStatus',
+          'supportRequested',
+          'supportTicketId',
+          'cancellationReason',
+          'cancellationRequestedAt',
+          'cancelledAt',
+          'handoverStatus',
+          'handoverEvents',
+          'failedPinAttempts',
+          'itemSpendRecord',
+          'assignmentAudit',
+          'cancellationAudit',
+          'assignmentHistory',
+          'handoverOverrideAudit',
+          'updatedAt'
+        ]);
+    }
+
+    // ==========================================
+    // 3. COLLECTION RULES
+    // ==========================================
+
+    // Users Collection
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
+      
+      allow create: if isOwner(userId) &&
+        request.resource.data.uid == userId &&
+        request.resource.data.role in ['customer', 'runner'] &&
+        (
+          (request.resource.data.role == 'customer' &&
+            request.resource.data.accountStatus == 'active') ||
+          (request.resource.data.role == 'runner' &&
+            request.resource.data.accountStatus == 'pending' &&
+            (!('contactVerificationStatus' in request.resource.data) ||
+              request.resource.data.contactVerificationStatus == 'pending') &&
+            (!('identityVerificationStatus' in request.resource.data) ||
+              request.resource.data.identityVerificationStatus == 'not_started') &&
+            (!('operationalApprovalStatus' in request.resource.data) ||
+              request.resource.data.operationalApprovalStatus == 'pending'))
+        );
+
+      allow update: if isAuthenticated() && (
+        (isOwner(userId) && 
+         request.resource.data.role == resource.data.role &&
+         request.resource.data.accountStatus == resource.data.accountStatus &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'fullName', 'phoneNumber', 'cityHub', 'preferredArea', 'language',
+           'publicDisplayName', 'publicBio', 'avatarUrl', 'transportMethod', 'updatedAt'
+         ]))
+      );
+
+      allow delete: if false;
+    }
+
+    // Tasks Collection
+    match /tasks/{taskId} {
+      // Document Read (single document):
+      // - Customer who created the task
+      // - Runner assigned to the task
+      // - Active Runner in the same cityHub discovering unassigned task (status == 'request_received')
+      // - Operations Admin
+      allow get: if isAuthenticated() && (
+        resource.data.customerId == request.auth.uid ||
+        resource.data.assignedRunnerId == request.auth.uid ||
+        (
+          resource.data.status == 'request_received' &&
+          isRunnerForCity(resource.data.cityHub)
+        ) ||
+        isAdmin()
+      );
+
+      // List Query:
+      // Validates that every document returned matches customer ownership, runner assignment,
+      // available errand status strictly constrained to the runner's verified cityHub, or administrative access.
+      allow list: if isAuthenticated() && (
+        resource.data.customerId == request.auth.uid ||
+        resource.data.assignedRunnerId == request.auth.uid ||
+        (
+          resource.data.status == 'request_received' &&
+          isRunnerForCity(resource.data.cityHub)
+        ) ||
+        isAdmin()
+      );
+
+      // Task Creation:
+      // - Customers can create their own task (customerId == auth.uid) with initial status 'request_received'
+      // - No runner can be pre-assigned on creation
+      // - Plaintext PIN is strictly forbidden from the task document
+      // - Operations admin can create a task on behalf of a customer
+      allow create: if isAuthenticated() && (
+        (
+          request.resource.data.customerId == request.auth.uid &&
+          request.resource.data.status == 'request_received' &&
+          (!('assignedRunnerId' in request.resource.data) || request.resource.data.assignedRunnerId == null) &&
+          !('securityPin' in request.resource.data) &&
+          !('clarificationAudit' in request.resource.data) &&
+          request.resource.data.keys().hasAll(['id', 'referenceCode', 'customerId', 'category', 'cityHub', 'estimatedFareMWK', 'status'])
+        ) ||
+        (
+          isAdmin() &&
+          request.resource.data.customerId is string &&
+          !('securityPin' in request.resource.data) &&
+          !('clarificationAudit' in request.resource.data) &&
+          request.resource.data.keys().hasAll(['id', 'referenceCode', 'customerId', 'category', 'cityHub', 'estimatedFareMWK', 'status'])
+        )
+      );
+
+      // Task Updates:
+      // Strictly enforces immutability of creation parameters, financial figures, and identity.
+      // Modifiable fields are partitioned into strictly delineated role actions.
+      allow update: if isAuthenticated() && (
+        (isAdmin() && (
+          isAdminClarificationMediationUpdate() ||
+          (immutableTaskFieldsUnchanged() && isAdminTaskUpdate())
+        )) ||
+        (!isAdmin() &&
+          immutableTaskFieldsUnchanged() &&
+          (
+            isCustomerClarificationResponse() ||
+            isCustomerTaskUpdate() ||
+            isRunnerClaimTask() ||
+            isRunnerTaskUpdate()
+          ))
+      );
+
+      // Task Deletion:
+      // Customers and runners CANNOT delete tasks (auditing & financial record integrity).
+      // Only operations administrators can delete documents.
+      allow delete: if isAdmin();
+
+      // Isolated Handover Secrets Subcollection
+      // Document ID: /tasks/{taskId}/secrets/{secretId} (typically 'handover')
+      // CRITICAL: RUNNERS ARE STRICTLY FORBIDDEN FROM READING OR WRITING THIS SUBCOLLECTION.
+      match /secrets/{secretId} {
+        allow read: if isAuthenticated() && (
+          (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+           get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid) ||
+          isAdmin()
+        );
+
+        allow create: if isAuthenticated() && (
+          (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+           get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid) ||
+          isAdmin()
+        );
+
+        allow update, delete: if isAdmin();
+      }
+
+      // Clarification Audits Subcollection (Phase 7C-4 Migration)
+      match /clarification_audits/{auditId} {
+        allow read: if isAuthenticated() && (
+          (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+           get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid) ||
+          (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+           get(/databases/$(database)/documents/tasks/$(taskId)).data.assignedRunnerId == request.auth.uid) ||
+          isAdmin()
+        );
+
+        allow create: if isAuthenticated() &&
+          isAdmin() &&
+          isValidClarificationAuditDoc(request.resource.data, taskId) &&
+          isValidTaskTransitionForAudit(taskId, request.resource.data.action);
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Support Tickets Collection
+    match /support_tickets/{ticketId} {
+      allow read: if isAuthenticated() && (
+        resource.data.createdBy == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated() && (
+        request.resource.data.createdBy == request.auth.uid ||
+        isAdmin()
+      );
+      allow update: if isAuthenticated() && (
+        (resource.data.createdBy == request.auth.uid && request.resource.data.createdBy == resource.data.createdBy) ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Diagnostic health check collection for connectivity verification
+    match /_health_check/{checkId} {
+      allow read, write, delete: if true;
+    }
+
+    // ==========================================
+    // 4. GLOBAL DEFAULT DENY
+    // ==========================================
+    // Replaces all broad catch-all prototype permissions.
+    // Unmatched paths are denied by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
+
