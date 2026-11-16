@@ -11,7 +11,7 @@ import { CoverageSection } from './components/sections/CoverageSection';
 import { CtaSection } from './components/sections/CtaSection';
 
 import type { TrustCentreTab } from './components/modals/TrustCentreModal';
-import { TaskCategory, TaskUrgency, Task } from './types';
+import { TaskCategory, TaskUrgency, Task, OnlineServiceListing } from './types';
 
 // Performance Optimization: Lazy-load modal overlays to drastically reduce initial bundle size for low-data conditions
 const HireRunnerModal = lazy(() =>
@@ -53,6 +53,15 @@ const AuthModal = lazy(() =>
 const HowItWorksView = lazy(() =>
   import('./components/views/HowItWorksView').then((m) => ({ default: m.HowItWorksView }))
 );
+const OnlineServiceCatalogueView = lazy(() =>
+  import('./components/portals/OnlineServiceCatalogueView').then((m) => ({ default: m.OnlineServiceCatalogueView }))
+);
+const OnlineProviderApplyModal = lazy(() =>
+  import('./components/modals/OnlineProviderApplyModal').then((m) => ({ default: m.OnlineProviderApplyModal }))
+);
+const OnlineServiceDetailModal = lazy(() =>
+  import('./components/modals/OnlineServiceDetailModal').then((m) => ({ default: m.OnlineServiceDetailModal }))
+);
 
 export function App() {
   const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
@@ -73,6 +82,10 @@ export function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [authModalRole, setAuthModalRole] = useState<'customer' | 'runner'>('customer');
+  const [activeDivision, setActiveDivision] = useState<'local' | 'online'>('local');
+  const [isOnlineProviderApplyOpen, setIsOnlineProviderApplyOpen] = useState(false);
+  const [selectedOnlineListing, setSelectedOnlineListing] = useState<OnlineServiceListing | null>(null);
+  const [isOnlineDetailOpen, setIsOnlineDetailOpen] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
@@ -130,49 +143,82 @@ export function App() {
         onOpenMyTuma={() => setIsWorkspaceChoiceOpen(true)}
         onOpenAuthModal={(mode, role) => handleOpenAuthModal(mode, role)}
         onOpenHowItWorks={() => setIsHowItWorksOpen(true)}
+        onOpenOnlineServices={() => setActiveDivision('online')}
       />
+
+      {/* Division Switcher Banner if in Online Mode */}
+      {activeDivision === 'online' && (
+        <div className="bg-slate-900 text-white px-4 py-3 border-b border-slate-800 flex items-center justify-between text-sm">
+          <div className="max-w-7xl mx-auto flex items-center justify-between w-full px-4">
+            <span className="flex items-center gap-2 font-medium">
+              <span className="w-2.5 h-2.5 rounded-full bg-purple-400 animate-pulse"></span>
+              Currently viewing: <strong className="text-purple-300">TUMA Online Services Marketplace</strong>
+            </span>
+            <button
+              onClick={() => setActiveDivision('local')}
+              className="text-xs bg-white/10 hover:bg-white/20 px-3 py-1.5 rounded-xl transition text-slate-200 font-semibold cursor-pointer"
+            >
+              Switch to Local Errands & Deliveries
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Landing Page Content */}
       <main className="flex-1 w-full">
-        {/* 1. Hero Section */}
-        <HeroSection
-          onOpenHireModal={handleOpenHireModal}
-          onOpenApplyModal={() => setIsApplyModalOpen(true)}
-          onOpenEstimatorModal={() => setIsEstimatorModalOpen(true)}
-          onOpenRunnerDemo={() => setActivePortalModal('runner')}
-          onOpenTrackModal={() => handleOpenTracking()}
-          onOpenHowItWorks={() => setIsHowItWorksOpen(true)}
-        />
+        {activeDivision === 'online' ? (
+          <Suspense fallback={<div className="py-24 text-center text-slate-500">Loading TUMA Online Services...</div>}>
+            <OnlineServiceCatalogueView
+              onOpenApplyModal={() => setIsOnlineProviderApplyOpen(true)}
+              onSelectListing={(listing) => {
+                setSelectedOnlineListing(listing);
+                setIsOnlineDetailOpen(true);
+              }}
+            />
+          </Suspense>
+        ) : (
+          <>
+            {/* 1. Hero Section */}
+            <HeroSection
+              onOpenHireModal={handleOpenHireModal}
+              onOpenApplyModal={() => setIsApplyModalOpen(true)}
+              onOpenEstimatorModal={() => setIsEstimatorModalOpen(true)}
+              onOpenRunnerDemo={() => setActivePortalModal('runner')}
+              onOpenTrackModal={() => handleOpenTracking()}
+              onOpenHowItWorks={() => setIsHowItWorksOpen(true)}
+            />
 
-        {/* 2. Clear How TUMA Works Section */}
-        <HowItWorksSection
-          onOpenHireModal={() => handleOpenHireModal()}
-          onOpenApplyModal={() => setIsApplyModalOpen(true)}
-          onOpenRunnerDemo={() => setActivePortalModal('runner')}
-        />
+            {/* 2. Clear How TUMA Works Section */}
+            <HowItWorksSection
+              onOpenHireModal={() => handleOpenHireModal()}
+              onOpenApplyModal={() => setIsApplyModalOpen(true)}
+              onOpenRunnerDemo={() => setActivePortalModal('runner')}
+            />
 
-        {/* 3. Errand Categories & Services Section */}
-        <ServicesSection
-          onSelectCategory={(cat) => handleOpenHireModal(cat)}
-        />
+            {/* 3. Errand Categories & Services Section */}
+            <ServicesSection
+              onSelectCategory={(cat) => handleOpenHireModal(cat)}
+            />
 
-        {/* 4. Why Tuma Section (Trust vs Informal Courier comparison) */}
-        <WhyTumaSection />
+            {/* 4. Why Tuma Section (Trust vs Informal Courier comparison) */}
+            <WhyTumaSection />
 
-        {/* 5. Safety & 4-Step Verification Protocol */}
-        <SafetyVerificationSection 
-          onOpenTrustCentre={(tab) => handleOpenTrustCentre(tab)}
-        />
+            {/* 5. Safety & 4-Step Verification Protocol */}
+            <SafetyVerificationSection 
+              onOpenTrustCentre={(tab) => handleOpenTrustCentre(tab)}
+            />
 
-        {/* 6. Malawi City Coverage (Lilongwe, Blantyre, Zomba, Mzuzu) */}
-        <CoverageSection />
+            {/* 6. Malawi City Coverage (Lilongwe, Blantyre, Zomba, Mzuzu) */}
+            <CoverageSection />
 
-        {/* 7. Call-to-Action Section */}
-        <CtaSection
-          onOpenHireModal={() => handleOpenHireModal()}
-          onOpenApplyModal={() => setIsApplyModalOpen(true)}
-          onOpenRunnerDemo={() => setActivePortalModal('runner')}
-        />
+            {/* 7. Call-to-Action Section */}
+            <CtaSection
+              onOpenHireModal={() => handleOpenHireModal()}
+              onOpenApplyModal={() => setIsApplyModalOpen(true)}
+              onOpenRunnerDemo={() => setActivePortalModal('runner')}
+            />
+          </>
+        )}
       </main>
 
       {/* Footer */}
@@ -334,6 +380,27 @@ export function App() {
             onClose={() => setIsHowItWorksOpen(false)}
             onOpenHireModal={(cat) => handleOpenHireModal(cat)}
             onOpenApplyModal={() => setIsApplyModalOpen(true)}
+          />
+        )}
+
+        {isOnlineProviderApplyOpen && (
+          <OnlineProviderApplyModal
+            isOpen={isOnlineProviderApplyOpen}
+            onClose={() => setIsOnlineProviderApplyOpen(false)}
+            onSuccess={() => {
+              alert('Online provider application submitted successfully!');
+            }}
+          />
+        )}
+
+        {isOnlineDetailOpen && selectedOnlineListing && (
+          <OnlineServiceDetailModal
+            listing={selectedOnlineListing}
+            isOpen={isOnlineDetailOpen}
+            onClose={() => {
+              setIsOnlineDetailOpen(false);
+              setSelectedOnlineListing(null);
+            }}
           />
         )}
       </Suspense>

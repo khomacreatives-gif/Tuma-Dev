@@ -876,6 +876,190 @@ export interface RunnerTaskNoteDraft {
 }
 
 // ==========================================
+// TUMA ONLINE SERVICES (STAGE 5)
+// ==========================================
+
+export type OnlineProviderApplicationStatus = 'draft' | 'submitted' | 'under_review' | 'approved' | 'rejected' | 'suspended';
+
+export type OnlineServiceCategoryType = 
+  | 'business_corporate'
+  | 'career_services'
+  | 'design_creative'
+  | 'admin_data'
+  | 'research_learning';
+
+export interface OnlineServiceProviderProfile {
+  id: string; // uid
+  uid: string;
+  fullName: string;
+  professionalDisplayName: string;
+  avatarUrl?: string;
+  bio: string;
+  city: MalawiCity | string;
+  country: string;
+  expertiseAreas: string[];
+  servicesOffered: string[];
+  experienceSummary: string;
+  portfolioSamples: { title: string; url: string; description?: string }[];
+  preferredLanguage: 'English' | 'Chichewa' | 'Both';
+  availability: string;
+  contactEmail: string;
+  contactPhone: string;
+  status: OnlineProviderApplicationStatus;
+  rejectionReason?: string;
+  adminNotes?: string;
+  rating: number;
+  completedProjectsCount: number;
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface OnlineServiceCategory {
+  id: OnlineServiceCategoryType;
+  title: string;
+  shortDescription: string;
+  fullDescription: string;
+  iconName: string;
+  basePriceMWK: number;
+  popularExamples: string[];
+}
+
+export interface OnlineServicePackage {
+  name: string;
+  description: string;
+  priceMWK: number;
+  deliveryDays: number;
+  revisionsIncluded: number;
+}
+
+export interface OnlineServiceListing {
+  id: string;
+  providerId: string;
+  providerName: string;
+  providerAvatarUrl?: string;
+  providerRating?: number;
+  categoryId: OnlineServiceCategoryType;
+  categoryTitle: string;
+  title: string;
+  description: string;
+  scopeOfWork: string;
+  deliverables: string[];
+  turnaroundTime: string;
+  startingPriceMWK: number; // min K5,000
+  revisionsIncluded: number;
+  packages?: OnlineServicePackage[];
+  portfolioSamples?: { title: string; url: string }[];
+  customerRequirements: string;
+  status: 'active' | 'paused' | 'suspended' | 'pending_approval';
+  createdAt: any;
+  updatedAt: any;
+}
+
+// ==========================================
+// TUMA ONLINE PROJECTS & WORKFLOW (STAGE 6)
+// ==========================================
+
+export type OnlineProjectRequestStatus = 'request_submitted' | 'awaiting_provider_response' | 'quotation_pending' | 'declined' | 'cancelled';
+
+export type OnlineQuotationStatus = 'pending' | 'accepted' | 'declined' | 'expired' | 'revision_requested';
+
+export type OnlineProjectStatus = 
+  | 'quotation_accepted'
+  | 'project_approved'
+  | 'in_progress'
+  | 'submitted_for_review'
+  | 'revision_requested'
+  | 'completed'
+  | 'cancelled'
+  | 'disputed';
+
+export interface OnlineProjectRequest {
+  id: string;
+  listingId?: string;
+  providerId: string;
+  providerName?: string;
+  customerId: string;
+  customerName: string;
+  customerPhone?: string;
+  title: string;
+  description: string;
+  deliverables: string[];
+  customerRequirements: string;
+  deadline?: string;
+  preferredLanguage?: 'English' | 'Chichewa' | 'Both';
+  budgetRangeMWK?: number;
+  status: OnlineProjectRequestStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OnlineQuotation {
+  id: string;
+  requestId: string;
+  providerId: string;
+  providerName: string;
+  customerId: string;
+  professionalFeeMWK: number;
+  tumaServiceFeeMWK: number; // min K5,000
+  totalAmountMWK: number;
+  scopeOfWork: string;
+  deliverables: string[];
+  estimatedCompletionDays: number;
+  includedRevisions: number;
+  validityExpiryDate: string;
+  termsAndConditions: string;
+  status: OnlineQuotationStatus;
+  versionNumber: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OnlineProjectDelivery {
+  id: string;
+  projectId: string;
+  providerId: string;
+  description: string;
+  fileUrls: string[];
+  submittedAt: string;
+  status: 'pending_review' | 'revision_requested' | 'accepted';
+  customerFeedback?: string;
+  version: number;
+}
+
+export interface OnlineProjectReview {
+  id: string;
+  projectId: string;
+  providerId: string;
+  customerId: string;
+  customerName: string;
+  rating: number; // 1-5
+  feedbackText: string;
+  createdAt: string;
+}
+
+export interface OnlineProject {
+  id: string;
+  requestId: string;
+  quotationId: string;
+  providerId: string;
+  providerName: string;
+  customerId: string;
+  customerName: string;
+  title: string;
+  description: string;
+  status: OnlineProjectStatus;
+  professionalFeeMWK: number;
+  tumaServiceFeeMWK: number;
+  totalAmountMWK: number;
+  deliveries: OnlineProjectDelivery[];
+  revisionCount: number;
+  maxRevisions: number;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+// ==========================================
 // CANONICAL TUMA TASK DOMAIN RE-EXPORTS
 // ==========================================
 export * from './task';

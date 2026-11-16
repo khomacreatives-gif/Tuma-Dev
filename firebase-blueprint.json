@@ -101,6 +101,82 @@
         "createdAt": { "type": "string" }
       },
       "required": ["id", "taskId", "action", "actorUid", "actorRole", "createdAt"]
+    },
+    "OnlineServiceProviderProfile": {
+      "title": "Online Service Provider Profile & Application",
+      "description": "Profile and application document for TUMA online service providers",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "fullName": { "type": "string" },
+        "professionalDisplayName": { "type": "string" },
+        "bio": { "type": "string" },
+        "city": { "type": "string" },
+        "country": { "type": "string" },
+        "status": { "type": "string", "enum": ["draft", "submitted", "under_review", "approved", "rejected", "suspended"] },
+        "rating": { "type": "number" },
+        "completedProjectsCount": { "type": "number" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "uid", "fullName", "professionalDisplayName", "status"]
+    },
+    "OnlineServiceListing": {
+      "title": "Online Service Listing",
+      "description": "Digital professional service listing created by an approved online provider",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "providerId": { "type": "string" },
+        "providerName": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "startingPriceMWK": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "paused", "suspended", "pending_approval"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "providerId", "categoryId", "title", "startingPriceMWK", "status"]
+    },
+    "OnlineProjectRequest": {
+      "title": "Online Project Request",
+      "description": "Customer request for a professional digital service",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "providerId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "providerId", "customerId", "title", "status"]
+    },
+    "OnlineQuotation": {
+      "title": "Online Project Quotation",
+      "description": "Provider quotation for an online project request",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "requestId": { "type": "string" },
+        "providerId": { "type": "string" },
+        "totalAmountMWK": { "type": "number" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "requestId", "providerId", "totalAmountMWK", "status"]
+    },
+    "OnlineProject": {
+      "title": "Online Project",
+      "description": "Active or completed digital service project",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "providerId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "providerId", "customerId", "status"]
     }
   },
   "firestore": {
@@ -119,6 +195,30 @@
     "/tasks/{taskId}/clarification_audits/{auditId}": {
       "schema": { "$ref": "#/entities/ClarificationAudit" },
       "description": "Operations clarification mediation subcollection audit logs"
+    },
+    "/online_provider_applications/{appId}": {
+      "schema": { "$ref": "#/entities/OnlineServiceProviderProfile" },
+      "description": "Online service provider applications"
+    },
+    "/online_provider_profiles/{providerId}": {
+      "schema": { "$ref": "#/entities/OnlineServiceProviderProfile" },
+      "description": "Approved online provider public profiles"
+    },
+    "/online_service_listings/{listingId}": {
+      "schema": { "$ref": "#/entities/OnlineServiceListing" },
+      "description": "Online professional service listings"
+    },
+    "/online_project_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/OnlineProjectRequest" },
+      "description": "Customer project requests"
+    },
+    "/online_quotations/{quotationId}": {
+      "schema": { "$ref": "#/entities/OnlineQuotation" },
+      "description": "Provider project quotations"
+    },
+    "/online_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/OnlineProject" },
+      "description": "Active and completed online projects"
     }
   }
 }

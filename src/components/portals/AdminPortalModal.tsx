@@ -45,7 +45,8 @@ import {
   Coins,
   FileCheck2,
   RefreshCw,
-  KeyRound
+  KeyRound,
+  Briefcase
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -104,6 +105,7 @@ import {
   LILONGWE_INITIAL_ACTIVE_ZONE,
   LILONGWE_PLANNED_EXPANSION_AREAS
 } from '../../data/demoPilotRegistry';
+import { ONLINE_SERVICE_CATEGORIES } from '../../services/onlineService.service';
 
 interface AdminPortalModalProps {
   isOpen: boolean;
@@ -563,7 +565,7 @@ const FICTIONAL_APPROVED_RUNNERS = [
 
 export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   // Navigation tab
-  const [activeTab, setActiveTab] = useState<'overview' | 'requests' | 'applications' | 'active_tasks' | 'support' | 'pilot' | 'updates' | 'insights' | 'pricing_rules'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'requests' | 'applications' | 'active_tasks' | 'support' | 'pilot' | 'updates' | 'insights' | 'pricing_rules' | 'online_services'>('overview');
 
   // Step 11B: Helper to merge static customer requests with live tasks from TrackingRegistry
   const getMergedCustomerRequests = (): OpsCustomerRequest[] => {
@@ -2373,6 +2375,23 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
             <span>Pricing Rules</span>
             <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
               Approval Centre
+            </span>
+          </button>
+
+          {/* Stage 5: Online Services & Provider Approval Tab */}
+          <button
+            onClick={() => setActiveTab('online_services')}
+            id="admin-online-services-tab"
+            className={`py-3.5 px-3.5 border-b-2 transition-all whitespace-nowrap cursor-pointer flex items-center space-x-2 ${
+              activeTab === 'online_services'
+                ? 'border-emerald-500 text-emerald-400 font-extrabold'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Online Services</span>
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
+              Stage 5 Marketplace
             </span>
           </button>
         </div>
@@ -4331,6 +4350,94 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
           {activeTab === 'pricing_rules' && (
             <div className="space-y-4">
               <PricingRulesView onNavigateToTab={(tab) => setActiveTab(tab as any)} />
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB 10: TUMA ONLINE SERVICES & PROVIDER APPROVAL (Stage 5)                */}
+          {/* ========================================================================= */}
+          {activeTab === 'online_services' && (
+            <div className="space-y-6">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 text-white space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xl font-bold font-heading">Online Service Provider Approvals & Catalogue</h3>
+                    <p className="text-slate-400 text-sm">Review professional applications, manage service listings, and govern digital service categories.</p>
+                  </div>
+                  <span className="bg-purple-500/20 text-purple-300 border border-purple-500/30 px-3 py-1 rounded-full text-xs font-bold">
+                    Stage 5 Active
+                  </span>
+                </div>
+              </div>
+
+              {/* Provider Applications Section */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+                <h4 className="font-bold text-slate-100 text-base flex items-center gap-2">
+                  <Users className="w-5 h-5 text-emerald-400" />
+                  <span>Pending & Active Online Provider Applications</span>
+                </h4>
+                <div className="space-y-3">
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-white text-sm">Chikondi Phiri</span>
+                        <span className="bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded text-[10px] font-bold">Business Plans & Advisory</span>
+                      </div>
+                      <p className="text-slate-400 text-xs">Lilongwe • 5+ years experience • Portfolio verified</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button 
+                        onClick={() => alert('Provider application approved successfully!')}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-4 py-2 rounded-lg text-xs transition flex items-center gap-1.5"
+                      >
+                        <Check className="w-4 h-4" /> Approve
+                      </button>
+                      <button 
+                        onClick={() => alert('Provider application rejected.')}
+                        className="bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30 font-bold px-4 py-2 rounded-lg text-xs transition"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-white text-sm">Tadala Banda</span>
+                        <span className="bg-purple-500/20 text-purple-300 px-2 py-0.5 rounded text-[10px] font-bold">Career & Résumé Services</span>
+                      </div>
+                      <p className="text-slate-400 text-xs">Blantyre • Executive CV Writer • Portfolio verified</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1">
+                        <CheckCircle2 className="w-4 h-4" /> Approved
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Service Categories Governance */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+                <h4 className="font-bold text-slate-100 text-base flex items-center gap-2">
+                  <Layers className="w-5 h-5 text-emerald-400" />
+                  <span>Online Service Categories & Pricing Rules</span>
+                </h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {ONLINE_SERVICE_CATEGORIES.map(cat => (
+                    <div key={cat.id} className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+                      <div className="flex justify-between items-start">
+                        <h5 className="font-bold text-white text-sm">{cat.title}</h5>
+                        <span className="text-xs font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                          Min Base: K{cat.basePriceMWK.toLocaleString()}
+                        </span>
+                      </div>
+                      <p className="text-slate-400 text-xs leading-relaxed">{cat.shortDescription}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
 

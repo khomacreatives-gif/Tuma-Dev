@@ -15,7 +15,8 @@ import {
   Compass, 
   User,
   LogIn,
-  LogOut
+  LogOut,
+  Briefcase
 } from 'lucide-react';
 import { TumaLogo } from '../brand/TumaLogo';
 import { BRAND } from '../../data/tumaData';
@@ -33,6 +34,7 @@ interface NavbarProps {
   onOpenMyTuma?: () => void;
   onOpenAuthModal?: (mode?: 'login' | 'register', defaultRole?: 'customer' | 'runner') => void;
   onOpenHowItWorks?: () => void;
+  onOpenOnlineServices?: () => void;
 }
 
 export function Navbar({
@@ -46,6 +48,7 @@ export function Navbar({
   onOpenMyTuma,
   onOpenAuthModal,
   onOpenHowItWorks,
+  onOpenOnlineServices,
 }: NavbarProps) {
   const { user, profile, isAuthenticated, signOut } = useAuth();
   const [isScrolled, setIsScrolled] = useState(false);
@@ -108,6 +111,15 @@ export function Navbar({
             >
               Services
             </button>
+            {onOpenOnlineServices && (
+              <button
+                onClick={onOpenOnlineServices}
+                className="text-sm font-semibold text-purple-700 hover:text-purple-900 transition-colors cursor-pointer flex items-center space-x-1.5 py-1 bg-purple-50 hover:bg-purple-100 px-3 py-1.5 rounded-xl border border-purple-200 shadow-2xs"
+              >
+                <Briefcase className="w-3.5 h-3.5 text-purple-600 inline" />
+                <span>Online Services</span>
+              </button>
+            )}
             {onOpenTrackModal && (
               <button
                 onClick={onOpenTrackModal}
