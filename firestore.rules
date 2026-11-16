@@ -21,7 +21,8 @@ service cloud.firestore {
     function isAdmin() {
       return isAuthenticated() && 
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        (getUserData().role in ['admin', 'operations_admin', 'super_admin']);
+        (getUserData().role in ['admin', 'operations_admin', 'super_admin']) &&
+        (getUserData().accountStatus == 'active');
     }
 
     function isApprovedRunnerData(runnerData) {
@@ -294,6 +295,7 @@ service cloud.firestore {
         incoming.actorUid == request.auth.uid &&
         incoming.actorRole == userRole &&
         userRole in ['operations_admin', 'super_admin', 'admin'] &&
+        getUserData().accountStatus == 'active' &&
         incoming.action in ['ops_resolution', 'ops_dismissal'] &&
         incoming.channel in ['phone_call', 'whatsapp', 'radio', 'in_app'] &&
         incoming.actorName is string && incoming.actorName.size() >= 1 && incoming.actorName.size() <= 100 &&

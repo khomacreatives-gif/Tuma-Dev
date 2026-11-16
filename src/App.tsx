@@ -1,4 +1,4 @@
-import React, { useState, Suspense, lazy } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { AuthProvider } from './context/AuthContext';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
@@ -73,6 +73,12 @@ export function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [authModalRole, setAuthModalRole] = useState<'customer' | 'runner'>('customer');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
+      setActivePortalModal('admin');
+    }
+  }, []);
 
   const handleOpenAuthModal = (mode: 'login' | 'register' = 'login', defaultRole: 'customer' | 'runner' = 'customer') => {
     setAuthModalMode(mode);

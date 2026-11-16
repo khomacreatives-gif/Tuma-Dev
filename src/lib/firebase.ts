@@ -49,16 +49,28 @@ if (typeof window !== 'undefined' && useFirebaseEmulators) {
   connectFunctionsEmulator(functions, '127.0.0.1', 5001);
 }
 
-// Initialize Analytics safely
+// Initialize Analytics safely (non-blocking if Analytics is unconfigured or unavailable)
 export let analytics: ReturnType<typeof getAnalytics> | null = null;
-if (typeof window !== 'undefined' && !useFirebaseEmulators) {
-  isSupported().then((supported) => {
-    if (supported) {
-      analytics = getAnalytics(app);
-    }
-  }).catch(() => {
-    // Analytics is not supported or permitted in current environment
-  });
+if (
+  typeof window !== 'undefined' &&
+  !useFirebaseEmulators &&
+  Boolean(firebaseConfig.appId) &&
+  Boolean(firebaseConfig.measurementId)
+) {
+  isSupported()
+    .then((supported) => {
+      if (!supported) return;
+      try {
+        analytics = getAnalytics(app);
+      } catch (err) {
+        analytics = null;
+        console.warn('[Firebase] Analytics unavailable; continuing without Analytics.', err);
+      }
+    })
+    .catch((err) => {
+      analytics = null;
+      console.warn('[Firebase] Analytics support check failed; continuing without Analytics.', err);
+    });
 }
 
 // Google Sign-In helper

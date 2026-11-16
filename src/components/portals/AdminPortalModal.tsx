@@ -48,6 +48,10 @@ import {
   KeyRound
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import {
+  isActiveOpsAdminProfile,
+  resolveAuthorizedOpsActor,
+} from '../../lib/opsAuthorization';
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
 import { RunnerApplicationReviewAction, VerificationService } from '../../services/verification.service';
 import { toOpsActiveTask, toOpsCustomerRequest } from '../../services/taskAdapters';
@@ -749,12 +753,23 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     };
   }, []);
 
-  // Step 2: Role-Based Authorization for Production Operations
+  // Step 2: Role-Based Authorization for Production Operations (Fail-Closed)
   const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
-  const isOpsRole = profile?.role === 'operations_admin' || profile?.role === 'super_admin' || profile?.role === 'admin';
+  const isOpsRole = isActiveOpsAdminProfile(profile);
   const isFirebaseUser = Boolean(user?.uid && !user.uid.startsWith('demo-') && !isPrototypeSession);
-  const isAuthorizedOps = Boolean(isAuthenticated && isFirebaseUser && isOpsRole);
-  const isUnauthorizedUser = Boolean(isAuthenticated && isFirebaseUser && !isOpsRole);
+  const opsAuthResult = React.useMemo(
+    () =>
+      resolveAuthorizedOpsActor({
+        user,
+        profile,
+        isAuthenticated,
+        isPrototypeSession,
+      }),
+    [user, profile, isAuthenticated, isPrototypeSession]
+  );
+  const authorizedOpsActor = opsAuthResult.ok ? opsAuthResult.actor : null;
+  const isAuthorizedOps = Boolean(authorizedOpsActor);
+  const isUnauthorizedUser = Boolean(isAuthenticated && isFirebaseUser && !isAuthorizedOps);
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -852,6 +867,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   const [isProvisioningTestRunner, setIsProvisioningTestRunner] = useState<boolean>(false);
 
   const handleOpenProductionAssignRunner = async (task: TumaTask) => {
+    if (!opsAuthResult.ok) {
+      setOpsError(opsAuthResult.error);
+      return;
+    }
+
     setProductionAssignTask(task);
     setProductionRunners([]);
     setProductionRunnersLoading(true);
@@ -875,6 +895,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   };
 
   const handleProvisionTestRunnerForHub = async (cityHub: MalawiCity) => {
+    if (!opsAuthResult.ok) {
+      setAssignRunnerError(opsAuthResult.error);
+      return;
+    }
+
     setIsProvisioningTestRunner(true);
     setAssignRunnerError(null);
     try {
@@ -903,7 +928,12 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   };
 
   const handleConfirmProductionRunnerAssignment = async () => {
-    if (!productionAssignTask || !selectedProductionRunnerUid || !user) return;
+    if (!productionAssignTask || !selectedProductionRunnerUid) return;
+
+    if (!opsAuthResult.ok) {
+      setAssignRunnerError(opsAuthResult.error);
+      return;
+    }
 
     const runner = productionRunners.find((r) => r.uid === selectedProductionRunnerUid);
     if (!runner) {
@@ -915,7 +945,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setAssignRunnerError(null);
 
     try {
-      const actorRole = (user.role as 'admin' | 'operations_admin' | 'super_admin') || 'operations_admin';
+      const { actor } = opsAuthResult;
       const updatedTask = await TaskFirestoreService.assignTaskToRunner(
         productionAssignTask.id,
         {
@@ -926,9 +956,9 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
           cityHub: runner.cityHub || productionAssignTask.cityHub,
         },
         {
-          uid: user.uid,
-          fullName: user.displayName || user.fullName || 'Operations Admin',
-          role: actorRole,
+          uid: actor.uid,
+          fullName: actor.fullName,
+          role: actor.role,
         },
         assignmentDispatchNote
       );
@@ -962,6 +992,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   const [cancelTaskSuccessMsg, setCancelTaskSuccessMsg] = useState<string | null>(null);
 
   const handleOpenProductionCancelTask = (task: TumaTask) => {
+    if (!opsAuthResult.ok) {
+      setOpsError(opsAuthResult.error);
+      return;
+    }
+
     setProductionCancelTask(task);
     setCancelCategory('customer_request');
     setCancelReason('Customer requested cancellation via operations support.');
@@ -971,7 +1006,13 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   };
 
   const handleConfirmProductionTaskCancellation = async () => {
-    if (!productionCancelTask || !user) return;
+    if (!productionCancelTask) return;
+
+    if (!opsAuthResult.ok) {
+      setCancelTaskError(opsAuthResult.error);
+      return;
+    }
+
     if (!cancelConfirmed) {
       setCancelTaskError('Please confirm the cancellation checkbox to proceed.');
       return;
@@ -990,7 +1031,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setCancelTaskError(null);
 
     try {
-      const actorRole = (user.role as 'admin' | 'operations_admin' | 'super_admin') || 'operations_admin';
+      const { actor } = opsAuthResult;
       const updatedTask = await TaskFirestoreService.cancelTaskByOperations(
         productionCancelTask.id,
         {
@@ -999,9 +1040,9 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
           note: cancelNote.trim() || undefined,
         },
         {
-          uid: user.uid,
-          fullName: user.displayName || user.fullName || 'Operations Admin',
-          role: actorRole,
+          uid: actor.uid,
+          fullName: actor.fullName,
+          role: actor.role,
         }
       );
 
@@ -1046,6 +1087,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   const [reassignRunnerSuccessMsg, setReassignRunnerSuccessMsg] = useState<string | null>(null);
 
   const handleOpenProductionReassignRunner = async (task: TumaTask) => {
+    if (!opsAuthResult.ok) {
+      setOpsError(opsAuthResult.error);
+      return;
+    }
+
     setProductionReassignTask(task);
     setReassignRunners([]);
     setReassignRunnersLoading(true);
@@ -1074,7 +1120,13 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   };
 
   const handleConfirmProductionRunnerReassignment = async () => {
-    if (!productionReassignTask || !selectedNewRunnerUid || !user) return;
+    if (!productionReassignTask || !selectedNewRunnerUid) return;
+
+    if (!opsAuthResult.ok) {
+      setReassignRunnerError(opsAuthResult.error);
+      return;
+    }
+
     if (!reassignConfirmed) {
       setReassignRunnerError('Please confirm the operational reassignment checkbox to proceed.');
       return;
@@ -1101,7 +1153,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setReassignRunnerError(null);
 
     try {
-      const actorRole = (user.role as 'admin' | 'operations_admin' | 'super_admin') || 'operations_admin';
+      const { actor } = opsAuthResult;
       const updatedTask = await TaskFirestoreService.reassignTaskToRunner(
         productionReassignTask.id,
         {
@@ -1112,9 +1164,9 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
           cityHub: runner.cityHub || productionReassignTask.cityHub,
         },
         {
-          uid: user.uid,
-          fullName: user.displayName || user.fullName || 'Operations Admin',
-          role: actorRole,
+          uid: actor.uid,
+          fullName: actor.fullName,
+          role: actor.role,
         },
         {
           category: reassignCategory,
@@ -1161,6 +1213,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   const [handoverResolveSuccessMsg, setHandoverResolveSuccessMsg] = useState<string | null>(null);
 
   const handleOpenProductionHandoverOverride = (task: TumaTask) => {
+    if (!opsAuthResult.ok) {
+      setOpsError(opsAuthResult.error);
+      return;
+    }
+
     setProductionHandoverOverrideTask(task);
     setHandoverAction('override_complete');
     setHandoverVerificationMethod('verbal_recipient_confirmation');
@@ -1172,7 +1229,12 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   };
 
   const handleConfirmProductionHandoverOverride = async () => {
-    if (!productionHandoverOverrideTask || !user) return;
+    if (!productionHandoverOverrideTask) return;
+
+    if (!opsAuthResult.ok) {
+      setHandoverResolveError(opsAuthResult.error);
+      return;
+    }
 
     if (!handoverConfirmed) {
       setHandoverResolveError('Please check the confirmation box to authorize this operational handover intervention.');
@@ -1198,11 +1260,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setHandoverResolveError(null);
 
     try {
+      const { actor: authorizedActor } = opsAuthResult;
       const actor = {
-        uid: user.uid,
-        email: user.email || 'ops@tuma.mw',
-        role: user.role,
-        fullName: user.displayName || user.fullName || 'Operations Admin',
+        uid: authorizedActor.uid,
+        role: authorizedActor.role,
+        fullName: authorizedActor.fullName,
       };
 
       const params: TaskHandoverOverrideParams = {
@@ -1281,6 +1343,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   const [clarificationSuccessMsg, setClarificationSuccessMsg] = useState<string | null>(null);
 
   const handleOpenProductionClarification = (task: TumaTask) => {
+    if (!opsAuthResult.ok) {
+      setOpsError(opsAuthResult.error);
+      return;
+    }
+
     setProductionClarificationTask(task);
     setClarificationAction('resolve');
     setClarificationAnswer('');
@@ -1292,7 +1359,12 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   };
 
   const handleConfirmProductionClarification = async () => {
-    if (!productionClarificationTask || !user) return;
+    if (!productionClarificationTask) return;
+
+    if (!opsAuthResult.ok) {
+      setClarificationError(opsAuthResult.error);
+      return;
+    }
 
     if (!clarificationConfirmed) {
       setClarificationError('Please check the confirmation box to authorize this operational clarification action.');
@@ -1325,13 +1397,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setClarificationError(null);
 
     try {
-      if (!user?.role || !['operations_admin', 'super_admin', 'admin'].includes(user.role)) {
-        setClarificationError('Unauthorized: Your user account does not have Operations mediation permissions.');
-        setIsResolvingClarification(false);
-        return;
-      }
-      const actorRole = user.role as 'operations_admin' | 'super_admin' | 'admin';
-
+      const { actor } = opsAuthResult;
       let updatedTask: TumaTask;
 
       if (clarificationAction === 'resolve') {
@@ -1341,9 +1407,9 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
             answer: trimmedAnswer,
             resolutionNotes: trimmedNotes,
             channel: clarificationChannel,
-            actorUid: user.uid,
-            actorName: user.displayName || user.fullName || 'Operations Admin',
-            actorRole,
+            actorUid: actor.uid,
+            actorName: actor.fullName,
+            actorRole: actor.role,
           }
         );
       } else {
@@ -1352,9 +1418,9 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
           {
             resolutionNotes: trimmedNotes,
             channel: clarificationChannel,
-            actorUid: user.uid,
-            actorName: user.displayName || user.fullName || 'Operations Admin',
-            actorRole,
+            actorUid: actor.uid,
+            actorName: actor.fullName,
+            actorRole: actor.role,
           }
         );
       }
@@ -1592,6 +1658,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     if (!confirmAppAction) return;
 
     const { app, action } = confirmAppAction;
+    if (isFirebaseUser && !opsAuthResult.ok) {
+      setApplicationActionError(opsAuthResult.error);
+      return;
+    }
+
     if (isAuthorizedOps) {
       if (!app.runnerUid) {
         setApplicationActionError('This application is missing its authenticated Runner UID.');
@@ -1983,8 +2054,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
           </div>
           <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs text-left space-y-1">
             <div className="text-slate-400">Authenticated user: <strong className="text-slate-200">{user?.email || user?.uid}</strong></div>
-            <div className="text-slate-400">Current role: <span className="font-mono text-amber-400 font-bold uppercase">{profile?.role || 'user'}</span></div>
-            <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-900">Production task datasets and live operational feeds are withheld from unauthorized roles.</div>
+            <div className="text-slate-400">Current role: <span className="font-mono text-amber-400 font-bold uppercase">{profile?.role || 'missing_profile'}</span></div>
+            {profile?.accountStatus && profile.accountStatus !== 'active' && (
+              <div className="text-slate-400">Account status: <span className="font-mono text-red-400 font-bold uppercase">{profile.accountStatus}</span></div>
+            )}
+            <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-900">Production task datasets and live operational feeds are withheld from unauthorized or inactive accounts.</div>
           </div>
           <button
             onClick={onClose}
@@ -5520,7 +5594,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                 <div className="space-y-0.5 leading-relaxed">
                   <span className="text-slate-300 font-semibold block">Atomic Firestore Operations Dispatch</span>
                   <span>
-                    Executes inside a Firestore transaction. Validates runner eligibility, updates status to &quot;runner_assigned&quot;, and creates an immutable audit trail entry under <strong className="text-slate-300">{user?.displayName || user?.email || 'Operations Admin'}</strong> ({user?.role || 'operations_admin'}).
+                    Executes inside a Firestore transaction. Validates runner eligibility, updates status to &quot;runner_assigned&quot;, and creates an immutable audit trail entry under <strong className="text-slate-300">{authorizedOpsActor?.fullName || profile?.fullName || user?.displayName || user?.email || 'Unauthorized user'}</strong> ({authorizedOpsActor?.role || 'unauthorized'}).
                   </span>
                 </div>
               </div>

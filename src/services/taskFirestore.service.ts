@@ -39,6 +39,7 @@ import {
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { db, auth, functions } from '../lib/firebase';
+import { isAllowedOpsAdminRole } from '../lib/opsAuthorization';
 import {
   TumaTask,
   TaskCreationInput,
@@ -974,6 +975,23 @@ export class TaskFirestoreService {
           );
         }
 
+        // Invariant 4: Runner cannot have another active task in progress at the same time
+        const activeTasksQuery = query(
+          collection(db, 'tasks'),
+          where('assignedRunnerId', '==', runner.uid),
+          where('status', 'in', ['runner_assigned', 'heading_to_pickup', 'in_progress', 'ready_for_handover'])
+        );
+        const activeTasksSnap = await getDocs(activeTasksQuery);
+        if (!activeTasksSnap.empty) {
+          const otherActiveTasks = activeTasksSnap.docs.filter(docSnap => docSnap.id !== taskId);
+          if (otherActiveTasks.length > 0) {
+            throw new TaskRepositoryError(
+              'ABORTED',
+              'You already have another active errand in progress. TUMA runners can only execute one active task at a time.'
+            );
+          }
+        }
+
         // Advance timeline: mark 'request_received' as done, 'runner_assigned' as current
         const nowIso = new Date().toISOString();
         const existingTimeline = Array.isArray(currentData.timeline) ? currentData.timeline : [];
@@ -1101,11 +1119,14 @@ export class TaskFirestoreService {
     if (!runner?.uid) {
       throw new TaskRepositoryError('INVALID_ARGUMENT', 'runner.uid is required for assignment.');
     }
-    if (!actor?.uid) {
-      throw new TaskRepositoryError('UNAUTHENTICATED', 'Authenticated actor UID is required for assignment.');
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new TaskRepositoryError('UNAUTHENTICATED', 'Authenticated operations administrator session is required.');
     }
-    const allowedAdminRoles = ['admin', 'operations_admin', 'super_admin'];
-    if (!allowedAdminRoles.includes(actor.role)) {
+    if (!actor?.uid || actor.uid !== currentUser.uid) {
+      throw new TaskRepositoryError('PERMISSION_DENIED', 'Authenticated actor UID mismatch for assignment.');
+    }
+    if (!isAllowedOpsAdminRole(actor.role)) {
       throw new TaskRepositoryError(
         'PERMISSION_DENIED',
         `Actor role "${actor.role}" is not authorized to perform manual operations dispatch.`
@@ -1115,8 +1136,22 @@ export class TaskFirestoreService {
     try {
       const taskRef = doc(db, 'tasks', taskId);
       const runnerRef = doc(db, 'users', runner.uid);
+      const actorRef = doc(db, 'users', currentUser.uid);
 
       await runTransaction(db, async (transaction) => {
+        const actorSnap = await transaction.get(actorRef);
+        if (!actorSnap.exists()) {
+          throw new TaskRepositoryError('PERMISSION_DENIED', 'Operations user profile does not exist in Firestore.');
+        }
+        const actorData = actorSnap.data();
+        const authoritativeRole = actorData?.role;
+        if (!isAllowedOpsAdminRole(authoritativeRole) || actorData?.accountStatus !== 'active') {
+          throw new TaskRepositoryError(
+            'PERMISSION_DENIED',
+            'Active Operations administrator authorization is required to perform manual dispatch.'
+          );
+        }
+
         // 1. Read task document within transaction
         const taskSnap = await transaction.get(taskRef);
         if (!taskSnap.exists()) {
@@ -1186,7 +1221,7 @@ export class TaskFirestoreService {
               completed: true,
               current: true,
               time: 'Just now',
-              description: `Assigned to ${runnerData.fullName || 'TUMA Runner'} by ${actor.fullName || 'Operations'} (${actor.role})`,
+              description: `Assigned to ${runnerData.fullName || 'TUMA Runner'} by ${actor.fullName || actorData?.fullName || 'Operations'} (${authoritativeRole})`,
             };
           }
           return item;
@@ -1199,14 +1234,14 @@ export class TaskFirestoreService {
             time: 'Just now',
             completed: true,
             current: true,
-            description: `Assigned to ${runnerData.fullName || 'TUMA Runner'} by ${actor.fullName || 'Operations'} (${actor.role})`,
+            description: `Assigned to ${runnerData.fullName || 'TUMA Runner'} by ${actor.fullName || actorData?.fullName || 'Operations'} (${authoritativeRole})`,
           });
         }
 
         const assignmentAudit: TaskAssignmentAudit = {
-          assignedByUid: actor.uid,
-          assignedByName: actor.fullName || 'Operations Admin',
-          assignedByRole: actor.role,
+          assignedByUid: currentUser.uid,
+          assignedByName: actor.fullName || actorData?.fullName || 'Operations Admin',
+          assignedByRole: authoritativeRole,
           assignedAt: nowIso,
           assignmentMethod: 'manual_operations_dispatch',
           note: assignmentNote?.trim() || 'Manual runner assignment via Operations Command Center',
@@ -1271,11 +1306,14 @@ export class TaskFirestoreService {
     if (!taskId) {
       throw new TaskRepositoryError('INVALID_ARGUMENT', 'taskId is required for cancellation.');
     }
-    if (!actor?.uid) {
-      throw new TaskRepositoryError('UNAUTHENTICATED', 'Authenticated actor UID is required for cancellation.');
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new TaskRepositoryError('UNAUTHENTICATED', 'Authenticated operations administrator session is required.');
     }
-    const allowedAdminRoles = ['admin', 'operations_admin', 'super_admin'];
-    if (!allowedAdminRoles.includes(actor.role)) {
+    if (!actor?.uid || actor.uid !== currentUser.uid) {
+      throw new TaskRepositoryError('PERMISSION_DENIED', 'Authenticated actor UID mismatch for cancellation.');
+    }
+    if (!isAllowedOpsAdminRole(actor.role)) {
       throw new TaskRepositoryError(
         'PERMISSION_DENIED',
         `Actor role "${actor.role}" is not authorized to perform operations cancellation.`
@@ -1322,8 +1360,22 @@ export class TaskFirestoreService {
 
     try {
       const taskRef = doc(db, 'tasks', taskId);
+      const actorRef = doc(db, 'users', currentUser.uid);
 
       await runTransaction(db, async (transaction) => {
+        const actorSnap = await transaction.get(actorRef);
+        if (!actorSnap.exists()) {
+          throw new TaskRepositoryError('PERMISSION_DENIED', 'Operations user profile does not exist in Firestore.');
+        }
+        const actorData = actorSnap.data();
+        const authoritativeRole = actorData?.role;
+        if (!isAllowedOpsAdminRole(authoritativeRole) || actorData?.accountStatus !== 'active') {
+          throw new TaskRepositoryError(
+            'PERMISSION_DENIED',
+            'Active Operations administrator authorization is required to perform cancellation.'
+          );
+        }
+
         // 1. Read task document within transaction
         const taskSnap = await transaction.get(taskRef);
         if (!taskSnap.exists()) {
@@ -1379,7 +1431,7 @@ export class TaskFirestoreService {
           time: 'Just now',
           completed: true,
           current: true,
-          description: `Cancelled by Operations (${actor.fullName || actor.role}): ${trimmedReason}`,
+          description: `Cancelled by Operations (${actor.fullName || actorData?.fullName || authoritativeRole}): ${trimmedReason}`,
         };
 
         const existingCancelIndex = updatedTimeline.findIndex((item: any) => item.stage === 'cancelled');
@@ -1391,9 +1443,9 @@ export class TaskFirestoreService {
 
         // 5. Construct Authoritative Write-Once Cancellation Audit
         const cancellationAudit: TaskCancellationAudit = {
-          cancelledByUid: actor.uid,
-          cancelledByName: actor.fullName || 'Operations Dispatcher',
-          cancelledByRole: actor.role,
+          cancelledByUid: currentUser.uid,
+          cancelledByName: actor.fullName || actorData?.fullName || 'Operations Dispatcher',
+          cancelledByRole: authoritativeRole,
           cancelledAt: nowIso,
           cancellationSource: 'operations_command_center',
           cancellationCategory: params.category,
@@ -1472,12 +1524,15 @@ export class TaskFirestoreService {
     if (!runner?.uid) {
       throw new TaskRepositoryError('INVALID_ARGUMENT', 'runner.uid is required for runner reassignment.');
     }
-    if (!actor?.uid) {
-      throw new TaskRepositoryError('UNAUTHENTICATED', 'Authenticated actor UID is required for runner reassignment.');
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new TaskRepositoryError('UNAUTHENTICATED', 'Authenticated operations administrator session is required.');
+    }
+    if (!actor?.uid || actor.uid !== currentUser.uid) {
+      throw new TaskRepositoryError('PERMISSION_DENIED', 'Authenticated actor UID mismatch for runner reassignment.');
     }
 
-    const allowedAdminRoles = ['admin', 'operations_admin', 'super_admin'];
-    if (!allowedAdminRoles.includes(actor.role)) {
+    if (!isAllowedOpsAdminRole(actor.role)) {
       throw new TaskRepositoryError(
         'PERMISSION_DENIED',
         `Actor role "${actor.role}" is not authorized to perform operations runner reassignment.`
@@ -1536,8 +1591,22 @@ export class TaskFirestoreService {
     try {
       const taskRef = doc(db, 'tasks', taskId);
       const runnerRef = doc(db, 'users', runner.uid);
+      const actorRef = doc(db, 'users', currentUser.uid);
 
       await runTransaction(db, async (transaction) => {
+        const actorSnap = await transaction.get(actorRef);
+        if (!actorSnap.exists()) {
+          throw new TaskRepositoryError('PERMISSION_DENIED', 'Operations user profile does not exist in Firestore.');
+        }
+        const actorData = actorSnap.data();
+        const authoritativeRole = actorData?.role;
+        if (!isAllowedOpsAdminRole(authoritativeRole) || actorData?.accountStatus !== 'active') {
+          throw new TaskRepositoryError(
+            'PERMISSION_DENIED',
+            'Active Operations administrator authorization is required to perform runner reassignment.'
+          );
+        }
+
         // 1. Read task document within transaction
         const taskSnap = await transaction.get(taskRef);
         if (!taskSnap.exists()) {
@@ -1636,9 +1705,9 @@ export class TaskFirestoreService {
           newRunnerName: runnerData.fullName || 'Verified Runner',
           newRunnerPhone: runnerData.phoneNumber || null,
           newRunnerTransport: runnerData.transportMethod || 'Motorbike (Kabaza)',
-          actorUid: actor.uid,
-          actorName: actor.fullName || 'Operations Admin',
-          actorRole: actor.role,
+          actorUid: currentUser.uid,
+          actorName: actor.fullName || actorData?.fullName || 'Operations Admin',
+          actorRole: authoritativeRole,
           category: params.category,
           reason: trimmedReason,
           note: trimmedNote,
@@ -1682,7 +1751,7 @@ export class TaskFirestoreService {
               completed: true,
               current: true,
               time: 'Just now',
-              description: `Reassigned to ${runner.fullName || runnerData.fullName} (replacing ${previousRunnerName}) by ${actor.fullName || 'Operations'} (${actor.role}): ${trimmedReason}`,
+              description: `Reassigned to ${runner.fullName || runnerData.fullName} (replacing ${previousRunnerName}) by ${actor.fullName || actorData?.fullName || 'Operations'} (${authoritativeRole}): ${trimmedReason}`,
             };
           }
           if (item.stage === 'heading_to_pickup') {
@@ -1699,7 +1768,7 @@ export class TaskFirestoreService {
             time: 'Just now',
             completed: true,
             current: true,
-            description: `Reassigned to ${runner.fullName || runnerData.fullName} (replacing ${previousRunnerName}) by ${actor.fullName || 'Operations'} (${actor.role}): ${trimmedReason}`,
+            description: `Reassigned to ${runner.fullName || runnerData.fullName} (replacing ${previousRunnerName}) by ${actor.fullName || actorData?.fullName || 'Operations'} (${authoritativeRole}): ${trimmedReason}`,
           });
         }
 
@@ -2060,12 +2129,15 @@ export class TaskFirestoreService {
     if (!taskId) {
       throw new TaskRepositoryError('INVALID_ARGUMENT', 'taskId is required for handover lockout resolution.');
     }
-    if (!actor?.uid) {
-      throw new TaskRepositoryError('UNAUTHENTICATED', 'Authenticated actor UID is required for handover lockout resolution.');
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new TaskRepositoryError('UNAUTHENTICATED', 'Authenticated operations administrator session is required.');
+    }
+    if (!actor?.uid || actor.uid !== currentUser.uid) {
+      throw new TaskRepositoryError('PERMISSION_DENIED', 'Authenticated actor UID mismatch for handover lockout resolution.');
     }
 
-    const allowedAdminRoles = ['admin', 'operations_admin', 'super_admin'];
-    if (!allowedAdminRoles.includes(actor.role)) {
+    if (!isAllowedOpsAdminRole(actor.role)) {
       throw new TaskRepositoryError(
         'PERMISSION_DENIED',
         `Actor role "${actor.role}" is not authorized to resolve handover lockouts.`
@@ -2120,8 +2192,22 @@ export class TaskFirestoreService {
 
     try {
       const taskRef = doc(db, 'tasks', taskId);
+      const actorRef = doc(db, 'users', currentUser.uid);
 
       await runTransaction(db, async (transaction) => {
+        const actorSnap = await transaction.get(actorRef);
+        if (!actorSnap.exists()) {
+          throw new TaskRepositoryError('PERMISSION_DENIED', 'Operations user profile does not exist in Firestore.');
+        }
+        const actorData = actorSnap.data();
+        const authoritativeRole = actorData?.role;
+        if (!isAllowedOpsAdminRole(authoritativeRole) || actorData?.accountStatus !== 'active') {
+          throw new TaskRepositoryError(
+            'PERMISSION_DENIED',
+            'Active Operations administrator authorization is required to resolve handover lockouts.'
+          );
+        }
+
         const taskSnap = await transaction.get(taskRef);
         if (!taskSnap.exists()) {
           throw new TaskRepositoryError('NOT_FOUND', `Task ${taskId} does not exist in Firestore.`);
@@ -2150,9 +2236,9 @@ export class TaskFirestoreService {
         // Construct Append-Only Audit Entry
         const auditEntry: TaskHandoverOverrideAuditEntry = {
           action: params.action,
-          actorUid: actor.uid,
-          actorName: actor.fullName || 'Operations Admin',
-          actorRole: actor.role,
+          actorUid: currentUser.uid,
+          actorName: actor.fullName || actorData?.fullName || 'Operations Admin',
+          actorRole: authoritativeRole,
           reason: trimmedReason,
           timestamp: nowIso,
           ...(params.action === 'override_complete'
@@ -2179,13 +2265,13 @@ export class TaskFirestoreService {
                 time: timeString,
                 label: 'Handover completed via Operations override',
                 actor: 'Operations',
-                detail: `Manual verification completed (${params.verificationMethod}) by ${actor.fullName || 'Operations'} (${actor.role}): ${trimmedReason}`,
+                detail: `Manual verification completed (${params.verificationMethod}) by ${actor.fullName || actorData?.fullName || 'Operations'} (${authoritativeRole}): ${trimmedReason}`,
               }
             : {
                 time: timeString,
                 label: 'Handover lockout reset by Operations',
                 actor: 'Operations',
-                detail: `PIN attempts reset to 0 by ${actor.fullName || 'Operations'} (${actor.role}): ${trimmedReason}. Runner may re-enter recipient PIN.`,
+                detail: `PIN attempts reset to 0 by ${actor.fullName || actorData?.fullName || 'Operations'} (${authoritativeRole}): ${trimmedReason}. Runner may re-enter recipient PIN.`,
               };
         const updatedHandoverEvents = [...existingEvents, newHandoverEvent];
 
@@ -2206,7 +2292,7 @@ export class TaskFirestoreService {
                 completed: true,
                 current: true,
                 time: 'Just now',
-                description: `Handover verified & completed via Operations override (${params.verificationMethod}) by ${actor.fullName || 'Operations'}: ${trimmedReason}`,
+                description: `Handover verified & completed via Operations override (${params.verificationMethod}) by ${actor.fullName || actorData?.fullName || 'Operations'}: ${trimmedReason}`,
               };
             }
             return item;
@@ -2219,7 +2305,7 @@ export class TaskFirestoreService {
               time: 'Just now',
               completed: true,
               current: true,
-              description: `Handover verified & completed via Operations override (${params.verificationMethod}) by ${actor.fullName || 'Operations'}: ${trimmedReason}`,
+              description: `Handover verified & completed via Operations override (${params.verificationMethod}) by ${actor.fullName || actorData?.fullName || 'Operations'}: ${trimmedReason}`,
             });
           }
         } else {
@@ -2231,7 +2317,7 @@ export class TaskFirestoreService {
                 completed: false,
                 current: true,
                 time: 'Just now',
-                description: `PIN attempts reset to 0 by Operations (${actor.role}). Awaiting recipient PIN re-entry.`,
+                description: `PIN attempts reset to 0 by Operations (${authoritativeRole}). Awaiting recipient PIN re-entry.`,
               };
             }
             return item;
@@ -2455,10 +2541,11 @@ export class TaskFirestoreService {
           throw new TaskRepositoryError('PERMISSION_DENIED', 'Operations user profile does not exist in Firestore.');
         }
         const authoritativeRole = userSnap.data()?.role;
-        if (!authoritativeRole || !validRoles.includes(authoritativeRole)) {
+        const accountStatus = userSnap.data()?.accountStatus;
+        if (!authoritativeRole || !validRoles.includes(authoritativeRole) || accountStatus !== 'active') {
           throw new TaskRepositoryError(
             'PERMISSION_DENIED',
-            `User profile has role "${authoritativeRole}", which is not authorized for operations clarification mediation.`
+            `User profile has role "${authoritativeRole}" and status "${accountStatus}", which is not authorized for operations clarification mediation.`
           );
         }
 
@@ -2613,10 +2700,11 @@ export class TaskFirestoreService {
           throw new TaskRepositoryError('PERMISSION_DENIED', 'Operations user profile does not exist in Firestore.');
         }
         const authoritativeRole = userSnap.data()?.role;
-        if (!authoritativeRole || !validRoles.includes(authoritativeRole)) {
+        const accountStatus = userSnap.data()?.accountStatus;
+        if (!authoritativeRole || !validRoles.includes(authoritativeRole) || accountStatus !== 'active') {
           throw new TaskRepositoryError(
             'PERMISSION_DENIED',
-            `User profile has role "${authoritativeRole}", which is not authorized for operations clarification dismissal.`
+            `User profile has role "${authoritativeRole}" and status "${accountStatus}", which is not authorized for operations clarification dismissal.`
           );
         }
 
