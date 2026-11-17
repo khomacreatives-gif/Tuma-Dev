@@ -13,6 +13,8 @@ test('server pricing matches the approved MWK task service fee and runner split'
   };
   const fare = calculateAuthoritativeServiceFare(task);
 
+  // K5,000 base + K2,500 short trip + K0 standard = K7,500 total
+  // 80/20 split: K6,000 runner / K1,500 TUMA (Approved 2026-11-16)
   assert.equal(fare.serviceFeeTotalMWK, 7500);
   assert.equal(fare.runnerEarningsMWK, 6000);
   assert.equal(fare.tumaCommissionMWK, 1500);
@@ -26,9 +28,11 @@ test('server pricing includes approved distance and urgency fees', () => {
     urgency: 'express',
   });
 
+  // K5,000 base + K4,000 medium trip + K2,500 express = K11,500 total
+  // 80/20 split: K9,200 runner / K2,300 TUMA (Approved 2026-11-16)
   assert.equal(fare.serviceFeeTotalMWK, 11500);
-  assert.equal(fare.runnerEarningsMWK, 9250);
-  assert.equal(fare.tumaCommissionMWK, 2250);
+  assert.equal(fare.runnerEarningsMWK, 9200);
+  assert.equal(fare.tumaCommissionMWK, 2300);
 });
 
 test('server rejects task fares changed by the browser', () => {

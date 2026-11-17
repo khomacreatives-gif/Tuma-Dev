@@ -13,6 +13,41 @@ const { toPublicRunnerProfile } = require('./public-runner-profile');
 const { sanitizeRunnerApplication } = require('./runner-application');
 const { createDiditSession, DiditApiError } = require('./didit-session');
 const { mapDiditStatus, verifyDiditSignatureV2 } = require('./didit-webhook');
+const {
+  createOrUpdateTransportTariff,
+  getTransportTariff,
+  getTariffAuditLog,
+} = require('./transport-tariff');
+const {
+  initiateRunnerMatching,
+  acceptTaskOffer,
+  declineTaskOffer,
+  expandMatchingRadius,
+} = require('./runner-matching');
+const {
+  startWaitingSession,
+  endWaitingSession,
+  getTaskWaitingMetrics,
+  disputeWaitingCharge,
+  approveWaitingCharge,
+} = require('./waiting-session');
+const {
+  sendMessage,
+  deleteMessage,
+  markMessageAsRead,
+  getConversation,
+  listConversations,
+  startConversation,
+  cleanupExpiredMessages,
+} = require('./messaging');
+const {
+  sendNotification,
+  getNotifications,
+  markNotificationAsRead,
+  deleteNotification,
+  setNotificationPreferences,
+  cleanupExpiredNotifications,
+} = require('./notification');
 
 initializeApp();
 const db = getFirestore();
@@ -1049,3 +1084,24 @@ exports.diditWebhook = onRequest({ secrets: [diditWebhookSecret] }, async (reque
     response.status(500).json({ success: false, message: 'Webhook processing failed.' });
   }
 });
+
+// ============================================
+// PHASE 8: MESSAGING & NOTIFICATIONS
+// ============================================
+
+// Export messaging functions
+exports.sendMessage = sendMessage;
+exports.deleteMessage = deleteMessage;
+exports.markMessageAsRead = markMessageAsRead;
+exports.getConversation = getConversation;
+exports.listConversations = listConversations;
+exports.startConversation = startConversation;
+exports.cleanupExpiredMessages = cleanupExpiredMessages;
+
+// Export notification functions
+exports.sendNotification = sendNotification;
+exports.getNotifications = getNotifications;
+exports.markNotificationAsRead = markNotificationAsRead;
+exports.deleteNotification = deleteNotification;
+exports.setNotificationPreferences = setNotificationPreferences;
+exports.cleanupExpiredNotifications = cleanupExpiredNotifications;

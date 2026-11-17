@@ -55,7 +55,7 @@ export function HowItWorksView({
     },
     {
       q: 'How is my service fee calculated?',
-      a: 'TUMA uses an upfront transparent pricing formula: Base Service Fee (starts from K2,500 – K3,500 depending on category) + Travel Distance Range fee (based on approximate trip distance in km) + Urgency fee (if Express or Scheduled is selected). The total service fee is clearly displayed before you dispatch.',
+      a: 'TUMA uses an upfront transparent pricing formula: Base Service Fee (minimum K2,500) + Travel Distance Range fee (based on approximate trip distance in km) + Urgency fee (if Express or Scheduled is selected). Additional charges may apply for waiting time or handling (weight-based, fragile care, additional stops). The total service fee is clearly displayed before you dispatch.',
     },
     {
       q: 'What happens if an item is unavailable or prices differ?',
@@ -302,9 +302,10 @@ export function HowItWorksView({
                   Covers the runner’s time and effort. Calculated from:
                 </p>
                 <ul className="space-y-1 text-slate-600 pl-4 list-disc">
-                  <li><strong>Base Service Fee:</strong> Standard category baseline (K2,500 – K3,500).</li>
+                  <li><strong>Base Service Fee:</strong> Minimum K2,500, varies by task category.</li>
                   <li><strong>Distance Band:</strong> Trip distance estimate across town (from K1,000 for nearby up to K4,800 for longer routes).</li>
                   <li><strong>Urgency:</strong> Standard rate, or optional Express/Scheduled priority.</li>
+                  <li><strong>Additional Charges:</strong> Waiting time (1 hour free, then K2,000+/hour) or handling (weight-based K0-K6,250, fragile care, additional stops).</li>
                 </ul>
               </div>
 

@@ -42,7 +42,8 @@ function calculateAuthoritativeServiceFare(task) {
 
   const baseServiceFee = 5000;
   const serviceFeeTotal = baseServiceFee + distanceFee + urgencyFee;
-  const runnerEarnings = 3500 + distanceFee + Math.round(urgencyFee * 0.7);
+  // Approved 2026-11-16: 80% runner / 20% TUMA split (commissionable revenue)
+  const runnerEarnings = Math.round(serviceFeeTotal * 0.80);
 
   return {
     baseServiceFeeMWK: baseServiceFee,

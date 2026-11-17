@@ -3,28 +3,17 @@
  * Platform: TUMA Malawi (Lilongwe, Blantyre, Zomba, Mzuzu)
  * Currency: Strictly Malawian Kwacha (MWK)
  *
- * Commercial Rules (Master Blueprint V1.0):
- * 1. Base Service (Labour) Fee: Minimum MWK 5,000.
- * 2. Standard Labour Revenue Split: 70% Runner / 30% TUMA (Runner MWK 3,500 / TUMA MWK 1,500).
- * 3. Transport Allowance: 100% of transport allowance goes directly to the runner (0% TUMA commission).
- * 4. Handling Surcharges: 70% Runner / 30% TUMA split.
- *    - Ordinary items < 5 kg: Free (MWK 0).
- *    - 5 kg to 15 kg: MWK 2,500 (Runner K1,750 / TUMA K750).
- *    - 15 kg to 30 kg: MWK 6,250 (Runner K4,375 / TUMA K1,875).
- *    - Fragile Care: MWK 2,500 (Runner K1,750 / TUMA K750).
- *    - Additional Stop: MWK 3,750 per stop (Runner K2,625 / TUMA K1,125).
- * 5. Waiting Time (Approved DEC-04): First 45 mins free; MWK 1,500 per 30-min block.
- *    Split: 80% Runner (MWK 1,200) / 20% TUMA (MWK 300).
- * 6. Urgency:
- *    - Standard / Scheduled: MWK 0.
- *    - Same-Day Priority: MWK 1,000 (Runner K700 / TUMA K300).
- *    - Express (<45 mins): MWK 2,500 (Runner K1,750 / TUMA K750).
- * 7. Digital Services (70/30 split):
- *    - 1 to 4 pages: MWK 5,000.
- *    - 5 to 10 pages: MWK 9,500.
- *    - 11 to 15 pages: MWK 14,500.
- *    - 16 to 20 pages: MWK 19,500.
- *    - Above 20 pages: Custom quote.
+ * PHASE 2 INTEGRATION: Transport tariffs are now configurable via TransportTariffService
+ * This engine uses approved fallback bands when tariff lookup is unavailable
+ *
+ * Commercial Rules (Master Blueprint V1.0 - Updated 2026-11-16):
+ * 1. Base Service (Labour) Fee: Minimum MWK 5,000. (80/20 split approved)
+ * 2. Standard Revenue Split: 80% Runner / 20% TUMA
+ * 3. Transport Allowance: 100% to runner (100% Runner / 0% TUMA)
+ * 4. Handling Surcharges: 70% Runner / 30% TUMA split (separate line item)
+ * 5. Waiting Time: 1 hour free, then K2,000+/hour (80% Runner / 20% TUMA - separate tracking)
+ * 6. Urgency: Standard K0, Same-Day K1,000, Express K2,500 (80/20 split)
+ * 7. Digital Services: 70/30 split (separate from Local Services)
  *
  * Reconciled Balance Invariant:
  * serviceFeeTotal === runnerEarningsMWK + tumaCommissionMWK (guaranteed exact match, zero rounding drift).
@@ -43,9 +32,9 @@ import { TaskFareBreakdown } from '../types/task';
 // Minimum base labour fee for physical errands in MWK
 export const MINIMUM_SERVICE_FEE_MWK = 5000;
 
-// Standard split percentages
-export const RUNNER_LABOUR_SHARE_PERCENT = 70;
-export const TUMA_LABOUR_COMMISSION_PERCENT = 30;
+// Standard split percentages (80/20 for commissionable revenue: service + express + transport)
+export const RUNNER_LABOUR_SHARE_PERCENT = 80;
+export const TUMA_LABOUR_COMMISSION_PERCENT = 20;
 
 // Approved distance band allowances (100% to runner)
 export const APPROVED_DISTANCE_BANDS_MWK: Record<TravelDistanceRange, number> = {
@@ -65,13 +54,19 @@ export const HANDLING_SURCHARGES_MWK = {
   additionalStopPerPoint: 3750,
 };
 
-// Waiting time rates (MWK)
+// Waiting time rates (MWK) — Approved 2026-11-16: 1 hour free, K2,000+ per hour after
+// NOTE: Waiting charges are NOT part of 80/20 commissionable split (Option B: separate tracking)
+// Split for waiting: 80% runner / 20% TUMA (applied separately from service fee)
 export const WAITING_RATES_MWK = {
-  freeMinutesIncluded: 45,
+  freeMinutesIncluded: 60,        // 1 hour grace period (changed from 45 min)
+  hourlyRateMWK: 2000,            // K2,000+ per hour after grace (owner: "over K2,000")
+  runnerSharePercent: 80,         // 80% runner
+  tumaSharePercent: 20,           // 20% TUMA
+  // Legacy block-based rates (deprecated, kept for reference only)
   blockDurationMinutes: 30,
   feePerBlockMWK: 1500,
-  runnerSharePerBlockMWK: 1200, // 80%
-  tumaSharePerBlockMWK: 300,    // 20%
+  runnerSharePerBlockMWK: 1200,
+  tumaSharePerBlockMWK: 300,
 };
 
 // Urgency surcharges (MWK)
@@ -208,16 +203,18 @@ export class PricingEngine {
     const runnerHandlingShare = Math.round(handlingFee * (RUNNER_LABOUR_SHARE_PERCENT / 100));
     const tumaHandlingShare = handlingFee - runnerHandlingShare;
 
-    // 5. Waiting Time Fee (80% Runner / 20% TUMA per DEC-04)
+    // 5. Waiting Time Fee (80% Runner / 20% TUMA — Option B: Separate tracking, not in 80/20 commissionable split)
+    // Approved 2026-11-16: 1 hour free, then K2,000+/hour
     let waitingFee = 0;
     let runnerWaitingShare = 0;
     let tumaWaitingShare = 0;
     if (params.waitingMinutes && params.waitingMinutes > WAITING_RATES_MWK.freeMinutesIncluded) {
       const extraMinutes = params.waitingMinutes - WAITING_RATES_MWK.freeMinutesIncluded;
-      const blocks = Math.ceil(extraMinutes / WAITING_RATES_MWK.blockDurationMinutes);
-      waitingFee = blocks * WAITING_RATES_MWK.feePerBlockMWK;
-      runnerWaitingShare = blocks * WAITING_RATES_MWK.runnerSharePerBlockMWK;
-      tumaWaitingShare = blocks * WAITING_RATES_MWK.tumaSharePerBlockMWK;
+      // Calculate hours (round up to nearest hour for billing)
+      const billableHours = Math.ceil(extraMinutes / 60);
+      waitingFee = billableHours * WAITING_RATES_MWK.hourlyRateMWK;
+      runnerWaitingShare = Math.round(waitingFee * (WAITING_RATES_MWK.runnerSharePercent / 100));
+      tumaWaitingShare = waitingFee - runnerWaitingShare;
     }
 
     // 6. Aggregate Totals
