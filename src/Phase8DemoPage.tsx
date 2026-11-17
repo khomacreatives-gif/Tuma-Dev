@@ -64,7 +64,7 @@ export function Phase8DemoPage() {
       city: 'Lilongwe',
       area: 'Area 3',
     },
-    transportMethods: ['Motorcycle', 'Car'],
+    transportMethods: ['Motorbike (Kabaza)', 'Vehicle / Car'],
     rating: 4.8,
     reviewsCount: 156,
     completedTasksCount: 892,
@@ -72,7 +72,7 @@ export function Phase8DemoPage() {
     isVerified: true,
     publicBio:
       'Professional errand runner with 3+ years experience. Reliable, fast, and friendly. I handle all types of errands with care.',
-    specialities: ['Grocery Shopping', 'Pharmacy Runs', 'Document Delivery', 'Online Services'],
+    specialities: ['grocery_market', 'pharmacy_medical', 'document_courier', 'custom_task'],
     offersOnlineServices: true,
     onlineServiceHourlyRate: 50000,
     onlineServiceCategories: ['proposal_writing', 'document_editing', 'data_entry'],
