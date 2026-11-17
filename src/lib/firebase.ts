@@ -12,8 +12,6 @@ import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
 import { getAnalytics, isSupported } from 'firebase/analytics';
 import { connectFunctionsEmulator, getFunctions } from 'firebase/functions';
 
-import firebaseAppletConfig from '../../firebase-applet-config.json';
-
 const getEnvVar = (key: string): string | undefined => {
   if (typeof import.meta !== 'undefined' && (import.meta as any)?.env?.[key]) {
     return (import.meta as any).env[key];
@@ -24,19 +22,18 @@ const getEnvVar = (key: string): string | undefined => {
   return undefined;
 };
 
-// Your web app's Firebase configuration (env overrides or firebase-applet-config.json)
+// Your web app's Firebase configuration
 export const firebaseConfig = {
-  apiKey: getEnvVar('VITE_FIREBASE_API_KEY') || firebaseAppletConfig.apiKey,
-  authDomain: getEnvVar('VITE_FIREBASE_AUTH_DOMAIN') || firebaseAppletConfig.authDomain,
-  projectId: getEnvVar('VITE_FIREBASE_PROJECT_ID') || firebaseAppletConfig.projectId,
-  storageBucket: getEnvVar('VITE_FIREBASE_STORAGE_BUCKET') || firebaseAppletConfig.storageBucket,
-  messagingSenderId: getEnvVar('VITE_FIREBASE_MESSAGING_SENDER_ID') || firebaseAppletConfig.messagingSenderId,
-  appId: getEnvVar('VITE_FIREBASE_APP_ID') || firebaseAppletConfig.appId,
-  measurementId: getEnvVar('VITE_FIREBASE_MEASUREMENT_ID') || firebaseAppletConfig.measurementId
+  apiKey: getEnvVar('VITE_FIREBASE_API_KEY') || "AIzaSyC50XYAIA2m3Ex4zv5g7hyUq9FefhvPpuQ",
+  authDomain: getEnvVar('VITE_FIREBASE_AUTH_DOMAIN') || "tumaapp-2dbae.firebaseapp.com",
+  projectId: getEnvVar('VITE_FIREBASE_PROJECT_ID') || "tumaapp-2dbae",
+  storageBucket: getEnvVar('VITE_FIREBASE_STORAGE_BUCKET') || "tumaapp-2dbae.firebasestorage.app",
+  messagingSenderId: getEnvVar('VITE_FIREBASE_MESSAGING_SENDER_ID') || "782492203781",
+  appId: getEnvVar('VITE_FIREBASE_APP_ID') || "1:782492203781:web:99775d216b00f9a545956c",
+  measurementId: getEnvVar('VITE_FIREBASE_MEASUREMENT_ID') || "G-QDQ13H3BN2"
 };
 
-export const FIRESTORE_DATABASE_ID =
-  getEnvVar('VITE_FIREBASE_FIRESTORE_DATABASE_ID') || firebaseAppletConfig.firestoreDatabaseId || undefined;
+export const FIRESTORE_DATABASE_ID = getEnvVar('VITE_FIREBASE_FIRESTORE_DATABASE_ID') || undefined;
 const useFirebaseEmulators = import.meta.env.DEV && import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true';
 
 // Initialize Firebase

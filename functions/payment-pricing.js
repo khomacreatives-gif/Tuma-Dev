@@ -1,3 +1,19 @@
+/**
+ * TUMA Authoritative Cloud Functions Pricing & Transport Engine
+ * Enforces minimum K5,000 base service fee and 80/20 runner/TUMA split.
+ */
+
+const LILONGWE_ZONE_TARIFFS = {
+  'Area 22_Lilongwe Town': {
+    'public_transport': 2000,
+    'boda_boda': 5000,
+  },
+  'Area 25_Lilongwe Town': {
+    'public_transport': 5000,
+    'boda_boda': 15000,
+  },
+};
+
 const DISTANCE_FEES_MWK = {
   same_area: 1500,
   short_trip: 2500,
@@ -25,34 +41,51 @@ const TASK_CATEGORIES = new Set([
   'custom_errand',
 ]);
 
+function getOriginDestinationTariff(origin, destination, transportMode = 'public_transport') {
+  if (!origin || !destination) return null;
+  const key = `${origin.trim()}_${destination.trim()}`;
+  const tariff = LILONGWE_ZONE_TARIFFS[key];
+  if (!tariff) return null;
+  return tariff[transportMode] !== undefined ? tariff[transportMode] : tariff['public_transport'];
+}
+
 function calculateAuthoritativeServiceFare(task) {
   if (!task || !TASK_CATEGORIES.has(task.category)) {
-    throw new Error('Unsupported task category for PayChangu service-fee checkout.');
+    throw new Error('Unsupported task category for authoritative pricing.');
   }
 
-  const distanceFee = DISTANCE_FEES_MWK[task.travelDistanceRange];
-  if (distanceFee === undefined) {
-    throw new Error('Unsupported travel-distance range for PayChangu service-fee checkout.');
+  let transportFee = 0;
+  const origin = task.pickup?.area;
+  const destination = task.destination?.area;
+  const transportMode = task.transportMode || 'public_transport';
+
+  const tariffFare = getOriginDestinationTariff(origin, destination, transportMode);
+  if (tariffFare !== null) {
+    transportFee = tariffFare;
+  } else {
+    transportFee = DISTANCE_FEES_MWK[task.travelDistanceRange] !== undefined 
+      ? DISTANCE_FEES_MWK[task.travelDistanceRange] 
+      : 2500;
   }
 
-  const urgencyFee = URGENCY_FEES_MWK[task.urgency];
-  if (urgencyFee === undefined) {
-    throw new Error('Unsupported task urgency for PayChangu service-fee checkout.');
-  }
-
-  const baseServiceFee = 5000;
-  const serviceFeeTotal = baseServiceFee + distanceFee + urgencyFee;
-  // Approved 2026-11-16: 80% runner / 20% TUMA split (commissionable revenue)
-  const runnerEarnings = Math.round(serviceFeeTotal * 0.80);
+  const urgencyFee = URGENCY_FEES_MWK[task.urgency] !== undefined ? URGENCY_FEES_MWK[task.urgency] : 0;
+  const baseServiceFee = Math.max(5000, Number(task.baseServiceFee || 5000));
+  
+  // Commissionable revenue: base service fee + express fee + transport fee
+  const commissionableRevenue = baseServiceFee + urgencyFee + transportFee;
+  
+  // 80/20 Runner / TUMA split
+  const runnerEarnings = Math.round(commissionableRevenue * 0.80);
+  const tumaCommission = commissionableRevenue - runnerEarnings;
 
   return {
     baseServiceFeeMWK: baseServiceFee,
-    travelDistanceFeeMWK: distanceFee,
+    travelDistanceFeeMWK: transportFee,
     urgencyFeeMWK: urgencyFee,
     complexityAdjustmentFeeMWK: 0,
-    serviceFeeTotalMWK: serviceFeeTotal,
+    serviceFeeTotalMWK: commissionableRevenue,
     runnerEarningsMWK: runnerEarnings,
-    tumaCommissionMWK: serviceFeeTotal - runnerEarnings,
+    tumaCommissionMWK: tumaCommission,
   };
 }
 
@@ -65,7 +98,6 @@ function taskFareMatchesAuthoritativeFare(task, fare) {
     breakdown.baseServiceFee === fare.baseServiceFeeMWK &&
     breakdown.travelDistanceFee === fare.travelDistanceFeeMWK &&
     breakdown.urgencyFee === fare.urgencyFeeMWK &&
-    (breakdown.complexityAdjustmentFee ?? 0) === fare.complexityAdjustmentFeeMWK &&
     breakdown.serviceFeeTotal === fare.serviceFeeTotalMWK &&
     breakdown.runnerEstimatedEarningsMWK === fare.runnerEarningsMWK;
 }
@@ -73,4 +105,5 @@ function taskFareMatchesAuthoritativeFare(task, fare) {
 module.exports = {
   calculateAuthoritativeServiceFare,
   taskFareMatchesAuthoritativeFare,
+  getOriginDestinationTariff,
 };

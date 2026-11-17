@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { PricingEngine, MINIMUM_SERVICE_FEE_MWK } from '../services/pricing.service';
 import { TaskService } from '../services/task.service';
 
-describe('TUMA Stage 4: Pricing and Task Booking Tests', () => {
+describe('TUMA Final Pricing, Transport Tariffs and Revenue Split Tests', () => {
   it('enforces minimum service fee of K5,000 for standard tasks', () => {
     const result = PricingEngine.calculateAuthoritativeFare({
       category: 'grocery_market',
@@ -14,6 +14,40 @@ describe('TUMA Stage 4: Pricing and Task Booking Tests', () => {
     expect(result.baseServiceFeeMWK).toBeGreaterThanOrEqual(MINIMUM_SERVICE_FEE_MWK);
     expect(result.serviceFeeTotalMWK).toBeGreaterThanOrEqual(MINIMUM_SERVICE_FEE_MWK);
     expect(result.currency).toBe('MWK');
+  });
+
+  it('correctly calculates explicit Lilongwe origin-destination transport tariffs', () => {
+    // Area 22 to Lilongwe Town - Public transport (K2,000)
+    const t1 = PricingEngine.calculateAuthoritativeFare({
+      originArea: 'Area 22',
+      destinationArea: 'Lilongwe Town',
+      transportMode: 'public_transport',
+    });
+    expect(t1.travelDistanceFeeMWK).toBe(2000);
+
+    // Area 22 to Lilongwe Town - Boda boda (K5,000)
+    const t2 = PricingEngine.calculateAuthoritativeFare({
+      originArea: 'Area 22',
+      destinationArea: 'Lilongwe Town',
+      transportMode: 'boda_boda',
+    });
+    expect(t2.travelDistanceFeeMWK).toBe(5000);
+
+    // Area 25 to Lilongwe Town - Public transport (K5,000)
+    const t3 = PricingEngine.calculateAuthoritativeFare({
+      originArea: 'Area 25',
+      destinationArea: 'Lilongwe Town',
+      transportMode: 'public_transport',
+    });
+    expect(t3.travelDistanceFeeMWK).toBe(5000);
+
+    // Area 25 to Lilongwe Town - Boda boda (K15,000)
+    const t4 = PricingEngine.calculateAuthoritativeFare({
+      originArea: 'Area 25',
+      destinationArea: 'Lilongwe Town',
+      transportMode: 'boda_boda',
+    });
+    expect(t4.travelDistanceFeeMWK).toBe(15000);
   });
 
   it('keeps item budget separate from TUMA service fee and runner commission', () => {
@@ -31,7 +65,7 @@ describe('TUMA Stage 4: Pricing and Task Booking Tests', () => {
     expect(result.serviceFeeTotalMWK).toBeLessThan(result.totalCustomerEstimateMWK);
   });
 
-  it('ensures balanced revenue split (runner earnings + tuma commission === service fee total)', () => {
+  it('ensures balanced 80/20 revenue split (runner earnings + tuma commission === service fee total)', () => {
     const result = PricingEngine.calculateAuthoritativeFare({
       category: 'pharmacy_medical',
       city: 'Blantyre',
@@ -43,6 +77,8 @@ describe('TUMA Stage 4: Pricing and Task Booking Tests', () => {
     });
 
     expect(result.serviceFeeTotalMWK).toBe(result.runnerEarningsMWK + result.tumaCommissionMWK);
+    expect(result.runnerEarningsMWK).toBe(Math.round(result.serviceFeeTotalMWK * 0.80));
+    expect(result.tumaCommissionMWK).toBe(result.serviceFeeTotalMWK - result.runnerEarningsMWK);
   });
 
   it('builds canonical task with correct initial state and validation', () => {
@@ -73,7 +109,7 @@ describe('TUMA Stage 4: Pricing and Task Booking Tests', () => {
         urgencyFee: 0,
         complexityAdjustmentFee: 0,
         serviceFeeTotal: 7500,
-        runnerEstimatedEarningsMWK: 5250,
+        runnerEstimatedEarningsMWK: 6000,
         currency: 'MWK',
         city: 'Lilongwe',
         travelDistance: 'short_trip',

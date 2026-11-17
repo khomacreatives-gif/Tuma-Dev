@@ -85,7 +85,7 @@ export const DEFAULT_INITIAL_HISTORY: PricingVersionHistoryItem[] = [
     approvedBy: 'KHOMA Creatives Ops Lead',
     reason: 'Initial baseline pricing calibrated for pilot launch across Lilongwe, Blantyre, Mzuzu, and Zomba.',
     summaryChanges: [
-      'Established base service fees: Minimum K2,500 by category',
+      'Established base service fees: Groceries K3,500, Courier K3,000, Queue Standing K4,500',
       'Distance bands configured: Same area K1,200, Short trip K1,800, Medium trip K3,000, Longer trip K4,800',
       'Urgency fees set: Standard K0, Same Day K1,000, Express K2,000',
       'Queue standing complexity set to K1,000 and Bulky cargo to K500'

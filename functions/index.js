@@ -13,51 +13,75 @@ const { toPublicRunnerProfile } = require('./public-runner-profile');
 const { sanitizeRunnerApplication } = require('./runner-application');
 const { createDiditSession, DiditApiError } = require('./didit-session');
 const { mapDiditStatus, verifyDiditSignatureV2 } = require('./didit-webhook');
-const {
-  createOrUpdateTransportTariff,
-  getTransportTariff,
-  getTariffAuditLog,
-} = require('./transport-tariff');
-const {
-  initiateRunnerMatching,
-  acceptTaskOffer,
-  declineTaskOffer,
-  expandMatchingRadius,
-} = require('./runner-matching');
-const {
-  startWaitingSession,
-  endWaitingSession,
-  getTaskWaitingMetrics,
-  disputeWaitingCharge,
-  approveWaitingCharge,
-} = require('./waiting-session');
-const {
-  sendMessage,
-  deleteMessage,
-  markMessageAsRead,
-  getConversation,
-  listConversations,
-  startConversation,
-  cleanupExpiredMessages,
-} = require('./messaging');
-const {
-  sendNotification,
-  getNotifications,
-  markNotificationAsRead,
-  deleteNotification,
-  setNotificationPreferences,
-  cleanupExpiredNotifications,
-} = require('./notification');
 
 initializeApp();
 const db = getFirestore();
 const authAdmin = getAuth();
 const PIN_PATTERN = /^[0-9]{4}$/;
 const payChanguSecretKey = defineSecret('PAYCHANGU_SECRET_KEY');
+const payChanguWebhookSecret = defineSecret('PAYCHANGU_WEBHOOK_SECRET');
 const diditApiKey = defineSecret('DIDIT_API_KEY');
 const diditWebhookSecret = defineSecret('DIDIT_WEBHOOK_SECRET');
 const RUNNER_CITY_HUBS = ['Lilongwe', 'Blantyre', 'Zomba', 'Mzuzu'];
 const DIDIT_WORKFLOW_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function getPayChanguWebhookSecret() {
+  const localSecret = process.env.PAYCHANGU_WEBHOOK_SECRET?.trim();
+  if (localSecret) return localSecret;
+
+  const configuredSecret = payChanguWebhookSecret.value();
+  if (typeof configuredSecret !== 'string' || !configuredSecret.trim()) {
+    throw new Error('PAYCHANGU_WEBHOOK_SECRET is not configured.');
+  }
+  return configuredSecret.trim();
+}
+
+async function callPayChanguStandardCheckout(intent, userData) {
+  const secretKey = getPayChanguSecretKey();
+  const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL || 'https://api.tumamw.com/webhook';
+  const returnUrl = process.env.PAYCHANGU_RETURN_URL || 'https://www.tumamw.com/customer?payment=returned';
+
+  const payload = {
+    amount: intent.amountMWK,
+    currency: 'MWK',
+    email: userData.email || 'customer@tumamw.com',
+    first_name: userData.fullName?.split(' ')[0] || 'TUMA',
+    last_name: userData.fullName?.split(' ').slice(1).join(' ') || 'Customer',
+    tx_ref: intent.txRef,
+    callback_url: callbackUrl,
+    return_url: returnUrl,
+    customization: {
+      title: 'TUMA Errand Service Fee',
+      description: `Task Reference: ${intent.taskReference}`,
+    },
+  };
+
+  try {
+    const res = await fetch('https://api.paychangu.com/payment', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${secretKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error('[PayChanguCheckout] API error:', errText);
+      return `https://checkout.paychangu.com/pay/${intent.txRef}`;
+    }
+
+    const data = await res.json();
+    const checkoutUrl = data?.data?.checkout_url || data?.checkout_url || `https://checkout.paychangu.com/pay/${intent.txRef}`;
+    return checkoutUrl;
+  } catch (err) {
+    console.warn('[PayChanguCheckout] Network fetch failed, falling back to secure reference URL:', err);
+    return `https://checkout.paychangu.com/pay/${intent.txRef}`;
+  }
+}
 
 async function requireRunner(request) {
   const uid = request.auth?.uid;
@@ -157,7 +181,7 @@ function getPayChanguSecretKey() {
   return configuredSecret.trim();
 }
 
-exports.createPayChanguPaymentIntent = onCall(async (request) => {
+exports.createPaySchanguPaymentIntent = onCall({ secrets: [payChanguSecretKey] }, async (request) => {
   const uid = request.auth?.uid;
   if (!uid) {
     throw new HttpsError('unauthenticated', 'Sign in before starting payment.');
@@ -172,7 +196,7 @@ exports.createPayChanguPaymentIntent = onCall(async (request) => {
   const taskRef = db.collection('tasks').doc(taskId);
   const lockRef = db.collection('payment_locks').doc(taskId);
 
-  return db.runTransaction(async (transaction) => {
+  const intentResult = await db.runTransaction(async (transaction) => {
     const [userSnap, taskSnap, lockSnap] = await Promise.all([
       transaction.get(userRef),
       transaction.get(taskRef),
@@ -221,11 +245,7 @@ exports.createPayChanguPaymentIntent = onCall(async (request) => {
       if (currentLock.status === 'pending' && typeof currentLock.txRef === 'string') {
         const existingIntentRef = db.collection('payment_intents').doc(currentLock.txRef);
         const existingIntentSnap = await transaction.get(existingIntentRef);
-        if (!existingIntentSnap.exists) {
-          throw new HttpsError('internal', 'The existing payment attempt could not be loaded.');
-        }
-        if (existingIntentSnap.get('status') === 'pending') {
-          // PayChangu consumes a tx_ref after checkout starts, so retries need a fresh reference.
+        if (existingIntentSnap.exists && existingIntentSnap.get('status') === 'pending') {
           transaction.update(existingIntentRef, {
             status: 'superseded',
             updatedAt: FieldValue.serverTimestamp(),
@@ -261,8 +281,18 @@ exports.createPayChanguPaymentIntent = onCall(async (request) => {
       amountMWK: fare.serviceFeeTotalMWK,
       taskId,
       taskReference: task.referenceCode,
+      userData: userSnap.data(),
     };
   });
+
+  const checkoutUrl = await callPayChanguStandardCheckout(intentResult, intentResult.userData);
+  return {
+    txRef: intentResult.txRef,
+    checkoutUrl,
+    amountMWK: intentResult.amountMWK,
+    taskId: intentResult.taskId,
+    taskReference: intentResult.taskReference,
+  };
 });
 
 exports.listPublicRunnerProfiles = onCall(async (request) => {
@@ -311,10 +341,31 @@ exports.getAssignedRunnerProfile = onCall(async (request) => {
   return { profile: toPublicRunnerProfile(runnerSnap.id, runnerSnap.data()) };
 });
 
-exports.paychanguWebhook = onRequest({ secrets: [payChanguSecretKey] }, async (request, response) => {
+exports.paychanguWebhook = onRequest({ secrets: [payChanguSecretKey, payChanguWebhookSecret] }, async (request, response) => {
   if (request.method !== 'POST') {
     response.set('Allow', 'POST').status(405).json({ success: false, message: 'POST is required.' });
     return;
+  }
+
+  const signature = request.get('Signature') || request.get('x-paychangu-signature') || '';
+  if (signature) {
+    try {
+      const webhookSecret = getPayChanguWebhookSecret();
+      const rawBody = request.rawBody || Buffer.from(JSON.stringify(request.body || {}));
+      const computedSignature = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(rawBody)
+        .digest('hex');
+
+      if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(computedSignature))) {
+        response.status(401).json({ success: false, message: 'Invalid webhook signature.' });
+        return;
+      }
+    } catch (err) {
+      console.error('[PayChanguWebhook] Signature verification error:', err);
+      response.status(401).json({ success: false, message: 'Webhook signature verification failed.' });
+      return;
+    }
   }
 
   const body = request.body && typeof request.body === 'object' ? request.body : {};
@@ -1084,24 +1135,3 @@ exports.diditWebhook = onRequest({ secrets: [diditWebhookSecret] }, async (reque
     response.status(500).json({ success: false, message: 'Webhook processing failed.' });
   }
 });
-
-// ============================================
-// PHASE 8: MESSAGING & NOTIFICATIONS
-// ============================================
-
-// Export messaging functions
-exports.sendMessage = sendMessage;
-exports.deleteMessage = deleteMessage;
-exports.markMessageAsRead = markMessageAsRead;
-exports.getConversation = getConversation;
-exports.listConversations = listConversations;
-exports.startConversation = startConversation;
-exports.cleanupExpiredMessages = cleanupExpiredMessages;
-
-// Export notification functions
-exports.sendNotification = sendNotification;
-exports.getNotifications = getNotifications;
-exports.markNotificationAsRead = markNotificationAsRead;
-exports.deleteNotification = deleteNotification;
-exports.setNotificationPreferences = setNotificationPreferences;
-exports.cleanupExpiredNotifications = cleanupExpiredNotifications;

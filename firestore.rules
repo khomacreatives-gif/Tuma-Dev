@@ -659,89 +659,13 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // PHASE 8: MESSAGING & NOTIFICATIONS
-    // ============================================
-
-    // Conversations Collection
-    // Participants can read/write their own conversations
-    match /conversations/{conversationId} {
-      allow read: if isAuthenticated() && (
-        resource.data.participant1Id == request.auth.uid ||
-        resource.data.participant2Id == request.auth.uid ||
-        isAdmin()
-      );
-      
-      allow create: if isAuthenticated() && (
-        request.resource.data.participant1Id == request.auth.uid ||
-        request.resource.data.participant2Id == request.auth.uid
-      ) && 
-      request.resource.data.participant1Id != request.resource.data.participant2Id;
-      
-      allow update: if isAuthenticated() && (
-        resource.data.participant1Id == request.auth.uid ||
-        resource.data.participant2Id == request.auth.uid ||
-        isAdmin()
-      ) && (
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['participant1Id', 'participant2Id', 'createdAt'])
-      );
-      
-      allow delete: if isAdmin();
-
-      // Messages Subcollection
-      // Only participants can read messages
-      // Only sender can write/delete own messages
-      match /messages/{messageId} {
-        allow read: if isAuthenticated() && (
-          resource.data.senderId == request.auth.uid ||
-          resource.data.recipientId == request.auth.uid ||
-          isAdmin()
-        );
-        
-        allow create: if isAuthenticated() && 
-          request.resource.data.senderId == request.auth.uid &&
-          request.resource.data.content.size() > 0 &&
-          request.resource.data.content.size() <= 5000;
-        
-        allow update: if isAuthenticated() && (
-          request.resource.data.senderId == request.auth.uid ||
-          isAdmin()
-        ) && (
-          // Only allow updating status and readAt
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['senderId', 'recipientId', 'conversationId', 'content', 'sentAt', 'expiresAt'])
-        );
-        
-        allow delete: if isAuthenticated() && (
-          resource.data.senderId == request.auth.uid ||
-          isAdmin()
-        );
-      }
+    // 4. GLOBAL DEFAULT DENY
+    // ==========================================
+    // Replaces all broad catch-all prototype permissions.
+    // Unmatched paths are denied by default.
+    match /{document=**} {
+      allow read, write: if false;
     }
-
-    // Notifications Collection
-    // Users can only read their own notifications
-    match /users/{userId}/notifications/{notificationId} {
-      allow read: if isAuthenticated() && request.auth.uid == userId;
-      
-      allow create: if isAuthenticated() && (
-        request.auth.uid == userId ||
-        isAdmin()
-      ) && request.resource.data.userId == userId;
-      
-      allow update: if isAuthenticated() && (
-        request.auth.uid == userId ||
-        isAdmin()
-      ) && (
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['userId', 'type', 'relatedId', 'createdAt'])
-      );
-      
-      allow delete: if isAuthenticated() && (
-        request.auth.uid == userId ||
-        isAdmin()
-      );
-    }
-
-    // Conversation Indexes (for efficient querying)
-    // Auto-created by Firestore when needed
   }
 }
 
