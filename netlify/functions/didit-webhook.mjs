@@ -1,6 +1,7 @@
 /**
  * TUMA Netlify Serverless Function: Didit KYC Webhook Listener (/api/didit-webhook)
- * Verifies V2 HMAC signature, enforces 300s freshness, and updates Firestore atomically via transactions with out-of-order event protection.
+ * Verifies V2 HMAC signature, enforces 300s freshness, validates webhook_type, workflow_id, and session_id
+ * against stored runner verifications, and applies conservative timestamp ordering (ts > existingTs, or exact eventId match for ts === existingTs).
  */
 import crypto from 'node:crypto';
 import { getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
@@ -71,77 +72,135 @@ export async function defaultHandler(req, context) {
     return jsonResponse(401, { error: 'Bad signature' });
   }
 
-  const ts = Number(parsed.timestamp);
+  const ts = Number(parsed.timestamp || parsed.created_at || Date.now() / 1000);
   if (!ts || Math.abs(Date.now() / 1000 - ts) > 300) {
     return jsonResponse(401, { error: 'Stale timestamp' });
+  }
+
+  // Validate webhook type
+  if (parsed.webhook_type && parsed.webhook_type !== 'status.updated') {
+    return jsonResponse(200, { success: true, ignored: true, reason: 'unsupported_webhook_type' });
   }
 
   const db = getAdminDb();
   const eventId = parsed.event_id;
   const uid = parsed.vendor_data;
   const providerStatus = parsed.status;
+  const workflowId = parsed.workflow_id;
+  const sessionId = parsed.session_id;
 
-  if (eventId) {
-    const eventRef = db.collection('didit_webhook_events').doc(eventId);
-    const userRef = uid && typeof uid === 'string' ? db.collection('users').doc(uid) : null;
-    const verificationRef = uid && typeof uid === 'string' ? db.collection('runner_verifications').doc(uid) : null;
-
-    try {
-      const isDuplicate = await db.runTransaction(async (transaction) => {
-        const eventSnap = await transaction.get(eventRef);
-        if (eventSnap.exists) {
-          return true;
-        }
-
-        // Atomically write event record
-        transaction.set(eventRef, {
-          eventId,
-          status: providerStatus,
-          receivedAt: FieldValue.serverTimestamp(),
-        });
-
-        // Atomically update user and runner verification records with out-of-order timestamp protection
-        if (userRef && verificationRef && uid) {
-          const userSnap = await transaction.get(userRef);
-          const existingTs = userSnap.exists ? Number(userSnap.data()?.webhookTimestamp || 0) : 0;
-
-          if (ts >= existingTs) {
-            const mappedStatus = DIDIT_STATUS_MAP[providerStatus] || 'unknown';
-            const updates = {
-              providerStatus,
-              identityVerificationStatus: mappedStatus,
-              webhookTimestamp: ts,
-              updatedAt: FieldValue.serverTimestamp(),
-            };
-
-            if (providerStatus === 'Approved') {
-              updates.operationalApprovalStatus = 'pending'; // independent admin operational approval required
-            }
-
-            transaction.set(userRef, updates, { merge: true });
-            transaction.set(verificationRef, {
-              runnerUid: uid,
-              providerStatus,
-              identityStatus: mappedStatus,
-              webhookTimestamp: ts,
-              updatedAt: FieldValue.serverTimestamp(),
-            }, { merge: true });
-          }
-        }
-
-        return false;
-      });
-
-      if (isDuplicate) {
-        return jsonResponse(200, { success: true, duplicate: true });
-      }
-    } catch (err) {
-      console.error('[DiditWebhook] Atomic transaction error:', err);
-      return jsonResponse(500, { error: 'Internal transaction error processing webhook event.' });
-    }
+  if (!eventId || !uid || typeof uid !== 'string') {
+    return jsonResponse(400, { error: 'Missing required event identifiers or vendor data.' });
   }
 
-  return jsonResponse(200, { success: true });
+  const eventRef = db.collection('didit_webhook_events').doc(eventId);
+  const userRef = db.collection('users').doc(uid);
+  const verificationRef = db.collection('runner_verifications').doc(uid);
+
+  try {
+    const outcome = await db.runTransaction(async (transaction) => {
+      const [eventSnap, verificationSnap, userSnap] = await Promise.all([
+        transaction.get(eventRef),
+        transaction.get(verificationRef),
+        transaction.get(userRef),
+      ]);
+
+      if (eventSnap.exists) {
+        return 'duplicate';
+      }
+
+      if (!verificationSnap.exists || !userSnap.exists || userSnap.get('role') !== 'runner') {
+        return 'unmatched';
+      }
+
+      const storedWorkflowId = verificationSnap.get('workflowId');
+      const storedSessionId = verificationSnap.get('sessionId');
+
+      // Validate workflow_id and session_id against stored record
+      if (workflowId && storedWorkflowId && workflowId !== storedWorkflowId) {
+        return 'invalid_workflow';
+      }
+      if (sessionId && storedSessionId && sessionId !== storedSessionId) {
+        return 'invalid_session';
+      }
+
+      const existingTs = Number(verificationSnap.get('webhookTimestamp') || 0);
+      const existingEventId = verificationSnap.get('providerEventId');
+
+      // Conservative timestamp ordering:
+      // - If ts < existingTs, ignore as stale.
+      // - If ts === existingTs, only process if eventId matches existingEventId (idempotent duplicate). Otherwise ignore ambiguous equal-timestamp updates.
+      if (ts < existingTs) {
+        transaction.set(eventRef, {
+          eventId,
+          sessionId: sessionId || storedSessionId,
+          runnerUid: uid,
+          providerStatus,
+          ignoredAsStale: true,
+          receivedAt: FieldValue.serverTimestamp(),
+        });
+        return 'stale';
+      }
+
+      if (ts === existingTs && existingEventId && eventId !== existingEventId) {
+        transaction.set(eventRef, {
+          eventId,
+          sessionId: sessionId || storedSessionId,
+          runnerUid: uid,
+          providerStatus,
+          ignoredAsAmbiguous: true,
+          receivedAt: FieldValue.serverTimestamp(),
+        });
+        return 'ambiguous_equal_timestamp';
+      }
+
+      // Atomically write event record
+      transaction.set(eventRef, {
+        eventId,
+        sessionId: sessionId || storedSessionId,
+        runnerUid: uid,
+        providerStatus,
+        receivedAt: FieldValue.serverTimestamp(),
+      });
+
+      const mappedStatus = DIDIT_STATUS_MAP[providerStatus] || 'unknown';
+      const updates = {
+        providerStatus,
+        identityVerificationStatus: mappedStatus,
+        webhookTimestamp: ts,
+        providerEventId: eventId,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      if (providerStatus === 'Approved') {
+        updates.operationalApprovalStatus = 'pending'; // independent admin operational approval required
+      }
+
+      transaction.set(userRef, updates, { merge: true });
+      transaction.set(verificationRef, {
+        runnerUid: uid,
+        workflowId: workflowId || storedWorkflowId,
+        sessionId: sessionId || storedSessionId,
+        providerStatus,
+        identityStatus: mappedStatus,
+        webhookTimestamp: ts,
+        providerEventId: eventId,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+
+      return 'processed';
+    });
+
+    return jsonResponse(200, {
+      success: true,
+      outcome,
+      ...(outcome === 'duplicate' ? { duplicate: true } : {}),
+      ...(outcome === 'unmatched' || outcome === 'invalid_workflow' || outcome === 'invalid_session' ? { ignored: true } : {}),
+    });
+  } catch (err) {
+    console.error('[DiditWebhook] Atomic transaction error:', err);
+    return jsonResponse(500, { error: 'Internal transaction error processing webhook event.' });
+  }
 }
 
 export const config = { path: '/api/didit-webhook' };

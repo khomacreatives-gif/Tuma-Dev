@@ -1,6 +1,7 @@
 /**
  * TUMA Netlify Serverless Function: PayChangu Webhook Listener (/api/paychangu-webhook)
- * Verifies PayChangu signatures, re-verifies via API, and updates Firestore atomically.
+ * Enforces fail-closed HMAC-SHA256 signature verification, server-side API re-verification,
+ * and atomic Firestore transaction updates.
  */
 import crypto from 'node:crypto';
 import { getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
@@ -21,13 +22,13 @@ export async function defaultHandler(req, context) {
     return jsonResponse(405, { success: false, message: 'Method Not Allowed' });
   }
 
-  const signature = req.headers.get('Signature') || req.headers.get('x-paychangu-signature') || '';
-  const webhookSecret = process.env.PAYCHANGU_WEBHOOK_SECRET?.trim();
   const secretKey = process.env.PAYCHANGU_SECRET_KEY?.trim();
-
   if (!secretKey) {
     return jsonResponse(500, { success: false, message: 'PAYCHANGU_SECRET_KEY is not configured.' });
   }
+
+  const webhookSecret = process.env.PAYCHANGU_WEBHOOK_SECRET?.trim();
+  const signature = req.headers.get('Signature') || req.headers.get('x-paychangu-signature') || '';
 
   const rawBody = await req.text();
   let body = {};
@@ -37,14 +38,20 @@ export async function defaultHandler(req, context) {
     return jsonResponse(400, { success: false, message: 'Invalid JSON body.' });
   }
 
-  if (signature && webhookSecret) {
+  // Fail-closed signature verification when webhook secret is configured
+  if (webhookSecret) {
+    if (!signature) {
+      return jsonResponse(401, { success: false, message: 'Missing webhook signature.' });
+    }
     try {
       const computedSignature = crypto
         .createHmac('sha256', webhookSecret)
         .update(rawBody, 'utf8')
         .digest('hex');
 
-      if (!crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(computedSignature))) {
+      const sigBuf = Buffer.from(signature);
+      const compBuf = Buffer.from(computedSignature);
+      if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
         return jsonResponse(401, { success: false, message: 'Invalid webhook signature.' });
       }
     } catch (err) {
@@ -176,6 +183,7 @@ export async function defaultHandler(req, context) {
       transaction.update(taskRef, {
         paymentStatus: 'verified',
         paymentReference: providerReference,
+        paymentVerifiedAt: FieldValue.serverTimestamp(),
         status: taskSnap.get('status') === 'request_received' ? 'payment_confirmed' : taskSnap.get('status'),
         updatedAt: FieldValue.serverTimestamp(),
       });

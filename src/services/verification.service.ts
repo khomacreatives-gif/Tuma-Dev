@@ -1,5 +1,5 @@
 import { httpsCallable } from 'firebase/functions';
-import { functions } from '../lib/firebase';
+import { functions, auth } from '../lib/firebase';
 import {
   DiditSession,
   AccountStatus,
@@ -42,9 +42,29 @@ export class VerificationService {
   }
 
   public static async createDiditSession(): Promise<DiditSession> {
-    const createSession = httpsCallable<void, DiditSession>(functions, 'createDiditSession');
-    const response = await createSession();
-    return response.data;
+    const currentUser = auth.currentUser;
+    const token = currentUser ? await currentUser.getIdToken() : '';
+
+    const res = await fetch('/api/didit-session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({}),
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.url) {
+      throw new Error(data.error || data.message || 'Could not start verification session.');
+    }
+
+    return {
+      sessionId: data.sessionId || data.session_id,
+      url: data.url,
+      providerStatus: data.providerStatus || 'Not Started',
+      expiresAt: data.expiresAt || new Date(Date.now() + 86400000).toISOString(),
+    };
   }
 
   public static async getRunnerVerificationStatus(): Promise<RunnerVerificationStatus> {
