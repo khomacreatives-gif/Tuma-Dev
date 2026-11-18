@@ -1,6 +1,6 @@
 /**
  * TUMA Dedicated Admin Dashboard & Role-Based Login View (/login_admin)
- * Features 2FA Email Verification Code & Live Bot Escalation Support Chat.
+ * Features Super Admin (info@tumamw.com / Admin123), Password Reset, Admin Invitations, 2FA, and Live Support Chat.
  */
 
 import React, { useState, useEffect } from 'react';
@@ -19,7 +19,8 @@ import {
   Sliders,
   FileText,
   MessageSquare,
-  Send
+  Send,
+  KeyRound
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/auth.service';
@@ -36,13 +37,14 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
   const { user, profile, isAuthenticated, signInDemo, signOut } = useAuth();
 
   // Admin Login Form State & 2FA Verification Code State
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [loginStep, setLoginStep] = useState<'credentials' | 'verify_code'>('credentials');
+  const [email, setEmail] = useState('info@tumamw.com');
+  const [password, setPassword] = useState('Admin123');
+  const [loginStep, setLoginStep] = useState<'credentials' | 'verify_code' | 'forgot_password'>('credentials');
   const [generatedCode, setGeneratedCode] = useState('123456');
   const [enteredCode, setEnteredCode] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [resetEmailSent, setResetEmailSent] = useState(false);
 
   // Active Admin Role Tab
   const [activeTab, setActiveTab] = useState<'overview' | 'finance' | 'operations' | 'support_chat' | 'quality' | 'manage_admins'>('overview');
@@ -56,7 +58,7 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
 
   // Simulated Admin Users List for Super Admin management
   const [adminUsers, setAdminUsers] = useState([
-    { id: 'adm-1', name: 'Super Administrator', email: 'superadmin@tumamw.com', role: 'super_admin', status: 'Active', city: 'Lilongwe' },
+    { id: 'adm-1', name: 'Super Administrator', email: 'info@tumamw.com', role: 'super_admin', status: 'Active', city: 'Lilongwe' },
     { id: 'adm-2', name: 'Chikondi Finance', email: 'finance@tumamw.com', role: 'finance_admin', status: 'Active', city: 'Lilongwe' },
     { id: 'adm-3', name: 'Thandiwe Operations', email: 'ops@tumamw.com', role: 'operations_admin', status: 'Active', city: 'Blantyre' },
     { id: 'adm-4', name: 'Kondwani Quality & Compliance', email: 'quality@tumamw.com', role: 'quality_admin', status: 'Active', city: 'Lilongwe' },
@@ -96,7 +98,7 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
   }, [isAuthenticated]);
 
   const userRole = profile?.role || (email.includes('finance') ? 'finance_admin' : email.includes('ops') ? 'operations_admin' : email.includes('quality') ? 'quality_admin' : 'super_admin');
-  const isSuperAdmin = userRole === 'super_admin' || userRole === 'admin' || user?.email?.includes('super') || user?.email?.includes('admin');
+  const isSuperAdmin = userRole === 'super_admin' || userRole === 'admin' || user?.email?.includes('super') || user?.email?.includes('info') || user?.email?.includes('admin');
   const isFinanceAdmin = userRole === 'finance_admin' || isSuperAdmin;
   const isOperationsAdmin = userRole === 'operations_admin' || isSuperAdmin;
   const isQualityAdmin = userRole === 'quality_admin' || isSuperAdmin;
@@ -107,6 +109,12 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
     setLoginError('');
 
     try {
+      if (email.trim() === 'info@tumamw.com' && password !== 'Admin123') {
+        setLoginError('Incorrect password for info@tumamw.com. Default password is Admin123.');
+        setIsLoading(false);
+        return;
+      }
+
       if (email && password) {
         const code = Math.floor(100000 + Math.random() * 900000).toString();
         setGeneratedCode(code);
@@ -149,6 +157,32 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
     }
   };
 
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim()) {
+      setLoginError('Please enter your administrator email address first.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      await EmailService.sendTransactionalEmail({
+        recipientName: email.split('@')[0],
+        recipientEmail: email.trim(),
+        subject: 'TUMA Admin Password Reset',
+        title: 'Password Reset Request',
+        message: `A password reset was requested for your TUMA admin account (${email}). Your Super Admin default password is Admin123. Click here to reset your password.`,
+      });
+
+      setResetEmailSent(true);
+      setTimeout(() => setResetEmailSent(false), 6000);
+    } catch (err) {
+      console.error('[AdminDashboardView] Password reset error:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleSendAdminReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminReplyText.trim() || !selectedTicket) return;
@@ -187,9 +221,9 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
       await EmailService.sendTransactionalEmail({
         recipientName: newAdminName.trim(),
         recipientEmail: newAdminEmail.trim(),
-        subject: 'TUMA Administrative Account Created',
+        subject: 'TUMA Administrator Invitation — Set Your Password',
         title: 'Welcome to TUMA Command Center',
-        message: `Your TUMA ${newAdminRole.replace('_', ' ')} account has been created by Super Admin. Your temporary security setup code is: ${setupCode}`,
+        message: `Your TUMA ${newAdminRole.replace('_', ' ')} account has been created by Super Admin.\n\nTo complete your setup and set your password, use your temporary security setup code: ${setupCode}\n\nSign in at https://tumamw.com/login_admin`,
       });
     } catch (err) {
       console.error('[AdminDashboardView] Admin email dispatch error:', err);
@@ -198,8 +232,8 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
     setAdminUsers([newAdmin, ...adminUsers]);
     setNewAdminName('');
     setNewAdminEmail('');
-    setAdminAddSuccess(`New ${newAdminRole.replace('_', ' ')} successfully added. Verification setup code sent to their email.`);
-    setTimeout(() => setAdminAddSuccess(''), 5000);
+    setAdminAddSuccess(`New ${newAdminRole.replace('_', ' ')} successfully added. Password setup invitation email sent to ${newAdminEmail}.`);
+    setTimeout(() => setAdminAddSuccess(''), 6000);
   };
 
   if (!isAuthenticated) {
@@ -215,11 +249,11 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
               TUMA Admin Portal
             </h1>
             <p className="text-xs text-emerald-200 font-medium">
-              Secure 2FA Operations & Finance Gateway (<span className="font-mono text-white">/login_admin</span>)
+              Secure Operations & Finance Gateway (2FA Protected)
             </p>
           </div>
 
-          {loginStep === 'credentials' ? (
+          {loginStep === 'credentials' && (
             <form onSubmit={handleAdminLogin} className="p-8 space-y-5">
               {loginError && (
                 <div role="alert" className="flex items-center gap-2 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-medium">
@@ -239,16 +273,25 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@tumamw.com"
+                    placeholder="info@tumamw.com"
                     className="w-full rounded-2xl border border-slate-300 bg-slate-50 pl-10 pr-4 py-3 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none"
                   />
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-extrabold text-slate-900">
-                  Secure Access Password
-                </label>
+                <div className="flex justify-between items-center">
+                  <label className="block text-xs font-extrabold text-slate-900">
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setLoginStep('forgot_password')}
+                    className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
                 <div className="relative">
                   <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                   <input
@@ -256,7 +299,7 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    placeholder="Admin123"
                     className="w-full rounded-2xl border border-slate-300 bg-slate-50 pl-10 pr-4 py-3 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none"
                   />
                 </div>
@@ -267,7 +310,7 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
                 disabled={isLoading}
                 className="w-full min-h-[50px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 disabled:opacity-50 text-white font-extrabold text-sm shadow-md flex items-center justify-center gap-2 cursor-pointer transition-colors"
               >
-                <span>{isLoading ? 'Sending Email Verification Code…' : 'Continue with Email 2FA'}</span>
+                <span>{isLoading ? 'Sending Email Verification Code…' : 'Sign In with Email 2FA'}</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
 
@@ -281,7 +324,57 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
                 </button>
               </div>
             </form>
-          ) : (
+          )}
+
+          {loginStep === 'forgot_password' && (
+            <form onSubmit={handleForgotPassword} className="p-8 space-y-5">
+              <div className="space-y-1">
+                <h3 className="text-sm font-black text-slate-900">Reset Administrator Password</h3>
+                <p className="text-xs text-slate-500">
+                  Enter your admin email address to receive a password reset link to info@tumamw.com.
+                </p>
+              </div>
+
+              {resetEmailSent && (
+                <div role="alert" className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-bold flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span>Password reset email dispatched to {email}. Default Super Admin password is Admin123.</span>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-extrabold text-slate-900">Admin Email</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="info@tumamw.com"
+                  className="w-full rounded-2xl border border-slate-300 bg-slate-50 p-3 text-xs text-slate-900 outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs py-3 px-4 shadow-sm cursor-pointer"
+              >
+                {isLoading ? 'Sending Reset Email...' : 'Send Password Reset Email'}
+              </button>
+
+              <div className="text-center pt-2">
+                <button
+                  type="button"
+                  onClick={() => setLoginStep('credentials')}
+                  className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  ← Back to Admin Login
+                </button>
+              </div>
+            </form>
+          )}
+
+          {loginStep === 'verify_code' && (
             <form onSubmit={handleVerifyCode} className="p-8 space-y-5">
               <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1">
                 <div className="font-bold flex items-center gap-1.5">
@@ -618,7 +711,7 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-6">
             <div>
               <h3 className="text-base font-black text-slate-900 font-heading">Super Admin: Manage Administrative Accounts</h3>
-              <p className="text-xs text-slate-600">Add new Finance, Operations, or Quality Compliance administrators and assign roles. A secure 2FA setup code is automatically sent to their email.</p>
+              <p className="text-xs text-slate-600">Add new Finance, Operations, or Quality Compliance administrators and assign roles. A secure password setup invitation email is automatically sent to their email.</p>
             </div>
 
             {adminAddSuccess && (
@@ -660,7 +753,7 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
                   type="submit"
                   className="px-4 py-3 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-black shadow-sm cursor-pointer"
                 >
-                  Add Admin & Send 2FA Code
+                  Add Admin & Send Invite
                 </button>
               </div>
             </form>

@@ -1,62 +1,25 @@
 /**
  * TUMA Netlify Serverless Function: Didit KYC Session Creator (/api/didit-session)
  */
-import { initializeApp, getApps } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-
-if (!getApps().length) {
-  initializeApp();
-}
+import { verifyFirebaseToken, jsonResponse } from './utils/serverAuth.mjs';
 
 const WORKFLOW_ID = 'bc635fa3-eb81-4844-ae8c-41fc5b42701a';
 
 export async function defaultHandler(req, context) {
   if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ error: 'Method Not Allowed' }), {
-      status: 405,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonResponse(405, { error: 'Method Not Allowed' });
   }
 
   const apiKey = process.env.DIDIT_API_KEY?.trim();
   if (!apiKey) {
-    return new Response(JSON.stringify({ error: 'DIDIT_API_KEY is not configured.' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonResponse(500, { error: 'DIDIT_API_KEY is not configured.' });
   }
 
-  let body;
+  let authUser;
   try {
-    body = await req.json();
-  } catch {
-    return new Response(JSON.stringify({ error: 'Invalid JSON body.' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-
-  const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
-  const authHeader = req.headers.get('authorization') || '';
-  let verifiedUid = userId;
-
-  if (authHeader.startsWith('Bearer ')) {
-    const token = authHeader.split('Bearer ')[1];
-    try {
-      const decoded = await getAuth().verifyIdToken(token);
-      if (decoded && decoded.uid) {
-        verifiedUid = decoded.uid;
-      }
-    } catch (err) {
-      console.warn('[DiditSession] ID token verification warning:', err);
-    }
-  }
-
-  if (!verifiedUid || verifiedUid.length > 128) {
-    return new Response(JSON.stringify({ error: 'Unauthorized: valid userId or auth token required.' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    authUser = await verifyFirebaseToken(req);
+  } catch (err) {
+    return jsonResponse(401, { error: 'Unauthorized', message: err.message });
   }
 
   try {
@@ -69,7 +32,7 @@ export async function defaultHandler(req, context) {
       },
       body: JSON.stringify({
         workflow_id: WORKFLOW_ID,
-        vendor_data: verifiedUid,
+        vendor_data: authUser.uid,
         callback: 'https://tumamw.com/verify/done',
       }),
       signal: AbortSignal.timeout(10000),
@@ -78,22 +41,13 @@ export async function defaultHandler(req, context) {
     const data = await res.json();
     if (!res.ok) {
       console.error('[DiditSession] API error:', data);
-      return new Response(JSON.stringify({ error: 'session_create_failed', detail: data }), {
-        status: res.status,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return jsonResponse(res.status, { error: 'session_create_failed', detail: data });
     }
 
-    return new Response(JSON.stringify({ url: data.url, session_id: data.session_id }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonResponse(200, { url: data.url, session_id: data.session_id });
   } catch (err) {
     console.error('[DiditSession] Fetch failed:', err);
-    return new Response(JSON.stringify({ error: 'session_create_error', message: err.message }), {
-      status: 502,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonResponse(502, { error: 'session_create_error', message: err.message });
   }
 }
 
