@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { DiditSdk } from "@didit-protocol/sdk-web";
 import { ShieldCheck, LoaderCircle, AlertCircle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { auth } from '../../lib/firebase';
 
 export function VerifyButton() {
   const { user } = useAuth();
@@ -23,9 +24,15 @@ export function VerifyButton() {
     setErrorMsg('');
 
     try {
+      const currentUser = auth.currentUser;
+      const token = currentUser ? await currentUser.getIdToken() : '';
+
       const res = await fetch('/api/didit-session', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ userId: user.uid }),
       });
 

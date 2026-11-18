@@ -129,9 +129,9 @@ function getDiditApiKey() {
 }
 
 function getDiditWorkflowId() {
-  const workflowId = process.env.DIDIT_WORKFLOW_ID?.trim() || 'bc635fa3-eb81-4844-ae8c-41fc5b42701a';
+  const workflowId = process.env.DIDIT_WORKFLOW_ID?.trim();
   if (!workflowId || !DIDIT_WORKFLOW_ID_PATTERN.test(workflowId)) {
-    return 'bc635fa3-eb81-4844-ae8c-41fc5b42701a';
+    throw new Error('DIDIT_WORKFLOW_ID is not configured with a valid workflow UUID.');
   }
   return workflowId;
 }

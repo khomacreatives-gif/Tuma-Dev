@@ -1,6 +1,7 @@
 /**
  * TUMA Payment Service - Netlify Serverless Function Integration for PayChangu
  */
+import { auth } from '../lib/firebase';
 
 export interface PayChanguCheckoutInput {
   taskId: string;
@@ -164,10 +165,14 @@ export class PaymentService {
     const amountMWK = input.amountMWK || 7500;
     const [firstName = '', ...lastNameParts] = input.customerName.trim().split(/\s+/).filter(Boolean);
 
+    const currentUser = auth.currentUser;
+    const token = currentUser ? await currentUser.getIdToken() : '';
+
     const res = await fetch('/api/paychangu-init', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({
         amount: amountMWK,
