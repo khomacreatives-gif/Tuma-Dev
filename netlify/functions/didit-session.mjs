@@ -6,7 +6,16 @@
 import { verifyFirebaseToken, getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 
-const WORKFLOW_ID = process.id?.DIDIT_WORKFLOW_ID || process.env.DIDIT_WORKFLOW_ID || 'bc635fa3-eb81-4844-ae8c-41fc5b42701a';
+const DIDIT_WORKFLOW_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function getWorkflowId() {
+  const workflowId = process.env.DIDIT_WORKFLOW_ID?.trim();
+  if (!workflowId || !DIDIT_WORKFLOW_ID_PATTERN.test(workflowId)) {
+    throw new Error('DIDIT_WORKFLOW_ID is not configured with a valid workflow UUID.');
+  }
+  return workflowId;
+}
+
 const DIDIT_SESSION_URL = 'https://verification.didit.me/v3/session/';
 
 export async function defaultHandler(req, context) {
@@ -17,6 +26,13 @@ export async function defaultHandler(req, context) {
   const apiKey = process.env.DIDIT_API_KEY?.trim();
   if (!apiKey) {
     return jsonResponse(500, { error: 'DIDIT_API_KEY is not configured.' });
+  }
+
+  let workflowId;
+  try {
+    workflowId = getWorkflowId();
+  } catch (err) {
+    return jsonResponse(500, { error: err.message });
   }
 
   let authUser;
@@ -57,7 +73,7 @@ export async function defaultHandler(req, context) {
         'x-api-key': apiKey,
       },
       body: JSON.stringify({
-        workflow_id: WORKFLOW_ID,
+        workflow_id: workflowId,
         vendor_data: authUser.uid,
         callback: process.env.DIDIT_CALLBACK_URL || 'https://tumamw.com/verify/done',
       }),
@@ -85,7 +101,7 @@ export async function defaultHandler(req, context) {
       const update = {
         runnerUid: authUser.uid,
         provider: 'didit',
-        workflowId: WORKFLOW_ID,
+        workflowId,
         sessionId,
         providerStatus,
         identityStatus: sameSession && typeof currentVerification.get('identityStatus') === 'string'
