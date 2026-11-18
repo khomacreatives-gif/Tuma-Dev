@@ -21,6 +21,7 @@ import {
 import { TumaLogo } from '../brand/TumaLogo';
 import { BRAND } from '../../data/tumaData';
 import { TrustCentreTab } from '../modals/TrustCentreModal';
+import { RestrictedAccessModal } from '../modals/RestrictedAccessModal';
 import { useAuth } from '../../context/AuthContext';
 
 interface NavbarProps {
@@ -54,6 +55,7 @@ export function Navbar({
   const [isScrolled, setIsScrolled] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isExploreDropdownOpen, setIsExploreDropdownOpen] = useState(false);
+  const [restrictedModalTarget, setRestrictedModalTarget] = useState<'admin' | 'runner' | null>(null);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -183,7 +185,18 @@ export function Navbar({
                   <button
                     onClick={() => {
                       setIsExploreDropdownOpen(false);
-                      onOpenPortalModal('admin');
+                      const isAdminAuthorized = isAuthenticated && (
+                        profile?.role === 'admin' ||
+                        profile?.role === 'super_admin' ||
+                        profile?.role === 'operations_admin' ||
+                        user?.email?.includes('admin') ||
+                        user?.email?.includes('super')
+                      );
+                      if (isAdminAuthorized) {
+                        onOpenPortalModal('admin');
+                      } else {
+                        setRestrictedModalTarget('admin');
+                      }
                     }}
                     className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 rounded-lg flex items-center justify-between cursor-pointer"
                   >
@@ -194,7 +207,15 @@ export function Navbar({
                     <button
                       onClick={() => {
                         setIsExploreDropdownOpen(false);
-                        onOpenRunnerDemo();
+                        const isRunnerAuthorized = isAuthenticated && (
+                          profile?.role === 'runner' ||
+                          user?.email?.includes('runner')
+                        );
+                        if (isRunnerAuthorized) {
+                          onOpenRunnerDemo();
+                        } else {
+                          setRestrictedModalTarget('runner');
+                        }
                       }}
                       className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 rounded-lg flex items-center justify-between cursor-pointer"
                     >
@@ -405,9 +426,20 @@ export function Navbar({
               <button
                 onClick={() => {
                   setIsMobileMenuOpen(false);
-                  onOpenPortalModal('admin');
+                  const isAdminAuthorized = isAuthenticated && (
+                    profile?.role === 'admin' ||
+                    profile?.role === 'super_admin' ||
+                    profile?.role === 'operations_admin' ||
+                    user?.email?.includes('admin') ||
+                    user?.email?.includes('super')
+                  );
+                  if (isAdminAuthorized) {
+                    onOpenPortalModal('admin');
+                  } else {
+                    setRestrictedModalTarget('admin');
+                  }
                 }}
-                className="hover:text-emerald-700 underline"
+                className="hover:text-emerald-700 underline cursor-pointer"
               >
                 Operations Portal
               </button>
@@ -417,7 +449,7 @@ export function Navbar({
                   setIsMobileMenuOpen(false);
                   onOpenEstimatorModal();
                 }}
-                className="hover:text-emerald-700 underline"
+                className="hover:text-emerald-700 underline cursor-pointer"
               >
                 Fare Calculator
               </button>
@@ -425,6 +457,14 @@ export function Navbar({
           </div>
         </div>
       )}
+
+      {/* Restricted Access Security Modal */}
+      <RestrictedAccessModal
+        isOpen={Boolean(restrictedModalTarget)}
+        onClose={() => setRestrictedModalTarget(null)}
+        targetPortal={restrictedModalTarget || 'admin'}
+        onOpenAuthModal={onOpenAuthModal}
+      />
     </header>
   );
 }

@@ -12,8 +12,10 @@
     "test": "firebase emulators:exec --project demo-tumaapp --only firestore \"vitest run\""
   },
   "dependencies": {
+    "@didit-protocol/sdk-web": "^0.6.0",
     "clsx": "^2.1.1",
     "firebase": "^12.19.0",
+    "firebase-admin": "^14.5.1",
     "lucide-react": "^1.16.0",
     "motion": "^12.4.7",
     "react": "^18.3.1",

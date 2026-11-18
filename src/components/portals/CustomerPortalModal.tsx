@@ -22,6 +22,10 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { RunnerDirectory } from '../customer/RunnerDirectory';
+import { HeroErrandProBanner } from '../customer/HeroErrandProBanner';
+import { RecurringErrandsModal } from '../modals/RecurringErrandsModal';
+import { CustomerWalletModal } from '../modals/CustomerWalletModal';
+import { Repeat } from 'lucide-react';
 import { formatMWK } from '../../lib/utils';
 import { MalawiCity, CustomerPaymentPreference, CustomerTrackingTask } from '../../types';
 import { CustomerTrackingRegistry } from '../../data/demoTrackingTasks';
@@ -81,6 +85,8 @@ export function CustomerPortalModal({
   const [feedbackCount, setFeedbackCount] = useState<number>(() => 
     AccountRegistry.getFeedbackCount()
   );
+  const [isRecurringOpen, setIsRecurringOpen] = useState(false);
+  const [isWalletOpen, setIsWalletOpen] = useState(false);
 
   // Real-time Firestore task subscription for authenticated production customers
   useEffect(() => {
@@ -443,6 +449,22 @@ export function CustomerPortalModal({
               >
                 <PlusCircle className="w-4 h-4" />
                 <span>Request an Errand</span>
+              </button>
+
+              <button
+                onClick={() => setIsRecurringOpen(true)}
+                className="px-3.5 py-2.5 min-h-[42px] bg-emerald-800 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
+              >
+                <Repeat className="w-4 h-4 text-emerald-300" />
+                <span>Recurring</span>
+              </button>
+
+              <button
+                onClick={() => setIsWalletOpen(true)}
+                className="px-3.5 py-2.5 min-h-[42px] bg-emerald-800 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
+              >
+                <Wallet className="w-4 h-4 text-emerald-300" />
+                <span>Wallet</span>
               </button>
               {onOpenTrackModal && (
                 <button
@@ -878,6 +900,31 @@ export function CustomerPortalModal({
             </div>
           )}
 
+          {/* Tab: Meet Runners & Runner Directory */}
+          {activeTab === 'runners' && (
+            <div className="space-y-6">
+              <HeroErrandProBanner
+                onHireRunner={() => {
+                  onClose();
+                  onOpenHireModal();
+                }}
+                onSelectCategory={() => {
+                  onClose();
+                  onOpenHireModal();
+                }}
+              />
+
+              <RunnerDirectory
+                isProductionCustomer={isProductionCustomer}
+                onOpenAuthModal={onOpenAuthModal}
+                onOpenHireModal={() => {
+                  onClose();
+                  onOpenHireModal();
+                }}
+              />
+            </div>
+          )}
+
           {/* Tab 4: Saved Preferences & Session Profile Editing */}
           {activeTab === 'preferences' && (
             <div className="space-y-6">
@@ -1041,6 +1088,19 @@ export function CustomerPortalModal({
           </div>
         </div>
       </div>
+
+      {/* Recurring Errands Modal */}
+      <RecurringErrandsModal
+        isOpen={isRecurringOpen}
+        onClose={() => setIsRecurringOpen(false)}
+        onOpenHireModal={onOpenHireModal}
+      />
+
+      {/* Customer Digital Wallet Modal */}
+      <CustomerWalletModal
+        isOpen={isWalletOpen}
+        onClose={() => setIsWalletOpen(false)}
+      />
     </div>
   );
 }

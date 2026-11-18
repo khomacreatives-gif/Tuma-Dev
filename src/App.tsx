@@ -12,6 +12,8 @@ import { CtaSection } from './components/sections/CtaSection';
 
 import type { TrustCentreTab } from './components/modals/TrustCentreModal';
 import { TaskCategory, TaskUrgency, Task, OnlineServiceListing } from './types';
+import { AdminDashboardView } from './components/views/AdminDashboardView';
+import { AskTumaAssistant } from './components/common/AskTumaAssistant';
 
 // Performance Optimization: Lazy-load modal overlays to drastically reduce initial bundle size for low-data conditions
 const HireRunnerModal = lazy(() =>
@@ -50,6 +52,9 @@ const RunnerPreferencesModal = lazy(() =>
 const AuthModal = lazy(() =>
   import('./components/modals/AuthModal').then((m) => ({ default: m.AuthModal }))
 );
+const KhomaCreativesModal = lazy(() =>
+  import('./components/modals/KhomaCreativesModal').then((m) => ({ default: m.KhomaCreativesModal }))
+);
 const HowItWorksView = lazy(() =>
   import('./components/views/HowItWorksView').then((m) => ({ default: m.HowItWorksView }))
 );
@@ -86,12 +91,28 @@ export function App() {
   const [isOnlineProviderApplyOpen, setIsOnlineProviderApplyOpen] = useState(false);
   const [selectedOnlineListing, setSelectedOnlineListing] = useState<OnlineServiceListing | null>(null);
   const [isOnlineDetailOpen, setIsOnlineDetailOpen] = useState(false);
+  const [isAdminRoute, setIsAdminRoute] = useState(false);
+  const [isKhomaModalOpen, setIsKhomaModalOpen] = useState(false);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
-      setActivePortalModal('admin');
+    if (typeof window !== 'undefined') {
+      const path = window.location.pathname;
+      if (path === '/login_admin' || path === '/admin') {
+        setIsAdminRoute(true);
+      }
     }
   }, []);
+
+  if (isAdminRoute) {
+    return (
+      <AuthProvider>
+        <AdminDashboardView onReturnToHome={() => {
+          setIsAdminRoute(false);
+          window.history.pushState({}, '', '/');
+        }} />
+      </AuthProvider>
+    );
+  }
 
   const handleOpenAuthModal = (mode: 'login' | 'register' = 'login', defaultRole: 'customer' | 'runner' = 'customer') => {
     setAuthModalMode(mode);
@@ -230,10 +251,20 @@ export function App() {
         onOpenRunnerDemo={() => setActivePortalModal('runner')}
         onOpenTrackModal={() => handleOpenTracking()}
         onOpenTrustCentre={(tab) => handleOpenTrustCentre(tab)}
+        onOpenKhomaModal={() => setIsKhomaModalOpen(true)}
       />
+
+      {/* Ask Tuma AI Assistant Widget */}
+      <AskTumaAssistant />
 
       {/* Modals & Portals (Lazy loaded with Suspense to conserve mobile bandwidth) */}
       <Suspense fallback={null}>
+        {isKhomaModalOpen && (
+          <KhomaCreativesModal
+            isOpen={isKhomaModalOpen}
+            onClose={() => setIsKhomaModalOpen(false)}
+          />
+        )}
         {isHireModalOpen && (
           <HireRunnerModal
             isOpen={isHireModalOpen}

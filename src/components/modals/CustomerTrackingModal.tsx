@@ -42,6 +42,7 @@ import { SupportRegistry } from '../../data/demoSupportRegistry';
 import { UpdatesRegistry } from '../../data/demoUpdatesRegistry';
 import { UpdatesCentreView } from '../updates/UpdatesCentreView';
 import { TaskStatusSummaryCard } from '../tracking/TaskStatusSummaryCard';
+import { LiveRouteTrackerView } from '../tracking/LiveRouteTrackerView';
 import { CustomerClarificationCard } from '../customer/CustomerClarificationCard';
 import { ConnectionStatusBanner } from '../common/ConnectionStatusBanner';
 import { useAuth } from '../../context/AuthContext';
@@ -1166,6 +1167,15 @@ export function CustomerTrackingModal({
 
               {/* Clear Task Status Summary (Step 12B) */}
               <TaskStatusSummaryCard task={currentTask} />
+
+              {/* Live Route Map Tracking Simulation */}
+              <LiveRouteTrackerView
+                pickupArea={currentTask.pickupArea}
+                destinationArea={currentTask.destinationArea}
+                cityHub={currentTask.cityHub || 'Lilongwe'}
+                status={currentTask.status}
+                runnerName={assignedRunnerProfile?.displayName || 'Ellen Kylie'}
+              />
 
               {/* Safe Task Clarifications Response Card (Step 12C) */}
               <CustomerClarificationCard 

@@ -58,6 +58,8 @@ import { UpdatesRegistry } from '../../data/demoUpdatesRegistry';
 import { UpdatesCentreView } from '../updates/UpdatesCentreView';
 import { RunnerQuickActionsCard } from '../runner/RunnerQuickActionsCard';
 import { RunnerClarificationModal } from '../runner/RunnerClarificationModal';
+import { RunnerPromoteModal } from '../modals/RunnerPromoteModal';
+import { RunnerRatingAppealModal } from '../modals/RunnerRatingAppealModal';
 import { RunnerVerificationStatusCard } from '../runner/RunnerVerificationStatusCard';
 import { ConnectionStatusBanner } from '../common/ConnectionStatusBanner';
 import { TumaDraftStorage } from '../../data/tumaDraftStorage';
@@ -379,6 +381,8 @@ export function RunnerPortalModal({
     RunnerPreferencesRegistry.getPreferences()
   );
   const [isPreferencesModalOpen, setIsPreferencesModalOpen] = useState(false);
+  const [isPromoteModalOpen, setIsPromoteModalOpen] = useState(false);
+  const [ratingAppealTask, setRatingAppealTask] = useState<RunnerDashboardTask | null>(null);
 
   // Subscribe to preferences updates
   useEffect(() => {
@@ -1276,6 +1280,16 @@ export function RunnerPortalModal({
           </div>
 
           <div className="flex items-center space-x-2 shrink-0 self-end sm:self-center">
+            {/* TUMA Promote Action Button */}
+            <button
+              type="button"
+              onClick={() => setIsPromoteModalOpen(true)}
+              className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl transition-all cursor-pointer text-xs font-extrabold flex items-center space-x-1.5 shadow-xs"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              <span>Promote Profile</span>
+            </button>
+
             {/* Step 8B: Availability & Preferences Action Button */}
             <button
               type="button"
@@ -3274,6 +3288,27 @@ export function RunnerPortalModal({
       <RunnerPreferencesModal
         isOpen={isPreferencesModalOpen}
         onClose={() => setIsPreferencesModalOpen(false)}
+      />
+
+      {/* TUMA PROMOTE PAID PROFILE PROMOTION MODAL */}
+      <RunnerPromoteModal
+        isOpen={isPromoteModalOpen}
+        onClose={() => setIsPromoteModalOpen(false)}
+        runnerName={profile?.fullName || 'TUMA Runner'}
+        runnerEmail={user?.email || 'runner@tumamw.com'}
+        runnerPhone={profile?.phoneNumber || '+265991234567'}
+      />
+
+      {/* RUNNER RATING APPEAL MODAL */}
+      <RunnerRatingAppealModal
+        isOpen={Boolean(ratingAppealTask)}
+        onClose={() => setRatingAppealTask(null)}
+        runnerId={user?.uid || 'runner-123'}
+        runnerName={profile?.fullName || 'TUMA Runner'}
+        taskId={ratingAppealTask?.id || ''}
+        taskReferenceCode={ratingAppealTask?.id}
+        customerRating={5}
+        customerFeedback="Rating appeal submitted for review."
       />
 
     </div>

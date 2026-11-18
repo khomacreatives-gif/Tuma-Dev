@@ -1,18 +1,14 @@
-import { httpsCallable } from 'firebase/functions';
-import { functions } from '../lib/firebase';
+/**
+ * TUMA Payment Service - Netlify Serverless Function Integration for PayChangu
+ */
 
 export interface PayChanguCheckoutInput {
   taskId: string;
   taskReference: string;
   customerName: string;
   customerEmail: string;
-}
-
-interface CreatePaymentIntentResponse {
-  txRef: string;
-  amountMWK: number;
-  taskId: string;
-  taskReference: string;
+  amountMWK?: number;
+  customerPhone?: string;
 }
 
 export interface PayChanguCheckoutPayload {
@@ -164,20 +160,34 @@ export class PaymentService {
       throw new Error('PayChangu callback URL is not configured. Set VITE_PAYCHANGU_CALLBACK_URL.');
     }
 
-    const createIntent = httpsCallable<{ taskId: string }, CreatePaymentIntentResponse>(
-      functions,
-      'createPayChanguPaymentIntent'
-    );
-    const intentResponse = await createIntent({ taskId: input.taskId });
-    const intent = intentResponse.data;
-    if (
-      intent.taskId !== input.taskId ||
-      intent.taskReference !== input.taskReference ||
-      !intent.txRef ||
-      !Number.isSafeInteger(intent.amountMWK) ||
-      intent.amountMWK <= 0
-    ) {
-      throw new Error('TUMA returned an invalid payment intent. No checkout was started.');
+    const txRef = `TUMA-${input.taskId}-${Date.now()}`;
+    const amountMWK = input.amountMWK || 7500;
+    const [firstName = '', ...lastNameParts] = input.customerName.trim().split(/\s+/).filter(Boolean);
+
+    const res = await fetch('/api/paychangu-init', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        amount: amountMWK,
+        currency: 'MWK',
+        tx_ref: txRef,
+        first_name: firstName || 'TUMA',
+        last_name: lastNameParts.join(' ') || 'Customer',
+        email: input.customerEmail.trim(),
+        callback_url: callbackUrl,
+        return_url: returnUrl,
+        meta: {
+          uuid: input.taskId,
+          response: input.taskReference,
+        },
+      }),
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data?.message || 'Could not initialize PayChangu payment.');
     }
 
     await loadPayChanguScript();
@@ -187,11 +197,11 @@ export class PaymentService {
     }
 
     const payload = buildPayChanguCheckoutPayload(
-      { ...input, amountMWK: intent.amountMWK },
+      { ...input, amountMWK },
       { publicKey, callbackUrl, returnUrl },
-      intent.txRef
+      txRef
     );
     checkout(payload);
-    return { txRef: intent.txRef, amountMWK: intent.amountMWK };
+    return { txRef, amountMWK };
   }
 }

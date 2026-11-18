@@ -172,6 +172,7 @@ export interface RunnerProfile {
 
 export interface PublicRunnerProfile {
   id: string;
+  runnerIdCode?: string;
   displayName: string;
   avatarUrl: string | null;
   bio: string;
@@ -180,6 +181,11 @@ export interface PublicRunnerProfile {
   completedTasksCount: number | null;
   transportMethod: string;
   cityHub: string;
+  status?: 'Active' | 'Available' | 'Busy' | 'Offline';
+  isPromoted?: boolean;
+  promotionPlan?: 'daily' | 'weekly' | 'monthly' | null;
+  badge?: string;
+  services?: string[];
 }
 
 export interface CustomerProfile {

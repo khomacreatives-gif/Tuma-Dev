@@ -71,7 +71,7 @@ export function ServicesSection({ onSelectCategory }: ServicesSectionProps) {
                   <div className="text-right">
                     <span className="text-[11px] text-slate-500 block font-medium">Illustrative estimate (Minimum)</span>
                     <span className="text-sm font-extrabold text-emerald-800 font-heading">
-                      {formatMWK(MINIMUM_SERVICE_FEE_MWK)}
+                      {formatMWK(service.basePriceMWK)}
                     </span>
                   </div>
                 </div>

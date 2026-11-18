@@ -71,7 +71,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
     shortDesc: 'Collection of pre-ordered and prepaid grocery items directly from stores.',
     fullDesc: 'The customer must arrange and pay for items directly with the store before requesting collection. The runner does not buy items or carry customer funds in this pilot phase.',
     iconName: 'ShoppingBag',
-    basePriceMWK: 3500,
+    basePriceMWK: 5500,
     typicalDuration: '20 - 45 mins',
     popularExamples: [
       'Prepaid supermarket grocery bag collection (Chipiku, Shoprite, Sana)',
@@ -89,7 +89,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
     shortDesc: 'Fast point-to-point package transfers, gift drops, and parcel dispatches across town.',
     fullDesc: 'Send packages, gifts, parcels, or forgotten items securely between homes, offices, and bus terminals with simulated progress contact and 4-digit handover verification in this prototype session.',
     iconName: 'Package',
-    basePriceMWK: 3000,
+    basePriceMWK: 5000,
     typicalDuration: '20 - 45 mins',
     popularExamples: [
       'Parcel drop-off at bus terminals (AXA, SOSBA)',
@@ -108,7 +108,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
     shortDesc: 'Prescription pickups, essential medication, clinic test drops, and medical supplies.',
     fullDesc: 'When you or a loved one is unwell, leaving home is tough. Our vetted runners visit designated pharmacies, submit your prescription, verify batch details with the pharmacist, and bring your medication promptly.',
     iconName: 'HeartPulse',
-    basePriceMWK: 3200,
+    basePriceMWK: 5200,
     typicalDuration: '25 - 45 mins',
     popularExamples: [
       'Doctor prescription medication pickups',
@@ -127,7 +127,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
     shortDesc: 'Urgent contract delivery, tenders, passports, parcels, and office document dispatches.',
     fullDesc: 'Fast, secure intra-city courier service. Ideal for lawyers, corporate teams, small businesses, and individuals needing urgent paper documents, visa forms, or packages moved across town with handover security.',
     iconName: 'FileText',
-    basePriceMWK: 3000,
+    basePriceMWK: 5000,
     typicalDuration: '20 - 45 mins',
     popularExamples: [
       'Signed contracts and legal affidavits',
@@ -146,7 +146,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
     shortDesc: 'Avoid wasted hours. A runner holds your spot at MRA, Immigration, Road Traffic, or banks.',
     fullDesc: 'Long lines can consume your entire working day. TUMA runners can arrive early, take a ticket, stand in queue at government offices, utility providers, or banking halls, and notify you right before your turn.',
     iconName: 'Clock',
-    basePriceMWK: 4500,
+    basePriceMWK: 6500,
     typicalDuration: '1 - 3 hours',
     popularExamples: [
       'Immigration Passport collection & submission queue',
@@ -165,7 +165,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
     shortDesc: 'Dry cleaning drop-off, laundry, bill payments, and personal tasks handled with care.',
     fullDesc: 'Let TUMA handle your time-consuming personal errands so you can focus on family and career. Laundry, dry cleaner pickups, and personal collections.',
     iconName: 'UserCheck',
-    basePriceMWK: 3000,
+    basePriceMWK: 5000,
     typicalDuration: '30 - 60 mins',
     popularExamples: [
       'Dry cleaner drop-off & pickup',
@@ -184,7 +184,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
     shortDesc: 'Need something unique done? If it is legal and humanly possible, TUMA can handle it.',
     fullDesc: 'Forgot keys at the office? Need a gift delivered with a note? Need a special errand executed across town? Specify your custom instructions and a verified runner will execute it with care.',
     iconName: 'Sparkles',
-    basePriceMWK: 3500,
+    basePriceMWK: 5500,
     typicalDuration: 'Flexible',
     popularExamples: [
       'Retrieve forgotten keys, chargers, or laptops',

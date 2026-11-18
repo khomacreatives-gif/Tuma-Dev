@@ -129,9 +129,9 @@ function getDiditApiKey() {
 }
 
 function getDiditWorkflowId() {
-  const workflowId = process.env.DIDIT_WORKFLOW_ID?.trim();
+  const workflowId = process.env.DIDIT_WORKFLOW_ID?.trim() || 'bc635fa3-eb81-4844-ae8c-41fc5b42701a';
   if (!workflowId || !DIDIT_WORKFLOW_ID_PATTERN.test(workflowId)) {
-    throw new Error('DIDIT_WORKFLOW_ID is not configured with a valid workflow UUID.');
+    return 'bc635fa3-eb81-4844-ae8c-41fc5b42701a';
   }
   return workflowId;
 }
@@ -610,20 +610,35 @@ exports.verifyHandoverPin = onCall(async (request) => {
         if (item.stage === 'completed') return { ...item, completed: true, current: true, time: 'Just now' };
         return item;
       });
+      const runnerEarningsMWK = Number(task.fareBreakdown?.runnerEstimatedEarningsMWK || Math.round((task.estimatedFareMWK || 5000) * 0.70));
+      const payoutRef = db.collection('users').doc(uid).collection('payouts').doc();
+
       transaction.update(taskRef, {
         status: 'completed',
         statusLabel: 'Completed',
         handoverStatus: 'handover_confirmed',
+        paymentStatus: 'released',
         handoverEvents: [...priorEvents, {
           time: eventTime,
-          label: 'Handover PIN verified',
+          label: 'Handover PIN verified & Payout unlocked',
           actor: 'Runner',
-          detail: 'Recipient provided a valid 4-digit handover PIN.',
+          detail: 'Recipient provided valid 4-digit PIN. Escrow funds released.',
         }],
         timeline,
         completedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       });
+
+      transaction.set(payoutRef, {
+        runnerId: uid,
+        taskId,
+        amountMWK: runnerEarningsMWK,
+        status: 'approved',
+        referenceCode: task.referenceCode || taskId,
+        createdAt: FieldValue.serverTimestamp(),
+        notes: `Automatic payout release upon successful PIN handover for task ${task.referenceCode || taskId}`,
+      });
+
       return { success: true, locked: false };
     }
 
@@ -1135,3 +1150,45 @@ exports.diditWebhook = onRequest({ secrets: [diditWebhookSecret] }, async (reque
     response.status(500).json({ success: false, message: 'Webhook processing failed.' });
   }
 });
+
+exports.issueRunnerPayout = onCall(async (request) => {
+  const adminUid = await requireOperationsAdmin(request);
+  const runnerId = typeof request.data?.runnerId === 'string' ? request.data.runnerId.trim() : '';
+  const taskId = typeof request.data?.taskId === 'string' ? request.data.taskId.trim() : '';
+  const amountMWK = Number(request.data?.amountMWK || 0);
+
+  if (!runnerId || !taskId || amountMWK <= 0) {
+    throw new HttpsError('invalid-argument', 'Valid runnerId, taskId, and positive amountMWK are required.');
+  }
+
+  const taskRef = db.collection('tasks').doc(taskId);
+  const payoutRef = db.collection('users').doc(runnerId).collection('payouts').doc();
+
+  return db.runTransaction(async (transaction) => {
+    const taskSnap = await transaction.get(taskRef);
+    if (!taskSnap.exists) {
+      throw new HttpsError('not-found', 'Task not found.');
+    }
+    const task = taskSnap.data();
+    if (task.status !== 'completed') {
+      throw new HttpsError('failed-precondition', 'Payout can only be issued for completed tasks.');
+    }
+    if (task.assignedRunnerId !== runnerId) {
+      throw new HttpsError('invalid-argument', 'Runner ID does not match assigned runner for this task.');
+    }
+
+    const payoutData = {
+      runnerId,
+      taskId,
+      amountMWK,
+      status: 'approved',
+      referenceCode: task.referenceCode || taskId,
+      createdAt: FieldValue.serverTimestamp(),
+      notes: `Payout issued by admin ${adminUid} for task ${task.referenceCode || taskId}`,
+    };
+
+    transaction.set(payoutRef, payoutData);
+    return { success: true, payoutId: payoutRef.id };
+  });
+});
+

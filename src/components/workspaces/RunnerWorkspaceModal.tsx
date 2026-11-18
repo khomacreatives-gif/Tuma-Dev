@@ -907,6 +907,22 @@ export function RunnerWorkspaceModal({
 
               <form onSubmit={handleSaveProfile} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {/* Legal Full Name (Locked) */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-700">
+                      Legal Full Name (Locked for ID Verification)
+                    </label>
+                    <input
+                      type="text"
+                      disabled
+                      value={authProfile?.fullName || 'Verified Runner'}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-500 bg-slate-100 cursor-not-allowed font-medium"
+                    />
+                    <span className="text-[10px] text-amber-700 font-bold block">
+                      Legal full name cannot be changed in your dashboard. Admin approval strictly requires name matching your National ID / Didit verification.
+                    </span>
+                  </div>
+
                   {/* Public display name */}
                   <div className="space-y-1.5">
                     <label htmlFor="runner-public-display-name" className="text-xs font-bold text-slate-700">
