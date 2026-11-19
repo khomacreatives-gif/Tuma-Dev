@@ -133,8 +133,8 @@ describe('Netlify serverAuth middleware (verifyFirebaseToken)', () => {
         throw new Error('Expected verifyFirebaseToken to reject');
       } catch (err) {
         expect(err).toBeInstanceOf(ServerAuthError);
-        expect((err as ServerAuthError).statusCode).toBe(401);
-        expect((err as ServerAuthError).message).not.toContain(tok);
+        expect((err as any).statusCode).toBe(401);
+        expect((err as any).message).not.toContain(tok);
       }
     }
   });
