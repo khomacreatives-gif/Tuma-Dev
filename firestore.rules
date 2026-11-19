@@ -18,11 +18,16 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
     
+    function isActiveAdminData(userData) {
+      return (userData.role in ['admin', 'operations_admin', 'super_admin']) &&
+        (userData.accountStatus == 'active');
+    }
+
     function isAdmin() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
       return isAuthenticated() && 
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        (getUserData().role in ['admin', 'operations_admin', 'super_admin']) &&
-        (getUserData().accountStatus == 'active');
+        exists(userPath) &&
+        isActiveAdminData(get(userPath).data);
     }
 
     function isApprovedRunnerData(runnerData) {
@@ -72,23 +77,25 @@ service cloud.firestore {
 
     // Protection for write-once creation invariants
     function immutableTaskFieldsUnchanged() {
-      return request.resource.data.id == resource.data.id &&
-             request.resource.data.referenceCode == resource.data.referenceCode &&
-             request.resource.data.customerId == resource.data.customerId &&
-             request.resource.data.createdAt == resource.data.createdAt &&
-             request.resource.data.category == resource.data.category &&
-             request.resource.data.cityHub == resource.data.cityHub &&
-             request.resource.data.pickup == resource.data.pickup &&
-             request.resource.data.destination == resource.data.destination &&
-             request.resource.data.estimatedFareMWK == resource.data.estimatedFareMWK &&
-             request.resource.data.fareBreakdown == resource.data.fareBreakdown &&
-             request.resource.data.hasItemBudget == resource.data.hasItemBudget &&
-             (!('itemBudgetMWK' in resource.data) || request.resource.data.itemBudgetMWK == resource.data.itemBudgetMWK) &&
+      let req = request.resource.data;
+      let res = resource.data;
+      return req.id == res.id &&
+             req.referenceCode == res.referenceCode &&
+             req.customerId == res.customerId &&
+             req.createdAt == res.createdAt &&
+             req.category == res.category &&
+             req.cityHub == res.cityHub &&
+             req.pickup == res.pickup &&
+             req.destination == res.destination &&
+             req.estimatedFareMWK == res.estimatedFareMWK &&
+             req.fareBreakdown == res.fareBreakdown &&
+             req.hasItemBudget == res.hasItemBudget &&
+             (!('itemBudgetMWK' in res) || req.itemBudgetMWK == res.itemBudgetMWK) &&
              (
-               (!('securityPinHash' in resource.data) && !('securityPinHash' in request.resource.data)) ||
-               ('securityPinHash' in resource.data && 'securityPinHash' in request.resource.data && request.resource.data.securityPinHash == resource.data.securityPinHash)
+               (!('securityPinHash' in res) && !('securityPinHash' in req)) ||
+               ('securityPinHash' in res && 'securityPinHash' in req && req.securityPinHash == res.securityPinHash)
              ) &&
-             !('securityPin' in request.resource.data);
+             !('securityPin' in req);
     }
 
     // Permitted Customer Clarification Response (Phase 7C-4):
@@ -96,17 +103,19 @@ service cloud.firestore {
     // Strictly scoped: affects ONLY ['clarification', 'clarificationStatus', 'updatedAt'].
     // Enforces nested immutability of runner question, notes, timestamp, and category.
     function isCustomerClarificationResponse() {
-      let diff = request.resource.data.diff(resource.data).affectedKeys();
-      let oldClar = resource.data.clarification;
-      let newClar = request.resource.data.clarification;
+      let req = request.resource.data;
+      let res = resource.data;
+      let diff = req.diff(res).affectedKeys();
+      let oldClar = res.clarification;
+      let newClar = req.clarification;
       return isAuthenticated() &&
-        resource.data.customerId == request.auth.uid &&
-        (resource.data.clarificationStatus == 'pending' || resource.data.clarificationStatus == 'awaiting_customer_response') &&
-        (resource.data.status == 'heading_to_pickup' || resource.data.status == 'in_progress') &&
+        res.customerId == request.auth.uid &&
+        (res.clarificationStatus == 'pending' || res.clarificationStatus == 'awaiting_customer_response') &&
+        (res.status == 'heading_to_pickup' || res.status == 'in_progress') &&
         diff.hasOnly(['clarification', 'clarificationStatus', 'updatedAt']) &&
-        request.resource.data.clarificationStatus == 'resolved' &&
-        'clarification' in resource.data &&
-        'clarification' in request.resource.data &&
+        req.clarificationStatus == 'resolved' &&
+        'clarification' in res &&
+        'clarification' in req &&
         newClar.status == 'resolved' &&
         newClar.customerResponse is string &&
         newClar.customerResponse.size() >= 1 &&
@@ -133,8 +142,10 @@ service cloud.firestore {
     // - Requesting task cancellation (or cancelling an unassigned request)
     // NOTE: Clarification responses must go strictly through isCustomerClarificationResponse()
     function isCustomerTaskUpdate() {
-      let diff = request.resource.data.diff(resource.data).affectedKeys();
-      return isTaskCustomer(resource.data) && (
+      let req = request.resource.data;
+      let res = resource.data;
+      let diff = req.diff(res).affectedKeys();
+      return isTaskCustomer(res) && (
         diff.hasOnly([
           'customerReviewedSpend', 'customerReviewedChange',
           'budgetIssueReported', 'budgetIssueNote',
@@ -144,8 +155,8 @@ service cloud.firestore {
           'cancellationReason', 'cancellationRequestedAt',
           'updatedAt'
         ]) ||
-        (resource.data.status == 'request_received' &&
-         request.resource.data.status == 'cancelled' &&
+        (res.status == 'request_received' &&
+         req.status == 'cancelled' &&
          diff.hasOnly([
            'status', 'cancelledAt', 'cancellationReason', 'cancellationRequestedAt', 'updatedAt'
          ]))
@@ -153,19 +164,29 @@ service cloud.firestore {
     }
 
     // Permitted Runner Task Claim:
-    // Allows an active runner in the same cityHub to claim an unassigned task,
+    // Allows an active runner in the same cityHub with no active task to claim an unassigned task,
     // moving it from 'request_received' to 'runner_assigned'
+    function isEligibleRunnerClaimantData(userData, city) {
+      return isEligibleRunnerForCityData(userData, city) &&
+        (!('activeTaskId' in userData) || userData.activeTaskId == null) &&
+        (!('availability' in userData) || userData.availability == 'available');
+    }
+
     function isRunnerClaimTask() {
-      let diff = request.resource.data.diff(resource.data).affectedKeys();
-      return isRunnerForCity(resource.data.cityHub) &&
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let req = request.resource.data;
+      let res = resource.data;
+      let diff = req.diff(res).affectedKeys();
+      return exists(userPath) &&
+        isEligibleRunnerClaimantData(get(userPath).data, res.cityHub) &&
         // Task must be available and unassigned
-        resource.data.status == 'request_received' &&
-        (!('assignedRunnerId' in resource.data) || resource.data.assignedRunnerId == null) &&
-        (!('paymentStatus' in resource.data) || !(resource.data.paymentStatus in ['refunded', 'reversed', 'chargeback', 'disputed'])) &&
+        res.status == 'request_received' &&
+        (!('assignedRunnerId' in res) || res.assignedRunnerId == null) &&
+        (!('paymentStatus' in res) || !(res.paymentStatus in ['refunded', 'reversed', 'chargeback', 'disputed'])) &&
         // Runner can only assign their own authenticated UID
-        request.resource.data.assignedRunnerId == request.auth.uid &&
+        req.assignedRunnerId == request.auth.uid &&
         // Target status must be runner_assigned
-        request.resource.data.status == 'runner_assigned' &&
+        req.status == 'runner_assigned' &&
         diff.hasOnly([
           'status',
           'statusLabel',
@@ -195,12 +216,14 @@ service cloud.firestore {
     // - Asking for in-flight clarification from customer
     // - Handover verification attempts (PIN hash matching & event audit)
     function isRunnerTaskUpdate() {
-      let diff = request.resource.data.diff(resource.data).affectedKeys();
-      return isAssignedRunner(resource.data) &&
+      let req = request.resource.data;
+      let res = resource.data;
+      let diff = req.diff(res).affectedKeys();
+      return isAssignedRunner(res) &&
         // Runner CANNOT reassign task to another runner
-        request.resource.data.assignedRunnerId == resource.data.assignedRunnerId &&
+        req.assignedRunnerId == res.assignedRunnerId &&
         // Validate status progression if status is updated
-        (!diff.contains('status') || isValidRunnerStatusTransition(resource.data.status, request.resource.data.status)) &&
+        (!diff.contains('status') || isValidRunnerStatusTransition(res.status, req.status)) &&
         diff.hasOnly([
           'status',
           'statusLabel',
@@ -218,74 +241,68 @@ service cloud.firestore {
         ]);
     }
 
+    function isValidAssignmentHistoryEntry(newEntry, req, res) {
+      return newEntry.actorUid == request.auth.uid &&
+        newEntry.newRunnerId == req.assignedRunnerId &&
+        (!('assignedRunnerId' in res) || res.assignedRunnerId == null || newEntry.previousRunnerId == res.assignedRunnerId) &&
+        newEntry.action in ['operations_reassignment', 'operations_assignment', 'runner_claim', 'initial_assignment'];
+    }
+
     function isValidAssignmentHistoryAppend() {
-      let oldHist = resource.data.assignmentHistory;
-      let newHist = request.resource.data.assignmentHistory;
+      let req = request.resource.data;
+      let res = resource.data;
+      let oldHist = res.assignmentHistory;
+      let newHist = req.assignmentHistory;
       let oldSize = oldHist.size();
-      let newEntry = newHist[oldSize];
       return newHist.size() == oldSize + 1 &&
         newHist.hasAll(oldHist) &&
         (oldSize == 0 || (newHist[0] == oldHist[0] && newHist[oldSize - 1] == oldHist[oldSize - 1])) &&
-        newEntry.actorUid == request.auth.uid &&
-        newEntry.newRunnerId == request.resource.data.assignedRunnerId &&
-        (!('assignedRunnerId' in resource.data) || resource.data.assignedRunnerId == null || newEntry.previousRunnerId == resource.data.assignedRunnerId) &&
-        newEntry.action in ['operations_reassignment', 'operations_assignment', 'runner_claim', 'initial_assignment'];
+        isValidAssignmentHistoryEntry(newHist[oldSize], req, res);
     }
 
     function isValidInitialAssignmentHistory() {
-      let newHist = request.resource.data.assignmentHistory;
-      let newEntry = newHist[newHist.size() - 1];
+      let req = request.resource.data;
+      let res = resource.data;
+      let newHist = req.assignmentHistory;
       return newHist is list &&
         newHist.size() >= 1 &&
-        newEntry.actorUid == request.auth.uid &&
-        newEntry.newRunnerId == request.resource.data.assignedRunnerId &&
-        (!('assignedRunnerId' in resource.data) || resource.data.assignedRunnerId == null || newEntry.previousRunnerId == resource.data.assignedRunnerId) &&
-        newEntry.action in ['operations_reassignment', 'operations_assignment', 'runner_claim', 'initial_assignment'];
+        isValidAssignmentHistoryEntry(newHist[newHist.size() - 1], req, res);
+    }
+
+    function isValidHandoverOverrideEntry(newEntry, req) {
+      return newEntry.actorUid == request.auth.uid &&
+        newEntry.action in ['override_complete', 'reset_attempts'] &&
+        (newEntry.action != 'override_complete' || (
+          newEntry.verificationMethod in ['verbal_recipient_confirmation', 'physical_dropoff_verified', 'emergency_customer_bypass'] &&
+          newEntry.customerConfirmed == true &&
+          req.status == 'completed' &&
+          req.handoverStatus == 'handover_confirmed' &&
+          req.completedAt is string
+        )) &&
+        (newEntry.action != 'reset_attempts' || (
+          req.status == 'ready_for_handover' &&
+          req.handoverStatus == 'awaiting_runner_pin' &&
+          req.failedPinAttempts == 0
+        ));
     }
 
     function isValidHandoverOverrideAuditAppend() {
+      let req = request.resource.data;
       let oldAudit = resource.data.handoverOverrideAudit;
-      let newAudit = request.resource.data.handoverOverrideAudit;
+      let newAudit = req.handoverOverrideAudit;
       let oldSize = oldAudit.size();
-      let newEntry = newAudit[oldSize];
       return newAudit.size() == oldSize + 1 &&
         newAudit.hasAll(oldAudit) &&
         (oldSize == 0 || (newAudit[0] == oldAudit[0] && newAudit[oldSize - 1] == oldAudit[oldSize - 1])) &&
-        newEntry.actorUid == request.auth.uid &&
-        newEntry.action in ['override_complete', 'reset_attempts'] &&
-        (newEntry.action != 'override_complete' || (
-          newEntry.verificationMethod in ['verbal_recipient_confirmation', 'physical_dropoff_verified', 'emergency_customer_bypass'] &&
-          newEntry.customerConfirmed == true &&
-          request.resource.data.status == 'completed' &&
-          request.resource.data.handoverStatus == 'handover_confirmed' &&
-          request.resource.data.completedAt is string
-        )) &&
-        (newEntry.action != 'reset_attempts' || (
-          request.resource.data.status == 'ready_for_handover' &&
-          request.resource.data.handoverStatus == 'awaiting_runner_pin' &&
-          request.resource.data.failedPinAttempts == 0
-        ));
+        isValidHandoverOverrideEntry(newAudit[oldSize], req);
     }
 
     function isValidInitialHandoverOverrideAudit() {
-      let newAudit = request.resource.data.handoverOverrideAudit;
-      let newEntry = newAudit[0];
+      let req = request.resource.data;
+      let newAudit = req.handoverOverrideAudit;
       return newAudit is list &&
         newAudit.size() == 1 &&
-        newEntry.actorUid == request.auth.uid &&
-        newEntry.action in ['override_complete', 'reset_attempts'] &&
-        (newEntry.action != 'override_complete' || (
-          newEntry.verificationMethod in ['verbal_recipient_confirmation', 'physical_dropoff_verified', 'emergency_customer_bypass'] &&
-          newEntry.customerConfirmed == true &&
-          request.resource.data.status == 'completed' &&
-          request.resource.data.handoverStatus == 'handover_confirmed' &&
-          request.resource.data.completedAt is string
-        )) &&
-        (newEntry.action != 'reset_attempts' || (
-          request.resource.data.status == 'ready_for_handover' &&
-          request.resource.data.handoverStatus == 'awaiting_runner_pin' &&
-          request.resource.data.failedPinAttempts == 0
-        ));
+        isValidHandoverOverrideEntry(newAudit[0], req);
     }
 
     // Operations Clarification Mediation Audit Verification (Phase 7C-4 Subcollection Migration):
@@ -329,13 +346,12 @@ service cloud.firestore {
         postTask.customerId == preTask.customerId;
     }
 
-    function isAdminClarificationMediationUpdate() {
+    function isAdminClarificationMediationUpdateBody() {
       let diff = request.resource.data.diff(resource.data).affectedKeys();
       return diff.hasOnly(['status', 'clarification', 'clarificationStatus', 'updatedAt']) &&
         request.resource.data.status == resource.data.status &&
         request.resource.data.clarificationStatus == 'resolved' &&
-        request.resource.data.clarification.status == 'resolved' &&
-        isAdmin();
+        request.resource.data.clarification.status == 'resolved';
     }
 
     // Permitted Operations Admin Updates:
@@ -345,26 +361,27 @@ service cloud.firestore {
     // - Controlled operations runner reassignment with append-only assignment history (Phase 7C-2)
     // - Controlled operations handover lockout override with append-only audit trail (Phase 7C-3)
     // - Controlled operations clarification mediation with append-only audit trail (Phase 7C-4)
-    function isAdminTaskUpdate() {
-      let diff = request.resource.data.diff(resource.data).affectedKeys();
-      return isAdmin() &&
-        (!diff.contains('assignedRunnerId') ||
-          !('assignedRunnerId' in request.resource.data) ||
-          request.resource.data.assignedRunnerId == null ||
-          isEligibleRunnerProfile(request.resource.data.assignedRunnerId, resource.data.cityHub)) &&
+    function isAdminTaskUpdateBody() {
+      let req = request.resource.data;
+      let res = resource.data;
+      let diff = req.diff(res).affectedKeys();
+      return (!diff.contains('assignedRunnerId') ||
+          !('assignedRunnerId' in req) ||
+          req.assignedRunnerId == null ||
+          isEligibleRunnerProfile(req.assignedRunnerId, res.cityHub)) &&
         (!diff.contains('assignmentAudit') || (
-          (!('assignmentAudit' in resource.data) || resource.data.assignmentAudit == null) &&
-          request.resource.data.assignmentAudit.assignedByUid == request.auth.uid
+          (!('assignmentAudit' in res) || res.assignmentAudit == null) &&
+          req.assignmentAudit.assignedByUid == request.auth.uid
         )) &&
         (!diff.contains('cancellationAudit') || (
-          (!('cancellationAudit' in resource.data) || resource.data.cancellationAudit == null) &&
-          request.resource.data.cancellationAudit.cancelledByUid == request.auth.uid
+          (!('cancellationAudit' in res) || res.cancellationAudit == null) &&
+          req.cancellationAudit.cancelledByUid == request.auth.uid
         )) &&
         (!diff.contains('assignmentHistory') || (
-          (!('assignmentHistory' in resource.data) && isValidInitialAssignmentHistory()) ||
-          (('assignmentHistory' in resource.data) &&
-             resource.data.assignmentHistory is list &&
-             request.resource.data.assignmentHistory is list &&
+          (!('assignmentHistory' in res) && isValidInitialAssignmentHistory()) ||
+          (('assignmentHistory' in res) &&
+             res.assignmentHistory is list &&
+             req.assignmentHistory is list &&
              isValidAssignmentHistoryAppend())
         )) &&
         (!diff.contains('handoverOverrideAudit') || (
@@ -374,27 +391,27 @@ service cloud.firestore {
           !diff.contains('assignedRunnerTransport') &&
           !diff.contains('assignmentHistory') &&
           !diff.contains('cancellationAudit') &&
-          resource.data.status == 'ready_for_handover' &&
-          resource.data.handoverStatus == 'needs_ops_review' &&
-          resource.data.failedPinAttempts >= 3 &&
-          ((!('handoverOverrideAudit' in resource.data) && isValidInitialHandoverOverrideAudit()) ||
-           (('handoverOverrideAudit' in resource.data) &&
-             resource.data.handoverOverrideAudit is list &&
-             request.resource.data.handoverOverrideAudit is list &&
+          res.status == 'ready_for_handover' &&
+          res.handoverStatus == 'needs_ops_review' &&
+          res.failedPinAttempts >= 3 &&
+          ((!('handoverOverrideAudit' in res) && isValidInitialHandoverOverrideAudit()) ||
+           (('handoverOverrideAudit' in res) &&
+             res.handoverOverrideAudit is list &&
+             req.handoverOverrideAudit is list &&
              isValidHandoverOverrideAuditAppend()))
         )) &&
         (!diff.contains('handoverEvents') || (
-          !('handoverEvents' in resource.data) ||
-          (resource.data.handoverEvents is list &&
-           request.resource.data.handoverEvents is list &&
-           request.resource.data.handoverEvents.size() >= resource.data.handoverEvents.size() &&
-           request.resource.data.handoverEvents.hasAll(resource.data.handoverEvents))
+          !('handoverEvents' in res) ||
+          (res.handoverEvents is list &&
+           req.handoverEvents is list &&
+           req.handoverEvents.size() >= res.handoverEvents.size() &&
+           req.handoverEvents.hasAll(res.handoverEvents))
         )) &&
-        (request.resource.data.status != 'completed' || (
-          resource.data.status == 'completed' ||
-          (resource.data.status == 'ready_for_handover' &&
-           resource.data.handoverStatus == 'needs_ops_review' &&
-           resource.data.failedPinAttempts >= 3)
+        (req.status != 'completed' || (
+          res.status == 'completed' ||
+          (res.status == 'ready_for_handover' &&
+           res.handoverStatus == 'needs_ops_review' &&
+           res.failedPinAttempts >= 3)
         )) &&
         diff.hasOnly([
           'status',
@@ -424,6 +441,23 @@ service cloud.firestore {
           'handoverOverrideAudit',
           'updatedAt'
         ]);
+    }
+
+    function canUpdateTask() {
+      let admin = isAdmin();
+      return (admin && (
+        isAdminClarificationMediationUpdateBody() ||
+        (immutableTaskFieldsUnchanged() && isAdminTaskUpdateBody())
+      )) || (
+        !admin &&
+        immutableTaskFieldsUnchanged() &&
+        (
+          isCustomerClarificationResponse() ||
+          isCustomerTaskUpdate() ||
+          isRunnerClaimTask() ||
+          isRunnerTaskUpdate()
+        )
+      );
     }
 
     // ==========================================
@@ -525,20 +559,7 @@ service cloud.firestore {
       // Task Updates:
       // Strictly enforces immutability of creation parameters, financial figures, and identity.
       // Modifiable fields are partitioned into strictly delineated role actions.
-      allow update: if isAuthenticated() && (
-        (isAdmin() && (
-          isAdminClarificationMediationUpdate() ||
-          (immutableTaskFieldsUnchanged() && isAdminTaskUpdate())
-        )) ||
-        (!isAdmin() &&
-          immutableTaskFieldsUnchanged() &&
-          (
-            isCustomerClarificationResponse() ||
-            isCustomerTaskUpdate() ||
-            isRunnerClaimTask() ||
-            isRunnerTaskUpdate()
-          ))
-      );
+      allow update: if isAuthenticated() && canUpdateTask();
 
       // Task Deletion:
       // Customers and runners CANNOT delete tasks (auditing & financial record integrity).
@@ -581,6 +602,28 @@ service cloud.firestore {
 
         allow update, delete: if false;
       }
+
+      // Runner Dispatch Offer Events Subcollection (Phase 3)
+      // Written strictly by server-side dispatch transactions; readable only by the offered runner or Operations admin.
+      // Private runner coordinates are never stored in offerEvents.
+      match /offerEvents/{offerId} {
+        allow get: if isAuthenticated() && (
+          offerId == request.auth.uid ||
+          resource.data.runnerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isAuthenticated() && (
+          resource.data.runnerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create, update, delete: if false;
+      }
+    }
+
+    // Matching Configurations Collection (Phase 3 Runner Dispatch)
+    match /matchingConfigurations/{configId} {
+      allow read: if isAdmin();
+      allow create, update, delete: if isAdmin();
     }
 
     // Support Tickets Collection

@@ -28,6 +28,7 @@ export interface UserProfile {
   avatarUrl?: string;
   rating?: number;
   completedTasksCount?: number;
+  activeTaskId?: string | null;
   isPromoted?: boolean;
   promotionPlan?: 'daily' | 'weekly' | 'monthly';
   promotedUntil?: any;

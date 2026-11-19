@@ -60,6 +60,8 @@ export interface TaskLocation {
   note?: string;                 // Gate color, building name, floor/office or directional clues
   specificAddress?: string;      // Street name or plot number if available
   contactPhone?: string;         // On-site contact phone number (+265...)
+  lat?: number;                  // Optional GPS latitude for 5km dispatch proximity
+  lng?: number;                  // Optional GPS longitude for 5km dispatch proximity
 }
 
 /**
@@ -316,6 +318,18 @@ export interface TumaTask {
   assignedRunnerTransport?: string | null;// 'Motorbike (Kabaza)', 'Bicycle', 'Walking', etc.
   assignmentAudit?: TaskAssignmentAudit;  // Operational dispatch audit trail
   assignmentHistory?: TaskAssignmentHistoryEntry[]; // Append-only audit history of assignments & reassignments (Phase 7C-2)
+  matchingState?: {
+    status: 'offering_to_runners' | 'awaiting_expansion' | 'assigned' | 'ops_escalation_required' | 'match_failed';
+    offeredToRunnerIds?: string[];
+    declinedRunnerIds?: string[];
+    assignedRunnerId?: string;
+    expandedRadius?: number;
+    offeredAt?: any;
+    responseDeadlineAt?: any;
+    nextExpansionAt?: any;
+    assignmentConfirmedAt?: any;
+    failureReason?: string | null;
+  };
 
   // ==========================================
   // 9. STATUS & TIMELINE (Mutable by lifecycle progression)

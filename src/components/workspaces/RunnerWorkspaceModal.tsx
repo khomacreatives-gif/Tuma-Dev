@@ -35,6 +35,7 @@ import { RunnerVerificationStatusCard } from '../runner/RunnerVerificationStatus
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
 import { toRunnerDashboardTask } from '../../services/taskAdapters';
 import { RunnerPromoteModal } from '../modals/RunnerPromoteModal';
+import { getRunnerPromotionDisplayLabel } from '../../lib/runnerPromotion';
 import { canAccessRunnerWorkspace, isApprovedActiveRunner } from '../../lib/workspaceAccess';
 
 function getDefaultPublicDisplayName(fullName?: string): string {
@@ -883,7 +884,7 @@ export function RunnerWorkspaceModal({
                     Promotion Status
                   </span>
                   <div className="text-lg font-extrabold text-slate-900 font-heading">
-                    {authProfile?.isPromoted ? 'Promoted Runner' : 'Standard Listing'}
+                    {getRunnerPromotionDisplayLabel(authProfile)}
                   </div>
                   {isApprovedRunner ? (
                     <button

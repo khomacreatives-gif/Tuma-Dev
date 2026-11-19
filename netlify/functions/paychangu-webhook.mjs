@@ -156,8 +156,17 @@ function classifyPostVerificationEvent({ currentIntentStatus, verification, webh
   };
 }
 
+const MAX_AMBIGUOUS_AUDIT_TIMESTAMPS = 50;
+const MAX_INTENT_GROUP_TIMESTAMPS = 20;
+const MAX_REVERSAL_HISTORY_ENTRIES = 100;
+
 function buildSettlementEventKey({ txRef, actionStatus, providerReference, webhookMeta, verifiedStatus }) {
-  const eventId = webhookMeta?.eventId || webhookMeta?.webhookReference || 'fallback-id';
+  const eventId = typeof webhookMeta?.eventId === 'string' ? webhookMeta.eventId.trim() : '';
+  const hasReliableEventId = webhookMeta?.hasReliableEventId !== false && Boolean(eventId);
+  if (!hasReliableEventId) {
+    return null;
+  }
+
   const raw = [
     txRef,
     actionStatus,
@@ -166,6 +175,97 @@ function buildSettlementEventKey({ txRef, actionStatus, providerReference, webho
     verifiedStatus || 'none',
   ].join('|');
   return crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 40);
+}
+
+function buildQuarantineGroupKey({
+  txRef,
+  reason,
+  providerReference,
+  webhookMeta,
+  verifiedStatus,
+  verifiedEventType,
+}) {
+  const raw = [
+    'ambiguous-quarantine',
+    txRef,
+    reason || 'unknown',
+    providerReference || '',
+    webhookMeta?.webhookEventType || '',
+    webhookMeta?.webhookStatus || '',
+    webhookMeta?.webhookReference || '',
+    verifiedStatus || 'none',
+    verifiedEventType || 'none',
+  ].join('|');
+  return `ambig_${crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 32)}`;
+}
+
+function appendBoundedTimestamps(existingTimestamps, previousOmittedCount, newTimestamp, maxLen) {
+  const prior = Array.isArray(existingTimestamps) ? existingTimestamps : [];
+  const combined = [...prior, newTimestamp];
+  const overflowCount = Math.max(0, combined.length - maxLen);
+  const receiptTimestamps = overflowCount > 0 ? combined.slice(-maxLen) : combined;
+  const baseOmitted =
+    Number.isSafeInteger(previousOmittedCount) && previousOmittedCount > 0 ? previousOmittedCount : 0;
+  return {
+    receiptTimestamps,
+    omittedTimestampCount: baseOmitted + overflowCount,
+  };
+}
+
+function buildBoundedQuarantineAuditState({
+  existingAudit,
+  recordedAtIso,
+  maxAuditTimestamps = MAX_AMBIGUOUS_AUDIT_TIMESTAMPS,
+  maxIntentTimestamps = MAX_INTENT_GROUP_TIMESTAMPS,
+}) {
+  const priorCount =
+    Number.isSafeInteger(existingAudit?.receiptCount) && existingAudit.receiptCount > 0
+      ? existingAudit.receiptCount
+      : 0;
+  const receiptCount = priorCount + 1;
+  const firstReceivedAt =
+    typeof existingAudit?.firstReceivedAt === 'string' && existingAudit.firstReceivedAt
+      ? existingAudit.firstReceivedAt
+      : recordedAtIso;
+
+  const auditWindow = appendBoundedTimestamps(
+    existingAudit?.receiptTimestamps,
+    existingAudit?.omittedTimestampCount,
+    recordedAtIso,
+    maxAuditTimestamps
+  );
+
+  const intentWindow = appendBoundedTimestamps(
+    existingAudit?.receiptTimestamps,
+    existingAudit?.omittedTimestampCount,
+    recordedAtIso,
+    maxIntentTimestamps
+  );
+
+  return {
+    receiptCount,
+    firstReceivedAt,
+    lastReceivedAt: recordedAtIso,
+    auditTimestamps: auditWindow.receiptTimestamps,
+    auditOmittedTimestampCount: auditWindow.omittedTimestampCount,
+    intentTimestamps: intentWindow.receiptTimestamps,
+    intentOmittedTimestampCount: intentWindow.omittedTimestampCount,
+  };
+}
+
+function upsertIntentQuarantineHistory(priorHistory, groupEntry, quarantineGroupKey) {
+  const history = Array.isArray(priorHistory) ? [...priorHistory] : [];
+  const existingIndex = history.findIndex(
+    (entry) => entry && typeof entry === 'object' && entry.quarantineGroupKey === quarantineGroupKey
+  );
+  if (existingIndex >= 0) {
+    history[existingIndex] = groupEntry;
+  } else {
+    history.push(groupEntry);
+  }
+  return history.length > MAX_REVERSAL_HISTORY_ENTRIES
+    ? history.slice(-MAX_REVERSAL_HISTORY_ENTRIES)
+    : history;
 }
 
 function isApprovedActiveRunnerData(runnerData) {
@@ -207,152 +307,276 @@ async function handlePostVerificationSettlement({
     });
   }
 
-  const isReversal = classification.action === 'apply_reversal';
+  const hasReliableEventId = Boolean(webhookMeta?.hasReliableEventId && webhookMeta?.eventId);
+  const isReversal = classification.action === 'apply_reversal' && hasReliableEventId;
   const targetStatus = isReversal ? classification.targetStatus : currentIntentStatus;
-  const eventKey = buildSettlementEventKey({
-    txRef,
-    actionStatus: isReversal ? targetStatus : classification.reason,
-    providerReference,
-    webhookMeta,
-    verifiedStatus: classification.verifiedStatus,
-  });
 
-  const auditRef = db.collection('payment_audit_events').doc(eventKey);
+  const eventKey = hasReliableEventId
+    ? buildSettlementEventKey({
+        txRef,
+        actionStatus: isReversal ? targetStatus : classification.reason,
+        providerReference,
+        webhookMeta,
+        verifiedStatus: classification.verifiedStatus,
+      })
+    : null;
 
-  const txOutcome = await db.runTransaction(async (transaction) => {
-    const currentIntent = await transaction.get(intentRef);
-    if (!currentIntent.exists) {
-      return { outcome: 'missing' };
-    }
+  const quarantineGroupKey = !hasReliableEventId
+    ? buildQuarantineGroupKey({
+        txRef,
+        reason: classification.reason,
+        providerReference,
+        webhookMeta,
+        verifiedStatus: classification.verifiedStatus,
+        verifiedEventType: classification.verifiedEventType,
+      })
+    : null;
 
-    const latestStatus = currentIntent.get('status');
-    const priorKeys = Array.isArray(currentIntent.get('processedSettlementEventKeys'))
-      ? currentIntent.get('processedSettlementEventKeys')
-      : [];
-    const priorHistory = Array.isArray(currentIntent.get('reversalHistory'))
-      ? currentIntent.get('reversalHistory')
-      : [];
+  const auditRef = db.collection('payment_audit_events').doc(hasReliableEventId ? eventKey : quarantineGroupKey);
 
-    if (priorKeys.includes(eventKey) || (isReversal && REVERSAL_STATUSES.includes(latestStatus) && latestStatus === targetStatus)) {
-      return { outcome: 'duplicate_event', status: latestStatus, isReversal };
-    }
-
-    const runnerUid = currentIntent.get('runnerUid');
-    const taskId = currentIntent.get('taskId');
-    const runnerRef = intentType === 'runner_promotion' && runnerUid ? db.collection('users').doc(runnerUid) : null;
-    const taskRef = intentType !== 'runner_promotion' && taskId ? db.collection('tasks').doc(taskId) : null;
-    const lockRef = intentType !== 'runner_promotion' && taskId ? db.collection('payment_locks').doc(taskId) : null;
-
-    const [runnerSnap, taskSnap, lockSnap] = await Promise.all([
-      runnerRef ? transaction.get(runnerRef) : Promise.resolve(null),
-      taskRef ? transaction.get(taskRef) : Promise.resolve(null),
-      lockRef ? transaction.get(lockRef) : Promise.resolve(null),
-    ]);
-
-    const recordedAtIso = new Date().toISOString();
-    const auditEntry = {
-      eventKey,
-      action: isReversal ? 'settlement_reversal' : 'settlement_review_required',
-      previousIntentStatus: latestStatus,
-      newIntentStatus: isReversal ? targetStatus : latestStatus,
-      providerStatus: classification.verifiedStatus || null,
-      providerEventType: classification.verifiedEventType || null,
-      webhookEventType: webhookMeta.webhookEventType || null,
-      webhookStatus: webhookMeta.webhookStatus || null,
-      webhookReference: webhookMeta.webhookReference || null,
-      providerReference,
-      reason: isReversal ? targetStatus : classification.reason,
-      recordedAt: recordedAtIso,
-    };
-
-    const intentPatch = {
-      lastProviderStatus: classification.verifiedStatus || null,
-      lastWebhookEventType: webhookMeta.webhookEventType || null,
-      reversalHistory: [...priorHistory, auditEntry],
-      processedSettlementEventKeys: [...priorKeys, eventKey],
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-
-    if (isReversal) {
-      intentPatch.status = targetStatus;
-      intentPatch.reversedAt = currentIntent.get('reversedAt') || FieldValue.serverTimestamp();
-    } else {
-      intentPatch.settlementReviewRequired = true;
-      intentPatch.settlementReviewReason = classification.reason;
-    }
-
-    transaction.update(intentRef, intentPatch);
-    transaction.set(auditRef, {
-      eventKey,
-      txRef,
-      intentType,
-      ...(taskId ? { taskId } : {}),
-      ...(runnerUid ? { runnerUid } : {}),
-      ...auditEntry,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-
-    if (isReversal) {
-      if (intentType === 'runner_promotion' && runnerSnap?.exists) {
-        const runnerPatch = {
-          promotionRevocationReason: targetStatus,
-          promotionRevokedTxRef: txRef,
-          updatedAt: FieldValue.serverTimestamp(),
-        };
-        if (runnerSnap.get('lastPromotionTxRef') === txRef) {
-          runnerPatch.isPromoted = false;
-          runnerPatch.promotedUntil = null;
-          runnerPatch.promotionPlan = null;
-        }
-        transaction.update(runnerRef, runnerPatch);
+  let txOutcome;
+  try {
+    txOutcome = await db.runTransaction(async (transaction) => {
+      const currentIntent = await transaction.get(intentRef);
+      if (!currentIntent.exists) {
+        return { outcome: 'missing' };
       }
 
-      if (intentType !== 'runner_promotion') {
-        if (lockSnap?.exists && lockSnap.get('txRef') === txRef) {
-          transaction.update(lockRef, {
-            status: targetStatus,
+      const latestStatus = currentIntent.get('status');
+      const priorKeys = Array.isArray(currentIntent.get('processedSettlementEventKeys'))
+        ? currentIntent.get('processedSettlementEventKeys')
+        : [];
+      const priorHistory = Array.isArray(currentIntent.get('reversalHistory'))
+        ? currentIntent.get('reversalHistory')
+        : [];
+
+      // Idempotent deduplication is ONLY permitted when a verified unique provider event ID exists.
+      if (
+        hasReliableEventId &&
+        eventKey &&
+        (priorKeys.includes(eventKey) ||
+          (isReversal && REVERSAL_STATUSES.includes(latestStatus) && latestStatus === targetStatus))
+      ) {
+        return { outcome: 'duplicate_event', status: latestStatus, isReversal };
+      }
+
+      const runnerUid = currentIntent.get('runnerUid');
+      const taskId = currentIntent.get('taskId');
+      const runnerRef = intentType === 'runner_promotion' && runnerUid ? db.collection('users').doc(runnerUid) : null;
+      const taskRef = intentType !== 'runner_promotion' && taskId ? db.collection('tasks').doc(taskId) : null;
+      const lockRef = intentType !== 'runner_promotion' && taskId ? db.collection('payment_locks').doc(taskId) : null;
+
+      const [runnerSnap, taskSnap, lockSnap, existingAuditSnap] = await Promise.all([
+        runnerRef ? transaction.get(runnerRef) : Promise.resolve(null),
+        taskRef ? transaction.get(taskRef) : Promise.resolve(null),
+        lockRef ? transaction.get(lockRef) : Promise.resolve(null),
+        !hasReliableEventId ? transaction.get(auditRef) : Promise.resolve(null),
+      ]);
+
+      const recordedAtIso = new Date().toISOString();
+
+      if (!hasReliableEventId) {
+        const existingAudit = existingAuditSnap?.exists ? existingAuditSnap.data() || {} : null;
+        const bounded = buildBoundedQuarantineAuditState({
+          existingAudit,
+          recordedAtIso,
+        });
+
+        const groupSummaryBase = {
+          auditType: 'ambiguous_webhook_quarantine',
+          quarantineGroupKey,
+          eventKey: null,
+          providerEventId: null,
+          hasReliableEventId: false,
+          deduplicated: false,
+          action: 'settlement_review_required',
+          previousIntentStatus: latestStatus,
+          newIntentStatus: latestStatus,
+          providerStatus: classification.verifiedStatus || null,
+          providerEventType: classification.verifiedEventType || null,
+          webhookEventType: webhookMeta.webhookEventType || null,
+          webhookStatus: webhookMeta.webhookStatus || null,
+          webhookReference: webhookMeta.webhookReference || null,
+          providerReference,
+          reason: classification.reason,
+          receiptCount: bounded.receiptCount,
+          firstReceivedAt: bounded.firstReceivedAt,
+          lastReceivedAt: bounded.lastReceivedAt,
+          recordedAt: recordedAtIso,
+        };
+
+        const intentGroupEntry = {
+          ...groupSummaryBase,
+          receiptTimestamps: bounded.intentTimestamps,
+          omittedTimestampCount: bounded.intentOmittedTimestampCount,
+          receiptTimestampsTruncated: bounded.intentOmittedTimestampCount > 0,
+        };
+
+        const priorAmbiguousCount =
+          Number.isSafeInteger(currentIntent.get('ambiguousWebhookCount')) &&
+          currentIntent.get('ambiguousWebhookCount') > 0
+            ? currentIntent.get('ambiguousWebhookCount')
+            : 0;
+
+        // Never add ambiguous deliveries to processedSettlementEventKeys and never alter financial status.
+        transaction.update(intentRef, {
+          lastProviderStatus: classification.verifiedStatus || null,
+          lastWebhookEventType: webhookMeta.webhookEventType || null,
+          settlementReviewRequired: true,
+          settlementReviewReason: classification.reason,
+          ambiguousWebhookCount: priorAmbiguousCount + 1,
+          lastAmbiguousWebhookAt: recordedAtIso,
+          reversalHistory: upsertIntentQuarantineHistory(priorHistory, intentGroupEntry, quarantineGroupKey),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        transaction.set(auditRef, {
+          ...groupSummaryBase,
+          txRef,
+          intentType,
+          ...(taskId ? { taskId } : {}),
+          ...(runnerUid ? { runnerUid } : {}),
+          receiptTimestamps: bounded.auditTimestamps,
+          omittedTimestampCount: bounded.auditOmittedTimestampCount,
+          receiptTimestampsTruncated: bounded.auditOmittedTimestampCount > 0,
+          createdAt: existingAudit?.createdAt || FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        if (taskSnap?.exists) {
+          transaction.update(taskRef, {
+            settlementReviewRequired: true,
+            supportRequested: true,
             updatedAt: FieldValue.serverTimestamp(),
           });
         }
-        if (taskSnap?.exists) {
-          const priorHandoverEvents = Array.isArray(taskSnap.get('handoverEvents'))
-            ? taskSnap.get('handoverEvents')
-            : [];
-          const taskPatch = {
-            paymentStatus: targetStatus,
-            paymentReversedAt: taskSnap.get('paymentReversedAt') || FieldValue.serverTimestamp(),
-            settlementIssueFlag: true,
-            supportRequested: true,
-            handoverEvents: [
-              ...priorHandoverEvents,
-              {
-                time: recordedAtIso,
-                label: `Payment ${targetStatus}`,
-                actor: 'System',
-                detail: `PayChangu reported "${classification.verifiedStatus || targetStatus}" for ${txRef}.`,
-              },
-            ],
+
+        return {
+          outcome: 'ambiguous_review_required',
+          status: latestStatus,
+          receiptCount: bounded.receiptCount,
+          quarantineGroupKey,
+        };
+      }
+
+      const auditEntry = {
+        eventKey,
+        providerEventId: webhookMeta.eventId,
+        hasReliableEventId: true,
+        action: isReversal ? 'settlement_reversal' : 'settlement_review_required',
+        previousIntentStatus: latestStatus,
+        newIntentStatus: isReversal ? targetStatus : latestStatus,
+        providerStatus: classification.verifiedStatus || null,
+        providerEventType: classification.verifiedEventType || null,
+        webhookEventType: webhookMeta.webhookEventType || null,
+        webhookStatus: webhookMeta.webhookStatus || null,
+        webhookReference: webhookMeta.webhookReference || null,
+        providerReference,
+        reason: isReversal ? targetStatus : classification.reason,
+        recordedAt: recordedAtIso,
+      };
+
+      const nextHistory = [...priorHistory, auditEntry];
+      const boundedHistory =
+        nextHistory.length > MAX_REVERSAL_HISTORY_ENTRIES
+          ? nextHistory.slice(-MAX_REVERSAL_HISTORY_ENTRIES)
+          : nextHistory;
+
+      const intentPatch = {
+        lastProviderStatus: classification.verifiedStatus || null,
+        lastWebhookEventType: webhookMeta.webhookEventType || null,
+        reversalHistory: boundedHistory,
+        processedSettlementEventKeys: [...priorKeys, eventKey],
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      if (isReversal) {
+        intentPatch.status = targetStatus;
+        intentPatch.reversedAt = currentIntent.get('reversedAt') || FieldValue.serverTimestamp();
+      } else {
+        intentPatch.settlementReviewRequired = true;
+        intentPatch.settlementReviewReason = classification.reason;
+      }
+
+      transaction.update(intentRef, intentPatch);
+      transaction.set(auditRef, {
+        eventKey,
+        txRef,
+        intentType,
+        ...(taskId ? { taskId } : {}),
+        ...(runnerUid ? { runnerUid } : {}),
+        ...auditEntry,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      if (isReversal) {
+        if (intentType === 'runner_promotion' && runnerSnap?.exists) {
+          const runnerPatch = {
+            promotionRevocationReason: targetStatus,
+            promotionRevokedTxRef: txRef,
             updatedAt: FieldValue.serverTimestamp(),
           };
-          if (taskSnap.get('status') === 'request_received' && !taskSnap.get('assignedRunnerId')) {
-            taskPatch.status = 'cancelled';
-            taskPatch.statusLabel = 'Cancelled (Payment Reversed)';
-            taskPatch.cancellationReason = `Payment ${targetStatus}`;
-            taskPatch.cancelledAt = taskSnap.get('cancelledAt') || FieldValue.serverTimestamp();
+          if (runnerSnap.get('lastPromotionTxRef') === txRef) {
+            runnerPatch.isPromoted = false;
+            runnerPatch.promotedUntil = null;
+            runnerPatch.promotionPlan = null;
           }
-          transaction.update(taskRef, taskPatch);
+          transaction.update(runnerRef, runnerPatch);
         }
-      }
-    } else if (taskSnap?.exists) {
-      transaction.update(taskRef, {
-        settlementReviewRequired: true,
-        supportRequested: true,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
 
-    return { outcome: isReversal ? 'reversed' : 'review_required', status: isReversal ? targetStatus : latestStatus };
-  });
+        if (intentType !== 'runner_promotion') {
+          if (lockSnap?.exists && lockSnap.get('txRef') === txRef) {
+            transaction.update(lockRef, {
+              status: targetStatus,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+          if (taskSnap?.exists) {
+            const priorHandoverEvents = Array.isArray(taskSnap.get('handoverEvents'))
+              ? taskSnap.get('handoverEvents')
+              : [];
+            const taskPatch = {
+              paymentStatus: targetStatus,
+              paymentReversedAt: taskSnap.get('paymentReversedAt') || FieldValue.serverTimestamp(),
+              settlementIssueFlag: true,
+              supportRequested: true,
+              handoverEvents: [
+                ...priorHandoverEvents,
+                {
+                  time: recordedAtIso,
+                  label: `Payment ${targetStatus}`,
+                  actor: 'System',
+                  detail: `PayChangu reported "${classification.verifiedStatus || targetStatus}" for ${txRef}.`,
+                },
+              ],
+              updatedAt: FieldValue.serverTimestamp(),
+            };
+            if (taskSnap.get('status') === 'request_received' && !taskSnap.get('assignedRunnerId')) {
+              taskPatch.status = 'cancelled';
+              taskPatch.statusLabel = 'Cancelled (Payment Reversed)';
+              taskPatch.cancellationReason = `Payment ${targetStatus}`;
+              taskPatch.cancelledAt = taskSnap.get('cancelledAt') || FieldValue.serverTimestamp();
+            }
+            transaction.update(taskRef, taskPatch);
+          }
+        }
+      } else if (taskSnap?.exists) {
+        transaction.update(taskRef, {
+          settlementReviewRequired: true,
+          supportRequested: true,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+
+      return { outcome: isReversal ? 'reversed' : 'review_required', status: isReversal ? targetStatus : latestStatus };
+    });
+  } catch (err) {
+    console.error('[PayChanguWebhook] Failed to persist post-verification settlement audit:', err);
+    return jsonResponse(500, {
+      success: false,
+      message: 'Failed to persist payment settlement audit evidence.',
+    });
+  }
 
   if (txOutcome.outcome === 'missing') {
     return jsonResponse(404, { success: false, message: 'Payment attempt not found.' });
@@ -364,6 +588,18 @@ async function handlePostVerificationSettlement({
       quarantined: !txOutcome.isReversal,
       reviewRequired: !txOutcome.isReversal,
       reversal: Boolean(txOutcome.isReversal),
+      paymentStatus: txOutcome.status,
+      txRef,
+    });
+  }
+  if (txOutcome.outcome === 'ambiguous_review_required') {
+    return jsonResponse(200, {
+      success: true,
+      quarantined: true,
+      reviewRequired: true,
+      ambiguousReceiptRecorded: true,
+      quarantineGroupKey: txOutcome.quarantineGroupKey,
+      receiptCount: txOutcome.receiptCount,
       paymentStatus: txOutcome.status,
       txRef,
     });

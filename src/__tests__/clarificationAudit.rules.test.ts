@@ -439,4 +439,95 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
     });
     await assertFails(taskRef.update(claim));
   });
+
+  it('11. Approved eligible runner claim succeeds while all ineligible runner and customer claims are denied', async () => {
+    const claimTaskId = 'claim_eligibility_test';
+    const blantyreRunnerId = 'runner_blantyre_1';
+    const claimPayloadFor = (uid: string) => ({
+      assignedRunnerId: uid,
+      assignedRunnerName: 'Runner Candidate',
+      assignedRunnerPhone: null,
+      assignedRunnerTransport: 'Motorbike (Kabaza)',
+      status: 'runner_assigned',
+      statusLabel: 'Runner assigned',
+      timeline: [],
+    });
+
+    const resetClaimTask = async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        await context.firestore().collection('tasks').doc(claimTaskId).set({
+          id: claimTaskId,
+          referenceCode: 'TUMA-CLAIM-ELIG',
+          customerId,
+          createdAt: new Date().toISOString(),
+          category: 'errand',
+          cityHub: 'Lilongwe',
+          pickup: 'Area 10',
+          destination: 'Area 3',
+          estimatedFareMWK: 2500,
+          fareBreakdown: {},
+          hasItemBudget: false,
+          status: 'request_received',
+          assignedRunnerId: null,
+          timeline: [],
+        });
+      });
+    };
+
+    const seedRunner = async (uid: string, overrides: Record<string, unknown> = {}) => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        await context.firestore().collection('users').doc(uid).set({
+          uid,
+          role: 'runner',
+          cityHub: 'Lilongwe',
+          accountStatus: 'active',
+          contactVerificationStatus: 'verified',
+          identityVerificationStatus: 'approved',
+          operationalApprovalStatus: 'approved',
+          activeTaskId: null,
+          availability: 'available',
+          ...overrides,
+        });
+      });
+    };
+
+    await resetClaimTask();
+
+    // Customer cannot claim own or any task as runner
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().collection('users').doc(customerId).set({
+        uid: customerId,
+        role: 'customer',
+        accountStatus: 'active',
+      });
+    });
+    const customerDb = testEnv.authenticatedContext(customerId).firestore();
+    await assertFails(customerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(customerId)));
+
+    // Mismatched cityHub runner denied
+    await seedRunner(blantyreRunnerId, { cityHub: 'Blantyre' });
+    const blantyreDb = testEnv.authenticatedContext(blantyreRunnerId).firestore();
+    await assertFails(blantyreDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(blantyreRunnerId)));
+
+    // Pending contact verification denied
+    await seedRunner(runnerId, { contactVerificationStatus: 'pending' });
+    const runnerDb = testEnv.authenticatedContext(runnerId).firestore();
+    await assertFails(runnerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(runnerId)));
+
+    // Suspended account denied
+    await seedRunner(runnerId, { accountStatus: 'suspended' });
+    await assertFails(runnerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(runnerId)));
+
+    // Busy / offline availability denied
+    await seedRunner(runnerId, { availability: 'offline' });
+    await assertFails(runnerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(runnerId)));
+
+    // Runner already holding an active task denied
+    await seedRunner(runnerId, { activeTaskId: 'existing-active-task' });
+    await assertFails(runnerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(runnerId)));
+
+    // Fully approved, active, available runner in matching city with no active task succeeds
+    await seedRunner(runnerId);
+    await assertSucceeds(runnerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(runnerId)));
+  });
 });

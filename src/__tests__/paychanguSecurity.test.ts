@@ -7,6 +7,7 @@ interface StoreDoc {
 
 function createInMemoryFirestore() {
   const collections = new Map<string, Map<string, StoreDoc>>();
+  let failCommitOnCollection: string | null = null;
 
   const getCol = (name: string) => {
     let col = collections.get(name);
@@ -44,9 +45,11 @@ function createInMemoryFirestore() {
     }),
     runTransaction: async <T,>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
       const pendingOps: Array<() => void> = [];
+      const touchedCollections = new Set<string>();
       const tx = {
         get: async (ref: ReturnType<typeof makeRef>) => ref.get(),
         create: (ref: ReturnType<typeof makeRef>, data: StoreDoc) => {
+          touchedCollections.add(ref._col);
           pendingOps.push(() => {
             if (getCol(ref._col).has(ref._id)) {
               throw new Error(`Document already exists: ${ref._col}/${ref._id}`);
@@ -55,11 +58,13 @@ function createInMemoryFirestore() {
           });
         },
         set: (ref: ReturnType<typeof makeRef>, data: StoreDoc) => {
+          touchedCollections.add(ref._col);
           pendingOps.push(() => {
             getCol(ref._col).set(ref._id, { ...data });
           });
         },
         update: (ref: ReturnType<typeof makeRef>, patch: StoreDoc) => {
+          touchedCollections.add(ref._col);
           pendingOps.push(() => {
             const col = getCol(ref._col);
             const existing = col.get(ref._id);
@@ -69,12 +74,21 @@ function createInMemoryFirestore() {
         },
       };
       const result = await fn(tx);
+      if (failCommitOnCollection && touchedCollections.has(failCommitOnCollection)) {
+        throw new Error(`Simulated Firestore commit failure on ${failCommitOnCollection}`);
+      }
       for (const op of pendingOps) op();
       return result;
     },
   };
 
-  return { db, getCol };
+  return {
+    db,
+    getCol,
+    setFailCommitOnCollection: (colName: string | null) => {
+      failCommitOnCollection = colName;
+    },
+  };
 }
 
 let activeStore = createInMemoryFirestore();
@@ -804,23 +818,166 @@ describe('PayChangu Init & Webhook Security Verification', () => {
     expect(sentPayload.return_url).toBe('https://tumamw.com/customer?payment=returned');
   });
 
-  it('quarantines post-payment reversal webhooks lacking a unique event_id for review without applying automated reversal', async () => {
-    const txRef = 'TUMA-task-quarantine-1';
-    activeStore.getCol('tasks').set('task-q-1', {
-      id: 'task-q-1',
+  it('quarantines post-payment webhooks lacking a unique event_id, records every identical ambiguous delivery without deduplicating via payload hash, and never mutates financial/task state', async () => {
+    vi.useFakeTimers();
+    try {
+      const txRef = 'TUMA-task-quarantine-1';
+      activeStore.getCol('tasks').set('task-q-1', {
+        id: 'task-q-1',
+        customerId: 'cust-1',
+        assignedRunnerId: 'runner-9',
+        status: 'in_progress',
+        paymentStatus: 'verified',
+        paymentReference: 'PC-Q-ORIG',
+        paymentVerifiedAt: '2026-06-01T10:00:00.000Z',
+        handoverEvents: [],
+      });
+      activeStore.getCol('payment_intents').set(txRef, {
+        txRef,
+        intentType: 'task_service_fee',
+        taskId: 'task-q-1',
+        amountMWK: 7500,
+        currency: 'MWK',
+        status: 'verified',
+        providerReference: 'PC-Q-ORIG',
+      });
+      activeStore.getCol('payment_locks').set('task-q-1', {
+        txRef,
+        status: 'verified',
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(
+            JSON.stringify({
+              status: 'success',
+              data: {
+                tx_ref: txRef,
+                reference: 'PC-Q-ORIG',
+                amount: 7500,
+                currency: 'MWK',
+                status: 'refunded',
+                event_type: 'checkout.payment',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        )
+      );
+
+      // Identical webhook payload lacking event_id or id delivered at two separate times
+      const rawBody = JSON.stringify({ tx_ref: txRef, status: 'refunded' });
+      const sig = signWebhookBody(rawBody, 'pc_wh_test_secret');
+
+      vi.setSystemTime(new Date('2026-07-01T08:00:00.000Z'));
+      const res1 = await paychanguWebhookHandler(
+        new Request('https://tumamw.com/api/paychangu-webhook', {
+          method: 'POST',
+          headers: { Signature: sig },
+          body: rawBody,
+        })
+      );
+      expect(res1.status).toBe(200);
+      const body1 = await res1.json();
+      expect(body1.quarantined).toBe(true);
+      expect(body1.reviewRequired).toBe(true);
+      expect(body1.ambiguousReceiptRecorded).toBe(true);
+      expect(body1.receiptCount).toBe(1);
+      expect(body1.duplicate).toBeUndefined();
+
+      vi.setSystemTime(new Date('2026-07-01T08:05:30.000Z'));
+      const res2 = await paychanguWebhookHandler(
+        new Request('https://tumamw.com/api/paychangu-webhook', {
+          method: 'POST',
+          headers: { Signature: sig },
+          body: rawBody,
+        })
+      );
+      expect(res2.status).toBe(200);
+      const body2 = await res2.json();
+      expect(body2.quarantined).toBe(true);
+      expect(body2.reviewRequired).toBe(true);
+      expect(body2.ambiguousReceiptRecorded).toBe(true);
+      expect(body2.receiptCount).toBe(2);
+      expect(body2.duplicate).toBeUndefined();
+      expect(body2.quarantineGroupKey).toBe(body1.quarantineGroupKey);
+
+      // Financial, lock, and task lifecycle state remain completely unmutated
+      const intentDoc = activeStore.getCol('payment_intents').get(txRef);
+      expect(intentDoc?.status).toBe('verified');
+      expect(intentDoc?.reversedAt).toBeUndefined();
+      expect(intentDoc?.settlementReviewRequired).toBe(true);
+      expect(intentDoc?.settlementReviewReason).toBe('missing_unique_event_id_for_reversal');
+      expect(intentDoc?.ambiguousWebhookCount).toBe(2);
+      expect(intentDoc?.lastAmbiguousWebhookAt).toBe('2026-07-01T08:05:30.000Z');
+      expect(intentDoc?.processedSettlementEventKeys).toBeUndefined();
+
+      // Bounded grouped summary on intent preserves both receipt count and timestamps without duplicate array growth
+      const intentHistory = intentDoc?.reversalHistory as Array<Record<string, unknown>>;
+      expect(Array.isArray(intentHistory)).toBe(true);
+      expect(intentHistory).toHaveLength(1);
+      expect(intentHistory[0].providerEventId).toBeNull();
+      expect(intentHistory[0].hasReliableEventId).toBe(false);
+      expect(intentHistory[0].receiptCount).toBe(2);
+      expect(intentHistory[0].firstReceivedAt).toBe('2026-07-01T08:00:00.000Z');
+      expect(intentHistory[0].lastReceivedAt).toBe('2026-07-01T08:05:30.000Z');
+      expect(intentHistory[0].receiptTimestamps).toEqual([
+        '2026-07-01T08:00:00.000Z',
+        '2026-07-01T08:05:30.000Z',
+      ]);
+
+      // Grouped audit document preserves every receipt without unbounded duplicate documents or invented IDs
+      const auditCol = activeStore.getCol('payment_audit_events');
+      expect(auditCol.size).toBe(1);
+      const auditDoc = auditCol.get(String(body1.quarantineGroupKey));
+      expect(auditDoc).toBeDefined();
+      expect(auditDoc?.auditType).toBe('ambiguous_webhook_quarantine');
+      expect(auditDoc?.eventKey).toBeNull();
+      expect(auditDoc?.providerEventId).toBeNull();
+      expect(auditDoc?.hasReliableEventId).toBe(false);
+      expect(auditDoc?.deduplicated).toBe(false);
+      expect(auditDoc?.receiptCount).toBe(2);
+      expect(auditDoc?.firstReceivedAt).toBe('2026-07-01T08:00:00.000Z');
+      expect(auditDoc?.lastReceivedAt).toBe('2026-07-01T08:05:30.000Z');
+      expect(auditDoc?.receiptTimestamps).toEqual([
+        '2026-07-01T08:00:00.000Z',
+        '2026-07-01T08:05:30.000Z',
+      ]);
+      expect(auditDoc?.omittedTimestampCount).toBe(0);
+
+      // Task and lock financial/lifecycle state remain untouched
+      const taskDoc = activeStore.getCol('tasks').get('task-q-1');
+      expect(taskDoc?.paymentStatus).toBe('verified');
+      expect(taskDoc?.status).toBe('in_progress');
+      expect(taskDoc?.assignedRunnerId).toBe('runner-9');
+      expect(taskDoc?.paymentReversedAt).toBeUndefined();
+      expect(taskDoc?.cancelledAt).toBeUndefined();
+      expect(taskDoc?.settlementReviewRequired).toBe(true);
+      expect(activeStore.getCol('payment_locks').get('task-q-1')?.status).toBe('verified');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves idempotent duplicate handling for verified event_id deliveries while returning HTTP 500 if audit persistence fails', async () => {
+    // 1. Repeated delivery with verified event_id remains idempotent for quarantined anomaly
+    const verifiedAnomalyTx = 'TUMA-task-verified-anom';
+    activeStore.getCol('tasks').set('task-va-1', {
+      id: 'task-va-1',
       customerId: 'cust-1',
       status: 'in_progress',
       paymentStatus: 'verified',
-      paymentReference: 'PC-Q-ORIG',
+      paymentReference: 'PC-VA-1',
     });
-    activeStore.getCol('payment_intents').set(txRef, {
-      txRef,
+    activeStore.getCol('payment_intents').set(verifiedAnomalyTx, {
+      txRef: verifiedAnomalyTx,
       intentType: 'task_service_fee',
-      taskId: 'task-q-1',
+      taskId: 'task-va-1',
       amountMWK: 7500,
       currency: 'MWK',
       status: 'verified',
-      providerReference: 'PC-Q-ORIG',
+      providerReference: 'PC-VA-1',
     });
 
     vi.stubGlobal(
@@ -830,8 +987,84 @@ describe('PayChangu Init & Webhook Security Verification', () => {
           JSON.stringify({
             status: 'success',
             data: {
-              tx_ref: txRef,
-              reference: 'PC-Q-ORIG',
+              tx_ref: verifiedAnomalyTx,
+              reference: 'PC-VA-1',
+              amount: 7500,
+              currency: 'MWK',
+              status: 'success',
+              event_type: 'checkout.payment',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+    );
+
+    const verifiedEventBody = JSON.stringify({
+      tx_ref: verifiedAnomalyTx,
+      event_id: 'evt-anom-verified-1',
+      event_type: 'charge.dispute',
+      status: 'disputed',
+    });
+    const verifiedEventSig = signWebhookBody(verifiedEventBody, 'pc_wh_test_secret');
+
+    const firstRes = await paychanguWebhookHandler(
+      new Request('https://tumamw.com/api/paychangu-webhook', {
+        method: 'POST',
+        headers: { Signature: verifiedEventSig },
+        body: verifiedEventBody,
+      })
+    );
+    expect(firstRes.status).toBe(200);
+    const firstJson = await firstRes.json();
+    expect(firstJson.quarantined).toBe(true);
+    expect(firstJson.duplicate).toBeUndefined();
+
+    const repeatRes = await paychanguWebhookHandler(
+      new Request('https://tumamw.com/api/paychangu-webhook', {
+        method: 'POST',
+        headers: { Signature: verifiedEventSig },
+        body: verifiedEventBody,
+      })
+    );
+    expect(repeatRes.status).toBe(200);
+    const repeatJson = await repeatRes.json();
+    expect(repeatJson.duplicate).toBe(true);
+    expect(repeatJson.quarantined).toBe(true);
+    expect((activeStore.getCol('payment_intents').get(verifiedAnomalyTx)?.reversalHistory as unknown[]).length).toBe(1);
+
+    // 2. Audit persistence failure MUST return HTTP 500 and commit zero mutations
+    const failTxRef = 'TUMA-task-audit-fail';
+    activeStore.getCol('tasks').set('task-fail-1', {
+      id: 'task-fail-1',
+      customerId: 'cust-1',
+      status: 'in_progress',
+      paymentStatus: 'verified',
+      paymentReference: 'PC-FAIL-1',
+    });
+    activeStore.getCol('payment_intents').set(failTxRef, {
+      txRef: failTxRef,
+      intentType: 'task_service_fee',
+      taskId: 'task-fail-1',
+      amountMWK: 7500,
+      currency: 'MWK',
+      status: 'verified',
+      providerReference: 'PC-FAIL-1',
+    });
+    activeStore.getCol('payment_locks').set('task-fail-1', {
+      txRef: failTxRef,
+      status: 'verified',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            data: {
+              tx_ref: failTxRef,
+              reference: 'PC-FAIL-1',
               amount: 7500,
               currency: 'MWK',
               status: 'refunded',
@@ -843,37 +1076,92 @@ describe('PayChangu Init & Webhook Security Verification', () => {
       )
     );
 
-    // Webhook payload lacking event_id or id
-    const rawBody = JSON.stringify({ tx_ref: txRef, status: 'refunded' });
+    activeStore.setFailCommitOnCollection('payment_audit_events');
+    const failBody = JSON.stringify({ tx_ref: failTxRef, status: 'refunded' });
+    const failRes = await paychanguWebhookHandler(
+      new Request('https://tumamw.com/api/paychangu-webhook', {
+        method: 'POST',
+        headers: { Signature: signWebhookBody(failBody, 'pc_wh_test_secret') },
+        body: failBody,
+      })
+    );
+    expect(failRes.status).toBe(500);
+    const failJson = await failRes.json();
+    expect(failJson.success).toBe(false);
+
+    // Nothing was mutated on persistence failure
+    expect(activeStore.getCol('payment_intents').get(failTxRef)?.status).toBe('verified');
+    expect(activeStore.getCol('payment_intents').get(failTxRef)?.ambiguousWebhookCount).toBeUndefined();
+    expect(activeStore.getCol('tasks').get('task-fail-1')?.paymentStatus).toBe('verified');
+    expect(activeStore.getCol('tasks').get('task-fail-1')?.settlementReviewRequired).toBeUndefined();
+  });
+
+  it('never revokes runner promotion on ambiguous reversal webhooks lacking a unique event_id', async () => {
+    const promoTxRef = 'TUMA-PROMO-ambig-1';
+    activeStore.getCol('users').set('runner-promo-ambig', {
+      uid: 'runner-promo-ambig',
+      role: 'runner',
+      accountStatus: 'active',
+      isPromoted: true,
+      promotionPlan: 'weekly',
+      promotedUntil: '2026-07-20T00:00:00.000Z',
+      lastPromotionTxRef: promoTxRef,
+    });
+    activeStore.getCol('payment_intents').set(promoTxRef, {
+      txRef: promoTxRef,
+      intentType: 'runner_promotion',
+      runnerUid: 'runner-promo-ambig',
+      planKey: 'weekly',
+      amountMWK: 7500,
+      currency: 'MWK',
+      status: 'verified',
+      providerReference: 'PC-PROMO-AMBIG',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            status: 'success',
+            data: {
+              tx_ref: promoTxRef,
+              reference: 'PC-PROMO-AMBIG',
+              amount: 7500,
+              currency: 'MWK',
+              status: 'reversed',
+              event_type: 'checkout.payment',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+    );
+
+    const rawBody = JSON.stringify({ tx_ref: promoTxRef, status: 'reversed' });
     const sig = signWebhookBody(rawBody, 'pc_wh_test_secret');
-    const res = await paychanguWebhookHandler(
+    const r1 = await paychanguWebhookHandler(
       new Request('https://tumamw.com/api/paychangu-webhook', {
         method: 'POST',
         headers: { Signature: sig },
         body: rawBody,
       })
     );
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.quarantined).toBe(true);
-    expect(body.reviewRequired).toBe(true);
-
-    const intentDoc = activeStore.getCol('payment_intents').get(txRef);
-    expect(intentDoc?.status).toBe('verified'); // Status remains verified (not reversed)
-    expect(intentDoc?.settlementReviewRequired).toBe(true);
-
-    // Test repeated delivery of quarantined event is handled safely
-    const resRepeat = await paychanguWebhookHandler(
+    const r2 = await paychanguWebhookHandler(
       new Request('https://tumamw.com/api/paychangu-webhook', {
         method: 'POST',
         headers: { Signature: sig },
         body: rawBody,
       })
     );
-    expect(resRepeat.status).toBe(200);
-    const bodyRepeat = await resRepeat.json();
-    expect(bodyRepeat.quarantined).toBe(true);
-    // Financial state remains untouched
-    expect(activeStore.getCol('payment_intents').get(txRef)?.status).toBe('verified');
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect((await r2.json()).receiptCount).toBe(2);
+
+    const runnerDoc = activeStore.getCol('users').get('runner-promo-ambig');
+    expect(runnerDoc?.isPromoted).toBe(true);
+    expect(runnerDoc?.promotedUntil).toBe('2026-07-20T00:00:00.000Z');
+    expect(runnerDoc?.promotionRevocationReason).toBeUndefined();
+    expect(activeStore.getCol('payment_intents').get(promoTxRef)?.status).toBe('verified');
   });
 });

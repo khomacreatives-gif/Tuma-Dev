@@ -976,6 +976,13 @@ export class TaskFirestoreService {
         }
 
         // Invariant 4: Runner cannot have another active task in progress at the same time
+        if (runnerData.activeTaskId && runnerData.activeTaskId !== taskId) {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            'You already have another active errand in progress. TUMA runners can only execute one active task at a time.'
+          );
+        }
+
         const activeTasksQuery = query(
           collection(db, 'tasks'),
           where('assignedRunnerId', '==', runner.uid),
@@ -1189,6 +1196,13 @@ export class TaskFirestoreService {
           throw new TaskRepositoryError(
             'PERMISSION_DENIED',
             'Runner account, Didit identity verification, and TUMA operational approval must all be approved before assignment.'
+          );
+        }
+
+        if (runnerData.activeTaskId && runnerData.activeTaskId !== taskId) {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            `Runner already has active task "${runnerData.activeTaskId}". One active task per runner enforced.`
           );
         }
 

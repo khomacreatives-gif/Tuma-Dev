@@ -1,17 +1,37 @@
 /**
  * TUMA Netlify Serverless Function: Didit KYC Webhook Listener (/api/didit-webhook)
- * Verifies V2 HMAC signature, enforces 300s freshness, validates webhook_type, workflow_id, and session_id
- * against stored runner verifications, and applies conservative timestamp ordering (ts > existingTs, or exact eventId match for ts === existingTs).
+ * Verifies V2 HMAC signature, enforces 300s X-Timestamp freshness, validates webhook_type, workflow_id,
+ * and session_id against stored runner verifications, and applies conservative timestamp ordering
+ * (eventTs > existingTs, or exact eventId match for eventTs === existingTs).
  */
 import crypto from 'node:crypto';
 import { getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 
+const DIDIT_TIMESTAMP_PATTERN = /^\d{1,12}$/;
+const DIDIT_SIGNATURE_HEX_PATTERN = /^[0-9a-f]{64}$/i;
+const DIDIT_MAX_TIMESTAMP_SKEW_SECONDS = 300;
+
+export const DIDIT_STATUS_MAP = Object.freeze(
+  Object.assign(Object.create(null), {
+    'Not Started': 'not_started',
+    'In Progress': 'in_progress',
+    Approved: 'approved',
+    Declined: 'declined',
+    'In Review': 'in_review',
+    'Awaiting User': 'awaiting_user',
+    Resubmitted: 'resubmitted',
+    Expired: 'expired',
+    Abandoned: 'abandoned',
+    'Kyc Expired': 'kyc_expired',
+  })
+);
+
 function shortenFloats(v) {
   if (Array.isArray(v)) return v.map(shortenFloats);
   if (v && typeof v === 'object') {
     return Object.fromEntries(
-      Object.entries(v).map(([k, x]) => [k, shortenFloats(x)]),
+      Object.entries(v).map(([k, x]) => [k, shortenFloats(x)])
     );
   }
   if (typeof v === 'number' && !Number.isInteger(v) && v % 1 === 0) return Math.trunc(v);
@@ -31,176 +51,282 @@ function sortKeys(v) {
   return v;
 }
 
-const DIDIT_STATUS_MAP = {
-  'Approved': 'approved',
-  'Declined': 'declined',
-  'In Review': 'in_review',
-  'Resubmitted': 'resubmitted',
-  'Kyc Expired': 'kyc_expired',
-};
-
-export async function defaultHandler(req, context) {
-  if (req.method !== 'POST') {
-    return jsonResponse(405, { error: 'Method Not Allowed' });
+export function canonicalizeDiditPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Didit webhook payload must be a JSON object.');
   }
+  return JSON.stringify(sortKeys(shortenFloats(payload)));
+}
 
-  const raw = await req.text();
-  const sig = req.headers.get('x-signature-v2') || '';
-  const secret = process.env.DIDIT_WEBHOOK_SECRET?.trim();
+export function mapDiditStatus(providerStatus) {
+  if (typeof providerStatus !== 'string') return 'unknown';
+  return Object.hasOwn(DIDIT_STATUS_MAP, providerStatus)
+    ? DIDIT_STATUS_MAP[providerStatus]
+    : 'unknown';
+}
 
-  if (!secret) {
-    return jsonResponse(500, { error: 'Webhook secret not configured' });
+function signatureMatches(expectedDigest, candidate) {
+  if (typeof candidate !== 'string' || !DIDIT_SIGNATURE_HEX_PATTERN.test(candidate)) {
+    return false;
   }
+  const suppliedDigest = Buffer.from(candidate, 'hex');
+  return (
+    suppliedDigest.length === expectedDigest.length &&
+    crypto.timingSafeEqual(expectedDigest, suppliedDigest)
+  );
+}
 
-  let parsed;
+function parseFreshHeaderTimestamp(timestampHeader, nowSeconds) {
+  if (typeof timestampHeader !== 'string' || !DIDIT_TIMESTAMP_PATTERN.test(timestampHeader)) {
+    return null;
+  }
+  const timestampSeconds = Number(timestampHeader);
+  if (!Number.isSafeInteger(timestampSeconds) || timestampSeconds <= 0) {
+    return null;
+  }
+  if (Math.abs(nowSeconds - timestampSeconds) > DIDIT_MAX_TIMESTAMP_SKEW_SECONDS) {
+    return null;
+  }
+  return timestampSeconds;
+}
+
+export function verifyDiditSignatureV2({
+  payload,
+  signature,
+  previousSignature,
+  timestamp,
+  secret,
+  nowSeconds = Math.floor(Date.now() / 1000),
+}) {
+  if (typeof secret !== 'string' || !secret.trim()) return false;
+  if (parseFreshHeaderTimestamp(timestamp, nowSeconds) === null) return false;
+
+  let canonical;
   try {
-    parsed = JSON.parse(raw);
+    canonical = canonicalizeDiditPayload(payload);
   } catch {
-    return jsonResponse(400, { error: 'Invalid JSON' });
+    return false;
   }
 
-  const canonical = JSON.stringify(sortKeys(shortenFloats(parsed)));
-  const expected = crypto
+  const expectedDigest = crypto
     .createHmac('sha256', secret)
     .update(canonical, 'utf8')
-    .digest('hex');
+    .digest();
 
-  if (
-    sig.length !== expected.length ||
-    !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig))
-  ) {
-    return jsonResponse(401, { error: 'Bad signature' });
+  return (
+    signatureMatches(expectedDigest, signature) ||
+    signatureMatches(expectedDigest, previousSignature)
+  );
+}
+
+function resolveEventTimestampSeconds(parsed, headerTimestampSeconds) {
+  if (parsed.created_at !== undefined) {
+    const createdAt = Number(parsed.created_at);
+    return Number.isFinite(createdAt) && createdAt > 0 ? createdAt : null;
   }
-
-  const ts = Number(parsed.timestamp || parsed.created_at || Date.now() / 1000);
-  if (!ts || Math.abs(Date.now() / 1000 - ts) > 300) {
-    return jsonResponse(401, { error: 'Stale timestamp' });
+  if (parsed.timestamp !== undefined) {
+    const payloadTs = Number(parsed.timestamp);
+    return Number.isFinite(payloadTs) && payloadTs > 0 ? payloadTs : null;
   }
+  return headerTimestampSeconds;
+}
 
-  // Validate webhook type
-  if (parsed.webhook_type && parsed.webhook_type !== 'status.updated') {
-    return jsonResponse(200, { success: true, ignored: true, reason: 'unsupported_webhook_type' });
-  }
+export function createDiditWebhookHandler(deps = {}) {
+  const getDb = deps.getDb || getAdminDb;
+  const getSecret = deps.getSecret || (() => process.env.DIDIT_WEBHOOK_SECRET?.trim());
+  const getNowMs = deps.getNowMs || (() => Date.now());
 
-  const db = getAdminDb();
-  const eventId = parsed.event_id;
-  const uid = parsed.vendor_data;
-  const providerStatus = parsed.status;
-  const workflowId = parsed.workflow_id;
-  const sessionId = parsed.session_id;
+  return async function diditWebhookHandler(req, _context) {
+    if (req.method !== 'POST') {
+      return jsonResponse(405, { error: 'Method Not Allowed' });
+    }
 
-  if (!eventId || !uid || typeof uid !== 'string') {
-    return jsonResponse(400, { error: 'Missing required event identifiers or vendor data.' });
-  }
+    const secret = getSecret();
+    if (!secret) {
+      return jsonResponse(500, { error: 'Webhook secret not configured' });
+    }
 
-  const eventRef = db.collection('didit_webhook_events').doc(eventId);
-  const userRef = db.collection('users').doc(uid);
-  const verificationRef = db.collection('runner_verifications').doc(uid);
+    const nowSeconds = Math.floor(getNowMs() / 1000);
+    const timestampHeader = req.headers.get('x-timestamp');
+    const headerTimestampSeconds = parseFreshHeaderTimestamp(timestampHeader, nowSeconds);
+    if (headerTimestampSeconds === null) {
+      return jsonResponse(401, { error: 'Invalid or stale timestamp' });
+    }
 
-  try {
-    const outcome = await db.runTransaction(async (transaction) => {
-      const [eventSnap, verificationSnap, userSnap] = await Promise.all([
-        transaction.get(eventRef),
-        transaction.get(verificationRef),
-        transaction.get(userRef),
-      ]);
+    const sig = req.headers.get('x-signature-v2') || '';
+    const prevSig = req.headers.get('x-signature-v2-previous') || '';
+    if (!DIDIT_SIGNATURE_HEX_PATTERN.test(sig) && !DIDIT_SIGNATURE_HEX_PATTERN.test(prevSig)) {
+      return jsonResponse(401, { error: 'Bad signature' });
+    }
 
-      if (eventSnap.exists) {
-        return 'duplicate';
-      }
+    const raw = await req.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return jsonResponse(400, { error: 'Invalid JSON' });
+    }
 
-      if (!verificationSnap.exists || !userSnap.exists || userSnap.get('role') !== 'runner') {
-        return 'unmatched';
-      }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse(400, { error: 'Invalid JSON payload' });
+    }
 
-      const storedWorkflowId = verificationSnap.get('workflowId');
-      const storedSessionId = verificationSnap.get('sessionId');
+    if (
+      !verifyDiditSignatureV2({
+        payload: parsed,
+        signature: sig,
+        previousSignature: prevSig,
+        timestamp: timestampHeader,
+        secret,
+        nowSeconds,
+      })
+    ) {
+      return jsonResponse(401, { error: 'Bad signature' });
+    }
 
-      // Validate workflow_id and session_id against stored record
-      if (workflowId && storedWorkflowId && workflowId !== storedWorkflowId) {
-        return 'invalid_workflow';
-      }
-      if (sessionId && storedSessionId && sessionId !== storedSessionId) {
-        return 'invalid_session';
-      }
+    // Validate webhook type
+    if (parsed.webhook_type && parsed.webhook_type !== 'status.updated') {
+      return jsonResponse(200, { success: true, ignored: true, reason: 'unsupported_webhook_type' });
+    }
 
-      const existingTs = Number(verificationSnap.get('webhookTimestamp') || 0);
-      const existingEventId = verificationSnap.get('providerEventId');
+    const eventId = parsed.event_id;
+    const uid = parsed.vendor_data;
+    const providerStatus = parsed.status;
+    const workflowId = parsed.workflow_id;
+    const sessionId = parsed.session_id;
+    const eventTs = resolveEventTimestampSeconds(parsed, headerTimestampSeconds);
 
-      // Conservative timestamp ordering:
-      // - If ts < existingTs, ignore as stale.
-      // - If ts === existingTs, only process if eventId matches existingEventId (idempotent duplicate). Otherwise ignore ambiguous equal-timestamp updates.
-      if (ts < existingTs) {
+    if (
+      typeof eventId !== 'string' ||
+      !eventId.trim() ||
+      typeof uid !== 'string' ||
+      !uid.trim() ||
+      typeof providerStatus !== 'string' ||
+      !providerStatus.trim() ||
+      eventTs === null
+    ) {
+      return jsonResponse(400, { error: 'Missing or invalid required event identifiers, status, or vendor data.' });
+    }
+
+    const db = getDb();
+    const eventRef = db.collection('didit_webhook_events').doc(eventId);
+    const userRef = db.collection('users').doc(uid);
+    const verificationRef = db.collection('runner_verifications').doc(uid);
+
+    try {
+      const outcome = await db.runTransaction(async (transaction) => {
+        const [eventSnap, verificationSnap, userSnap] = await Promise.all([
+          transaction.get(eventRef),
+          transaction.get(verificationRef),
+          transaction.get(userRef),
+        ]);
+
+        if (eventSnap.exists) {
+          return 'duplicate';
+        }
+
+        if (!verificationSnap.exists || !userSnap.exists || userSnap.get('role') !== 'runner') {
+          return 'unmatched';
+        }
+
+        const storedWorkflowId = verificationSnap.get('workflowId');
+        const storedSessionId = verificationSnap.get('sessionId');
+
+        // Validate workflow_id and session_id against stored record
+        if (workflowId && storedWorkflowId && workflowId !== storedWorkflowId) {
+          return 'invalid_workflow';
+        }
+        if (sessionId && storedSessionId && sessionId !== storedSessionId) {
+          return 'invalid_session';
+        }
+
+        const existingTs = Number(verificationSnap.get('webhookTimestamp') || 0);
+        const existingEventId = verificationSnap.get('providerEventId');
+
+        // Conservative timestamp ordering:
+        // - If eventTs < existingTs, ignore as stale.
+        // - If eventTs === existingTs, only process if eventId matches existingEventId (idempotent duplicate). Otherwise ignore ambiguous equal-timestamp updates.
+        if (eventTs < existingTs) {
+          transaction.set(eventRef, {
+            eventId,
+            sessionId: sessionId || storedSessionId,
+            runnerUid: uid,
+            providerStatus,
+            ignoredAsStale: true,
+            receivedAt: FieldValue.serverTimestamp(),
+          });
+          return 'stale';
+        }
+
+        if (eventTs === existingTs && existingEventId && eventId !== existingEventId) {
+          transaction.set(eventRef, {
+            eventId,
+            sessionId: sessionId || storedSessionId,
+            runnerUid: uid,
+            providerStatus,
+            ignoredAsAmbiguous: true,
+            receivedAt: FieldValue.serverTimestamp(),
+          });
+          return 'ambiguous_equal_timestamp';
+        }
+
+        // Atomically write event record
         transaction.set(eventRef, {
           eventId,
           sessionId: sessionId || storedSessionId,
           runnerUid: uid,
           providerStatus,
-          ignoredAsStale: true,
           receivedAt: FieldValue.serverTimestamp(),
         });
-        return 'stale';
-      }
 
-      if (ts === existingTs && existingEventId && eventId !== existingEventId) {
-        transaction.set(eventRef, {
-          eventId,
-          sessionId: sessionId || storedSessionId,
-          runnerUid: uid,
+        const mappedStatus = mapDiditStatus(providerStatus);
+        const userUpdates = {
           providerStatus,
-          ignoredAsAmbiguous: true,
-          receivedAt: FieldValue.serverTimestamp(),
-        });
-        return 'ambiguous_equal_timestamp';
-      }
+          identityVerificationStatus: mappedStatus,
+          webhookTimestamp: eventTs,
+          providerEventId: eventId,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
 
-      // Atomically write event record
-      transaction.set(eventRef, {
-        eventId,
-        sessionId: sessionId || storedSessionId,
-        runnerUid: uid,
-        providerStatus,
-        receivedAt: FieldValue.serverTimestamp(),
+        transaction.set(userRef, userUpdates, { merge: true });
+        transaction.set(
+          verificationRef,
+          {
+            runnerUid: uid,
+            workflowId: workflowId || storedWorkflowId,
+            sessionId: sessionId || storedSessionId,
+            providerStatus,
+            identityStatus: mappedStatus,
+            webhookTimestamp: eventTs,
+            providerEventId: eventId,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        return 'processed';
       });
 
-      const mappedStatus = DIDIT_STATUS_MAP[providerStatus] || 'unknown';
-      const updates = {
-        providerStatus,
-        identityVerificationStatus: mappedStatus,
-        webhookTimestamp: ts,
-        providerEventId: eventId,
-        updatedAt: FieldValue.serverTimestamp(),
-      };
+      return jsonResponse(200, {
+        success: true,
+        outcome,
+        ...(outcome === 'duplicate' ? { duplicate: true } : {}),
+        ...(outcome === 'unmatched' || outcome === 'invalid_workflow' || outcome === 'invalid_session'
+          ? { ignored: true }
+          : {}),
+      });
+    } catch (err) {
+      console.error(
+        '[DiditWebhook] Atomic transaction error:',
+        err instanceof Error ? err.message : 'unknown_error'
+      );
+      return jsonResponse(500, { error: 'Internal transaction error processing webhook event.' });
+    }
+  };
+}
 
-      if (providerStatus === 'Approved') {
-        updates.operationalApprovalStatus = 'pending'; // independent admin operational approval required
-      }
-
-      transaction.set(userRef, updates, { merge: true });
-      transaction.set(verificationRef, {
-        runnerUid: uid,
-        workflowId: workflowId || storedWorkflowId,
-        sessionId: sessionId || storedSessionId,
-        providerStatus,
-        identityStatus: mappedStatus,
-        webhookTimestamp: ts,
-        providerEventId: eventId,
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-
-      return 'processed';
-    });
-
-    return jsonResponse(200, {
-      success: true,
-      outcome,
-      ...(outcome === 'duplicate' ? { duplicate: true } : {}),
-      ...(outcome === 'unmatched' || outcome === 'invalid_workflow' || outcome === 'invalid_session' ? { ignored: true } : {}),
-    });
-  } catch (err) {
-    console.error('[DiditWebhook] Atomic transaction error:', err);
-    return jsonResponse(500, { error: 'Internal transaction error processing webhook event.' });
-  }
+export async function defaultHandler(req, context) {
+  return createDiditWebhookHandler()(req, context);
 }
 
 export const config = { path: '/api/didit-webhook' };
