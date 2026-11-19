@@ -90,16 +90,33 @@ function parseFreshHeaderTimestamp(timestampHeader, nowSeconds) {
   return timestampSeconds;
 }
 
+function getPayloadTimestamp(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const raw = payload.timestamp;
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'string' && !DIDIT_TIMESTAMP_PATTERN.test(raw)) return null;
+  const num = Number(raw);
+  if (!Number.isSafeInteger(num) || num <= 0) return null;
+  return num;
+}
+
 export function verifyDiditSignatureV2({
   payload,
   signature,
   previousSignature,
   timestamp,
   secret,
+  previousSecret,
   nowSeconds = Math.floor(Date.now() / 1000),
 }) {
   if (typeof secret !== 'string' || !secret.trim()) return false;
-  if (parseFreshHeaderTimestamp(timestamp, nowSeconds) === null) return false;
+  const headerTs = parseFreshHeaderTimestamp(timestamp, nowSeconds);
+  if (headerTs === null) return false;
+
+  const payloadTs = getPayloadTimestamp(payload);
+  if (payloadTs === null || payloadTs !== headerTs) {
+    return false;
+  }
 
   let canonical;
   try {
@@ -108,22 +125,34 @@ export function verifyDiditSignatureV2({
     return false;
   }
 
-  const expectedDigest = crypto
-    .createHmac('sha256', secret)
-    .update(canonical, 'utf8')
-    .digest();
+  let valid = false;
 
-  return (
-    signatureMatches(expectedDigest, signature) ||
-    signatureMatches(expectedDigest, previousSignature)
-  );
+  if (typeof signature === 'string' && DIDIT_SIGNATURE_HEX_PATTERN.test(signature)) {
+    const currentDigest = crypto
+      .createHmac('sha256', secret)
+      .update(canonical, 'utf8')
+      .digest();
+    if (signatureMatches(currentDigest, signature)) {
+      valid = true;
+    }
+  }
+
+  if (!valid && typeof previousSignature === 'string' && DIDIT_SIGNATURE_HEX_PATTERN.test(previousSignature)) {
+    if (typeof previousSecret === 'string' && previousSecret.trim()) {
+      const prevDigest = crypto
+        .createHmac('sha256', previousSecret)
+        .update(canonical, 'utf8')
+        .digest();
+      if (signatureMatches(prevDigest, previousSignature)) {
+        valid = true;
+      }
+    }
+  }
+
+  return valid;
 }
 
 function resolveEventTimestampSeconds(parsed, headerTimestampSeconds) {
-  if (parsed.created_at !== undefined) {
-    const createdAt = Number(parsed.created_at);
-    return Number.isFinite(createdAt) && createdAt > 0 ? createdAt : null;
-  }
   if (parsed.timestamp !== undefined) {
     const payloadTs = Number(parsed.timestamp);
     return Number.isFinite(payloadTs) && payloadTs > 0 ? payloadTs : null;
@@ -134,6 +163,9 @@ function resolveEventTimestampSeconds(parsed, headerTimestampSeconds) {
 export function createDiditWebhookHandler(deps = {}) {
   const getDb = deps.getDb || getAdminDb;
   const getSecret = deps.getSecret || (() => process.env.DIDIT_WEBHOOK_SECRET?.trim());
+  const getPreviousSecret =
+    deps.getPreviousSecret ||
+    (() => process.env.DIDIT_WEBHOOK_SECRET_PREVIOUS?.trim() || process.env.DIDIT_WEBHOOK_SECRET_V1?.trim());
   const getNowMs = deps.getNowMs || (() => Date.now());
 
   return async function diditWebhookHandler(req, _context) {
@@ -145,6 +177,7 @@ export function createDiditWebhookHandler(deps = {}) {
     if (!secret) {
       return jsonResponse(500, { error: 'Webhook secret not configured' });
     }
+    const previousSecret = getPreviousSecret();
 
     const nowSeconds = Math.floor(getNowMs() / 1000);
     const timestampHeader = req.headers.get('x-timestamp');
@@ -178,6 +211,7 @@ export function createDiditWebhookHandler(deps = {}) {
         previousSignature: prevSig,
         timestamp: timestampHeader,
         secret,
+        previousSecret,
         nowSeconds,
       })
     ) {

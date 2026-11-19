@@ -177,7 +177,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         vendor_data: uid,
         webhook_type: 'status.updated',
         status: 'Approved',
-        created_at: nowSeconds,
+        timestamp: nowSeconds,
       };
       const res = await handler(makeSignedRequest({ payload, timestamp: String(nowSeconds) }));
       expect(res.status).toBe(200);
@@ -213,7 +213,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         vendor_data: uid,
         webhook_type: 'status.updated',
         status: 'Approved',
-        created_at: nowSeconds,
+        timestamp: nowSeconds,
       };
       const res = await handler(makeSignedRequest({ payload, timestamp: String(nowSeconds) }));
       expect(res.status).toBe(200);
@@ -246,7 +246,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         vendor_data: uid,
         webhook_type: 'status.updated',
         status: 'Approved',
-        created_at: nowSeconds,
+        timestamp: nowSeconds,
       };
       const res = await handler(makeSignedRequest({ payload, timestamp: String(nowSeconds) }));
       expect(res.status).toBe(200);
@@ -277,7 +277,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         vendor_data: uid,
         webhook_type: 'status.updated',
         status: 'Declined',
-        created_at: nowSeconds,
+        timestamp: nowSeconds,
       };
       const res = await handler(makeSignedRequest({ payload, timestamp: String(nowSeconds) }));
       expect(res.status).toBe(200);
@@ -325,7 +325,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
           vendor_data: uid,
           webhook_type: 'status.updated',
           status: providerStatus,
-          created_at: nowSeconds,
+          timestamp: nowSeconds,
         };
         const res = await handler(makeSignedRequest({ payload, timestamp: String(nowSeconds) }));
         expect(res.status).toBe(200);
@@ -371,7 +371,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
             vendor_data: uid,
             webhook_type: 'status.updated',
             status: 'Unexpected Future Status',
-            created_at: nowSeconds,
+            timestamp: nowSeconds,
           },
           timestamp: String(nowSeconds),
         })
@@ -391,7 +391,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
             vendor_data: uid,
             webhook_type: 'status.updated',
             status: '',
-            created_at: nowSeconds,
+            timestamp: nowSeconds,
           },
           timestamp: String(nowSeconds),
         })
@@ -405,9 +405,11 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
       const { db, getCol } = createInMemoryFirestore();
       const uid = seedRunner(getCol);
       const nowSeconds = 1_780_000_000;
+      const SYNTHETIC_PREVIOUS_SECRET = 'synthetic-previous-secret-for-tests';
       const handler = createDiditWebhookHandler({
         getDb: () => db,
         getSecret: () => SYNTHETIC_SECRET,
+        getPreviousSecret: () => SYNTHETIC_PREVIOUS_SECRET,
         getNowMs: () => nowSeconds * 1000,
       });
 
@@ -418,7 +420,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         vendor_data: uid,
         webhook_type: 'status.updated',
         status: 'In Review',
-        created_at: nowSeconds,
+        timestamp: nowSeconds,
       };
       const primaryRes = await handler(
         makeSignedRequest({ payload: payload1, timestamp: String(nowSeconds) })
@@ -433,14 +435,14 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         vendor_data: uid,
         webhook_type: 'status.updated',
         status: 'Approved',
-        created_at: nowSeconds + 1,
+        timestamp: nowSeconds + 1,
       };
       const rotatedRes = await handler(
         makeSignedRequest({
           payload: payload2,
-          timestamp: String(nowSeconds),
+          timestamp: String(nowSeconds + 1),
           signature: 'f'.repeat(64),
-          previousSignature: signPayload(payload2),
+          previousSignature: signPayload(payload2, SYNTHETIC_PREVIOUS_SECRET),
         })
       );
       expect(rotatedRes.status).toBe(200);
@@ -508,7 +510,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         vendor_data: uid,
         webhook_type: 'status.updated',
         status: 'Approved',
-        created_at: nowSeconds,
+        timestamp: nowSeconds,
       };
 
       const badSigs: Array<string | null> = [
@@ -562,7 +564,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         vendor_data: uid,
         webhook_type: 'status.updated',
         status: 'Approved',
-        created_at: nowSeconds,
+        timestamp: nowSeconds,
         decision: { national_id_number: 'SENSITIVE-NRB-999' },
       };
 
@@ -584,10 +586,10 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         ...approvedPayload,
         event_id: 'evt-order-stale',
         status: 'In Progress',
-        created_at: nowSeconds - 10,
+        timestamp: nowSeconds - 10,
       };
       const staleRes = await handler(
-        makeSignedRequest({ payload: olderPayload, timestamp: String(nowSeconds) })
+        makeSignedRequest({ payload: olderPayload, timestamp: String(nowSeconds - 10) })
       );
       expect(staleRes.status).toBe(200);
       expect(await staleRes.json()).toMatchObject({ success: true, outcome: 'stale' });
@@ -598,7 +600,7 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
         ...approvedPayload,
         event_id: 'evt-order-equal-diff',
         status: 'Declined',
-        created_at: nowSeconds,
+        timestamp: nowSeconds,
       };
       const equalRes = await handler(
         makeSignedRequest({ payload: equalTsPayload, timestamp: String(nowSeconds) })
@@ -635,6 +637,19 @@ describe('Didit Netlify webhook security & status mapping (Defects A, B, C)', ()
       expect(loggedText).not.toContain(SYNTHETIC_SECRET);
       expect(loggedText).not.toContain(validSig);
       expect(loggedText).not.toContain('SENSITIVE-NRB-999');
+    });
+
+    it('rejects payload lacking timestamp even if created_at is present (created_at never substitutes for timestamp)', () => {
+      const nowSeconds = 1_780_000_000;
+      const payload = { event_id: 'evt-ts-missing', created_at: nowSeconds, vendor_data: 'runner-1', status: 'Approved' };
+      const sig = signPayload(payload);
+      expect(verifyDiditSignatureV2({
+        payload,
+        signature: sig,
+        timestamp: String(nowSeconds),
+        secret: SYNTHETIC_SECRET,
+        nowSeconds,
+      })).toBe(false);
     });
   });
 });

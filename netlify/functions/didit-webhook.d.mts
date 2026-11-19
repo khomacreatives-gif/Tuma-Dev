@@ -7,11 +7,13 @@ export function verifyDiditSignatureV2(input: {
   previousSignature?: string | null;
   timestamp?: string | null;
   secret?: string | null;
+  previousSecret?: string | null;
   nowSeconds?: number;
 }): boolean;
 export function createDiditWebhookHandler(deps?: {
   getDb?: () => unknown;
   getSecret?: () => string | undefined;
+  getPreviousSecret?: () => string | undefined;
   getNowMs?: () => number;
 }): (req: Request, context?: unknown) => Promise<Response>;
 export function defaultHandler(req: Request, context?: unknown): Promise<Response>;

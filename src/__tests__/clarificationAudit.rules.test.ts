@@ -530,4 +530,46 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
     await seedRunner(runnerId);
     await assertSucceeds(runnerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(runnerId)));
   });
+
+  it('denies unauthenticated task claiming and preserves task state unchanged', async () => {
+    const claimTaskId = 'unauth_claim_test';
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await context.firestore().collection('tasks').doc(claimTaskId).set({
+        id: claimTaskId,
+        referenceCode: 'TUMA-UNAUTH-CLAIM',
+        customerId,
+        createdAt: new Date().toISOString(),
+        category: 'errand',
+        cityHub: 'Lilongwe',
+        pickup: 'Area 10',
+        destination: 'Area 3',
+        estimatedFareMWK: 2500,
+        fareBreakdown: {},
+        hasItemBudget: false,
+        status: 'request_received',
+        assignedRunnerId: null,
+        timeline: [],
+      });
+    });
+
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+    const taskRef = unauthDb.collection('tasks').doc(claimTaskId);
+
+    const claimPayload = {
+      assignedRunnerId: 'some_runner_uid',
+      assignedRunnerName: 'Attacker Runner',
+      status: 'runner_assigned',
+      statusLabel: 'Runner assigned',
+      timeline: [],
+    };
+
+    await assertFails(taskRef.update(claimPayload));
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const snap = await context.firestore().collection('tasks').doc(claimTaskId).get();
+      const data = snap.data();
+      expect(data?.status).toBe('request_received');
+      expect(data?.assignedRunnerId).toBeNull();
+    });
+  });
 });
