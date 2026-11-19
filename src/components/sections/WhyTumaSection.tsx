@@ -31,7 +31,7 @@ export function WhyTumaSection() {
     {
       feature: 'Communication & Updates',
       informal: 'Delayed answers, untracked progress',
-      tuma: 'Simulated updates in prototype (Planned: SMS updates, photo receipts & direct call)',
+      tuma: 'Real-time in-app task updates, itemized spend records & 4-digit PIN handover',
     },
     {
       feature: 'Physical Accountability',

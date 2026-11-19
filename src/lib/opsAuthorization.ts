@@ -7,6 +7,12 @@ export const ALLOWED_OPS_ADMIN_ROLES = [
   'super_admin',
 ] as const;
 
+export const ADMIN_ASSIGNABLE_ROLES = [
+  'admin',
+  'operations_admin',
+  'super_admin',
+] as const;
+
 export type OpsAdminRole = (typeof ALLOWED_OPS_ADMIN_ROLES)[number];
 
 export interface AuthorizedOpsActor {
@@ -35,6 +41,13 @@ export function isActiveOpsAdminProfile(
   if (!profile) return false;
   if (!isAllowedOpsAdminRole(profile.role)) return false;
   return profile.accountStatus === 'active';
+}
+
+export function isActiveSuperAdminProfile(
+  profile: UserProfile | null | undefined
+): profile is UserProfile & { role: 'super_admin' } {
+  if (!profile) return false;
+  return profile.role === 'super_admin' && profile.accountStatus === 'active';
 }
 
 export function resolveAuthorizedOpsActor(params: {
@@ -106,4 +119,23 @@ export function resolveAuthorizedOpsActor(params: {
       email: user.email || profile.email || undefined,
     },
   };
+}
+
+export function resolveAuthorizedSuperAdminActor(params: {
+  user: TumaUser | null | undefined;
+  profile: UserProfile | null | undefined;
+  isAuthenticated: boolean;
+  isPrototypeSession: boolean;
+}): OpsAuthorizationResult {
+  const base = resolveAuthorizedOpsActor(params);
+  if (!base.ok) return base;
+
+  if (base.actor.role !== 'super_admin') {
+    return {
+      ok: false,
+      error: `Unauthorized: Super Administrator privileges are required (current role: "${base.actor.role}").`,
+    };
+  }
+
+  return base;
 }

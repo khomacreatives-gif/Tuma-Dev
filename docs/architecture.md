@@ -127,3 +127,24 @@ A core architectural principle of TUMA is **strict separation between demo and p
    - Production customer responses are persisted directly to Firestore via `respondClarification()`, gated by `isCustomerClarificationResponse()` rules (affecting only `clarification`, `clarificationStatus`, and `updatedAt`).
    - Operations command center provides phone/WhatsApp mediation via `resolveClarificationAsOps()` and `dismissClarificationAsOps()`, appending immutable audit records to `clarificationAudit`.
    - Strict production/demo segregation: authenticated production tasks use Firestore transactions with zero silent fallback to local storage.
+
+---
+
+## 6. Unified Authentication, Server-Side Administrator Management & Bootstrap
+
+1. **Single Unified Login Flow (`SharedAuthPanel`):**
+   - Both the standard user login (`AuthModal`) and `/login_admin` (`AdminDashboardView`) render the same Firebase Authentication login component with zero role dropdowns on sign-in, zero hardcoded passwords, and zero demo OTP bypasses.
+   - Public registration strictly allows `'customer'` or `'runner'` accounts; administrator accounts can never be self-registered.
+   - Post-login access routing inspects the authoritative Firestore `/users/{uid}` `role` and `accountStatus === 'active'` without ever guessing roles from email substrings.
+
+2. **Server-Side Administrator Management (`functions/admin-management.js`):**
+   - Exposed via Firebase Callable Cloud Functions (`listAdminAccounts`, `assignAdminRole`, `updateAdminAccountStatus`) and mirrored via the Netlify Function `/api/admin-management` for Netlify-hosted deployments (`https://tumamw.com`).
+   - Enforces active `super_admin` verification via Firebase ID tokens and Firestore `/users/{uid}` checks, rejects unregistered emails, prevents self-role changes or self-deactivation, prevents removing/demoting/deactivating the last active `super_admin`, revokes refresh tokens on deactivation, and records immutable entries in `/admin_audit_logs`.
+   - Password initialization and reactivation notifications use Firebase Authentication's `sendPasswordResetEmail` after server confirmation without exposing reset links or tokens.
+
+3. **One-Time Super Admin Bootstrap (`scripts/bootstrapSuperAdmin.ts`):**
+   - Establishes `info@tumamw.com` as an active `super_admin` via Firebase Admin SDK (`npm run bootstrap:super-admin`) with idempotent transactions and zero default passwords.
+
+4. **Multi-Factor Authentication (2FA/MFA) Status:**
+   - Standard Firebase Authentication (without Google Cloud Identity Platform) does not enable enrolled TOTP/SMS multi-factor authentication. The portal accurately reports Firebase Authentication status rather than displaying simulated 2FA badges; enabling TOTP/SMS MFA requires upgrading the Firebase project to Identity Platform.
+

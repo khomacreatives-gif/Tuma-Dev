@@ -22,30 +22,27 @@ import {
   Check, 
   ChevronRight,
   Info,
-  Layers,
   ArrowRight,
-  RotateCcw,
   Ban,
   Wallet,
-  Banknote,
   Receipt,
   Bell,
   Eye,
   EyeOff,
   ShieldAlert,
-  FileCheck
+  FileCheck,
+  LogIn
 } from 'lucide-react';
+import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { formatMWK } from '../../lib/utils';
-import { CustomerTrackingTask, CustomerTrackingStage, OpsSupportItem, DemoUpdate, PublicRunnerProfile } from '../../types';
-import { TrackingRegistry } from '../../data/demoTrackingTasks';
-import { SupportRegistry } from '../../data/demoSupportRegistry';
-import { UpdatesRegistry } from '../../data/demoUpdatesRegistry';
+import { CustomerTrackingTask, CustomerTrackingStage, DemoUpdate, PublicRunnerProfile } from '../../types';
 import { UpdatesCentreView } from '../updates/UpdatesCentreView';
 import { TaskStatusSummaryCard } from '../tracking/TaskStatusSummaryCard';
 import { LiveRouteTrackerView } from '../tracking/LiveRouteTrackerView';
 import { CustomerClarificationCard } from '../customer/CustomerClarificationCard';
 import { ConnectionStatusBanner } from '../common/ConnectionStatusBanner';
 import { useAuth } from '../../context/AuthContext';
+import { db } from '../../lib/firebase';
 import { TaskFirestoreService, computePinHash } from '../../services/taskFirestore.service';
 import { toCustomerTrackingTask } from '../../services/taskAdapters';
 import { RunnerProfileService } from '../../services/runnerProfile.service';
@@ -57,6 +54,7 @@ interface CustomerTrackingModalProps {
   initialReference?: string;
   initialPin?: string;
   onOpenHireModal: () => void;
+  onOpenAuthModal?: (mode?: 'login' | 'register') => void;
 }
 
 type CustomerHelpOption = 
@@ -77,9 +75,12 @@ export function CustomerTrackingModal({
   initialReference = '',
   initialPin = '',
   onOpenHireModal,
+  onOpenAuthModal,
 }: CustomerTrackingModalProps) {
-  const { user, isAuthenticated, isPrototypeSession } = useAuth();
-  const isProductionCustomer = Boolean(isAuthenticated && !isPrototypeSession && user?.uid);
+  const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
+  const isProductionCustomer = Boolean(
+    isAuthenticated && !isPrototypeSession && user?.uid && profile?.role === 'customer'
+  );
 
   const [activeCustomerTab, setActiveCustomerTab] = useState<'tracking' | 'updates'>('tracking');
   const [referenceInput, setReferenceInput] = useState(initialReference);
@@ -95,9 +96,7 @@ export function CustomerTrackingModal({
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [recentTasks, setRecentTasks] = useState<CustomerTrackingTask[]>([]);
-  const [customerUpdates, setCustomerUpdates] = useState<DemoUpdate[]>(() =>
-    UpdatesRegistry.getUpdatesByRole('customer')
-  );
+  const [customerUpdates, setCustomerUpdates] = useState<DemoUpdate[]>([]);
 
   // Step 6F: Help & Cancellation State
   const [showHelpModal, setShowHelpModal] = useState(false);
@@ -161,88 +160,82 @@ export function CustomerTrackingModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    setCustomerUpdates(UpdatesRegistry.getUpdatesByRole('customer'));
 
-    if (isProductionCustomer && user?.uid) {
-      const unsubscribe = TaskFirestoreService.subscribeToCustomerTasks(
-        user.uid,
-        async (firestoreTasks) => {
-          const mapped = firestoreTasks.map((t) => toCustomerTrackingTask(t));
-          setRecentTasks(mapped);
+    if (!isProductionCustomer || !user?.uid) {
+      setRecentTasks([]);
+      setCurrentTask(null);
+      setCustomerUpdates([]);
+      return;
+    }
 
-          if (initialReference) {
-            const cleanRef = initialReference.trim();
-            const match = mapped.find(
-              (t) =>
-                t.id.toLowerCase() === cleanRef.toLowerCase() ||
-                t.referenceCode?.toLowerCase() === cleanRef.toLowerCase() ||
-                t.referenceCode?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() ===
-                  cleanRef.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
-            );
+    const unsubscribe = TaskFirestoreService.subscribeToCustomerTasks(
+      user.uid,
+      async (firestoreTasks) => {
+        const mapped = firestoreTasks.map((t) => toCustomerTrackingTask(t));
+        setRecentTasks(mapped);
+        setCustomerUpdates(
+          mapped.slice(0, 15).map((t) => ({
+            id: `task-update-${t.id}`,
+            role: 'customer',
+            title: `${t.title} — ${t.statusLabel || t.status.replace(/_/g, ' ')}`,
+            message: `${t.pickupArea} → ${t.destinationArea}`,
+            category: 'tasks',
+            timestamp: t.submittedAt || 'Recent',
+            createdAt: Date.now(),
+            read: true,
+            relatedTaskRef: t.referenceCode || t.id,
+          }))
+        );
 
-            if (match) {
-              setReferenceInput(match.referenceCode || match.id);
-              let pinToUse = initialPin || match.pin;
+        if (initialReference) {
+          const cleanRef = initialReference.trim();
+          const match = mapped.find(
+            (t) =>
+              t.id.toLowerCase() === cleanRef.toLowerCase() ||
+              t.referenceCode?.toLowerCase() === cleanRef.toLowerCase() ||
+              t.referenceCode?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() ===
+                cleanRef.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+          );
 
-              if (!pinToUse || pinToUse === '••••') {
-                const secret = await TaskFirestoreService.getCustomerHandoverSecret(match.id);
-                if (secret) {
-                  pinToUse = secret;
-                  setPinInput(secret);
-                }
-              } else {
-                setPinInput(pinToUse);
+          if (match) {
+            setReferenceInput(match.referenceCode || match.id);
+            let pinToUse = initialPin || match.pin;
+
+            if (!pinToUse || pinToUse === '••••') {
+              const secret = await TaskFirestoreService.getCustomerHandoverSecret(match.id);
+              if (secret) {
+                pinToUse = secret;
+                setPinInput(secret);
               }
+            } else {
+              setPinInput(pinToUse);
+            }
 
-              setCurrentTask({ ...match, pin: pinToUse || '••••' });
-              setSearchError('');
-              setFeedbackSubmitted(match.feedbackSubmitted || false);
-              if (match.rating) setSelectedRating(match.rating);
-              if (match.feedbackText) setFeedbackNote(match.feedbackText);
-              if (match.customerHandoverConfirmed) {
-                setConfirmReceivedItems(true);
-                setConfirmReviewedBudget(true);
-              }
+            setCurrentTask({ ...match, pin: pinToUse || '••••' });
+            setSearchError('');
+            setFeedbackSubmitted(match.feedbackSubmitted || false);
+            if (match.rating) setSelectedRating(match.rating);
+            if (match.feedbackText) setFeedbackNote(match.feedbackText);
+            if (match.customerHandoverConfirmed) {
+              setConfirmReceivedItems(true);
+              setConfirmReviewedBudget(true);
             }
           }
-        },
-        (err) => {
-          console.error('[CustomerTrackingModal] Tasks listener error:', err);
         }
-      );
-
-      return () => {
-        unsubscribe();
-      };
-    } else {
-      const allTasks = TrackingRegistry.getAllTasks();
-      setRecentTasks(allTasks);
-
-      if (initialReference && initialPin) {
-        setReferenceInput(initialReference);
-        setPinInput(initialPin);
-        const match = TrackingRegistry.findTask(initialReference, initialPin);
-        if (match) {
-          setCurrentTask(match);
-          setSearchError('');
-          setFeedbackSubmitted(match.feedbackSubmitted || false);
-          if (match.rating) setSelectedRating(match.rating);
-          if (match.feedbackText) setFeedbackNote(match.feedbackText);
-          if (match.customerHandoverConfirmed) {
-            setConfirmReceivedItems(true);
-            setConfirmReviewedBudget(true);
-          }
-        }
-      } else if (initialReference) {
-        setReferenceInput(initialReference);
+      },
+      (err) => {
+        console.error('[CustomerTrackingModal] Tasks listener error:', err);
       }
-    }
+    );
+
+    return () => {
+      unsubscribe();
+    };
   }, [isOpen, initialReference, initialPin, isProductionCustomer, user?.uid]);
 
   // Real-time single-task subscription for open production task
   useEffect(() => {
     if (!isOpen || !currentTask || !isProductionCustomer) return;
-    if (currentTask.id.startsWith('TUMA-DEMO')) return;
 
     const unsubscribe = TaskFirestoreService.subscribeToTask(
       currentTask.id,
@@ -270,40 +263,16 @@ export function CustomerTrackingModal({
     };
   }, [isOpen, currentTask?.id, isProductionCustomer]);
 
-  // Listen to cross-session task updates for prototype demo tasks
-  useEffect(() => {
-    if (isProductionCustomer) return;
-    const handleTasksUpdated = () => {
-      const allTasks = TrackingRegistry.getAllTasks();
-      setRecentTasks(allTasks);
-      if (currentTask) {
-        const updated = allTasks.find((t) => t.id === currentTask.id);
-        if (updated) {
-          setCurrentTask(updated);
-          if (updated.customerHandoverConfirmed) {
-            setConfirmReceivedItems(true);
-            setConfirmReviewedBudget(true);
-          }
-        }
-      }
-    };
-    window.addEventListener('tuma_tracking_tasks_updated', handleTasksUpdated);
-    return () => window.removeEventListener('tuma_tracking_tasks_updated', handleTasksUpdated);
-  }, [currentTask, isProductionCustomer]);
-
-  // Subscribe to in-app updates
-  useEffect(() => {
-    const unsubscribe = UpdatesRegistry.subscribe((all) => {
-      setCustomerUpdates(all.filter((u) => u.role === 'customer'));
-    });
-    return unsubscribe;
-  }, []);
-
   if (!isOpen) return null;
 
   const handleSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setSearchError('');
+
+    if (!isProductionCustomer || !user?.uid) {
+      setSearchError('Please sign in with your customer account to track your errands.');
+      return;
+    }
 
     if (!referenceInput.trim()) {
       setSearchError('Please enter your TUMA task reference.');
@@ -313,82 +282,59 @@ export function CustomerTrackingModal({
     const cleanRef = referenceInput.trim();
     const cleanPin = pinInput.trim();
 
-    // 1. If customer is authenticated with Firestore, search customer tasks first
-    if (isProductionCustomer && user?.uid) {
-      let matched = recentTasks.find(
-        (t) =>
-          t.id.toLowerCase() === cleanRef.toLowerCase() ||
-          t.referenceCode?.toLowerCase() === cleanRef.toLowerCase() ||
-          t.referenceCode?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() ===
-            cleanRef.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
-      );
+    let matched = recentTasks.find(
+      (t) =>
+        t.id.toLowerCase() === cleanRef.toLowerCase() ||
+        t.referenceCode?.toLowerCase() === cleanRef.toLowerCase() ||
+        t.referenceCode?.replace(/[^a-zA-Z0-9]/g, '').toLowerCase() ===
+          cleanRef.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()
+    );
 
-      if (!matched) {
-        try {
-          const direct = await TaskFirestoreService.getCustomerTaskByReferenceOrId(user.uid, cleanRef);
-          if (direct) {
-            matched = toCustomerTrackingTask(direct);
-          }
-        } catch (err) {
-          console.error('[CustomerTrackingModal] Error querying task:', err);
+    if (!matched) {
+      try {
+        const direct = await TaskFirestoreService.getCustomerTaskByReferenceOrId(user.uid, cleanRef);
+        if (direct) {
+          matched = toCustomerTrackingTask(direct);
         }
-      }
-
-      if (matched) {
-        // If PIN entered, verify against hash
-        if (cleanPin) {
-          const enteredHash = await computePinHash(cleanPin);
-          if (matched.securityPinHash && matched.securityPinHash !== enteredHash) {
-            setSearchError('The 4-digit handover PIN entered is incorrect. Please check and try again.');
-            return;
-          }
-        }
-
-        let secretPin = cleanPin;
-        if (!secretPin || secretPin.length !== 4) {
-          const fetchedSecret = await TaskFirestoreService.getCustomerHandoverSecret(matched.id);
-          if (fetchedSecret) {
-            secretPin = fetchedSecret;
-            setPinInput(secretPin);
-          }
-        }
-
-        setCurrentTask({ ...matched, pin: secretPin || matched.pin || '••••' });
-        setSearchError('');
-        setFeedbackSubmitted(matched.feedbackSubmitted || false);
-        if (matched.rating) setSelectedRating(matched.rating);
-        if (matched.feedbackText) setFeedbackNote(matched.feedbackText);
-        if (matched.customerHandoverConfirmed) {
-          setConfirmReceivedItems(true);
-          setConfirmReviewedBudget(true);
-        }
-        return;
+      } catch (err) {
+        console.error('[CustomerTrackingModal] Error querying task:', err);
       }
     }
 
-    // 2. Fallback to demo tracking registry
-    if (!cleanPin) {
-      setSearchError('Please enter both your TUMA task reference and 4-digit handover PIN.');
-      return;
-    }
+    if (matched) {
+      if (cleanPin) {
+        const enteredHash = await computePinHash(cleanPin);
+        if (matched.securityPinHash && matched.securityPinHash !== enteredHash) {
+          setSearchError('The 4-digit handover PIN entered is incorrect. Please check and try again.');
+          return;
+        }
+      }
 
-    const found = TrackingRegistry.findTask(cleanRef, cleanPin);
-    if (found) {
-      setCurrentTask(found);
+      let secretPin = cleanPin;
+      if (!secretPin || secretPin.length !== 4) {
+        const fetchedSecret = await TaskFirestoreService.getCustomerHandoverSecret(matched.id);
+        if (fetchedSecret) {
+          secretPin = fetchedSecret;
+          setPinInput(secretPin);
+        }
+      }
+
+      setCurrentTask({ ...matched, pin: secretPin || matched.pin || '••••' });
       setSearchError('');
-      setFeedbackSubmitted(found.feedbackSubmitted || false);
-      if (found.rating) setSelectedRating(found.rating);
-      if (found.feedbackText) setFeedbackNote(found.feedbackText);
-      if (found.customerHandoverConfirmed) {
+      setFeedbackSubmitted(matched.feedbackSubmitted || false);
+      if (matched.rating) setSelectedRating(matched.rating);
+      if (matched.feedbackText) setFeedbackNote(matched.feedbackText);
+      if (matched.customerHandoverConfirmed) {
         setConfirmReceivedItems(true);
         setConfirmReviewedBudget(true);
       }
-    } else {
-      setCurrentTask(null);
-      setSearchError(
-        'We could not find an errand matching those details. Please check the reference and PIN, then try again.'
-      );
+      return;
     }
+
+    setCurrentTask(null);
+    setSearchError(
+      'We could not find an errand matching that reference on your account. Please check the reference and try again.'
+    );
   };
 
   const handleQuickLoad = async (task: CustomerTrackingTask) => {
@@ -424,225 +370,100 @@ export function CustomerTrackingModal({
 
   const handleSubmitFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentTask) return;
+    if (!currentTask || !isProductionCustomer) return;
 
-    if (isProductionCustomer && !currentTask.id.startsWith('TUMA-DEMO')) {
-      try {
-        await TaskFirestoreService.updateTask(currentTask.id, {
-          rating: selectedRating,
-          feedbackText: feedbackNote,
-          feedbackSubmitted: true,
-        });
-        setCurrentTask((prev) =>
-          prev
-            ? {
-                ...prev,
-                rating: selectedRating,
-                feedbackText: feedbackNote,
-                feedbackSubmitted: true,
-              }
-            : null
-        );
-        setFeedbackSubmitted(true);
-      } catch (err) {
-        console.error('[CustomerTrackingModal] Error submitting feedback:', err);
-      }
-    } else {
-      const updated = TrackingRegistry.updateFeedback(currentTask.id, selectedRating, feedbackNote);
-      if (updated) {
-        setCurrentTask(updated);
-        setFeedbackSubmitted(true);
-      }
-    }
-  };
-
-  const handleSimulateAdvance = () => {
-    if (!currentTask) return;
-    if (isProductionCustomer && !currentTask.id.startsWith('TUMA-DEMO')) {
-      return; // Real Firestore tasks update via live runner / Firestore listeners
-    }
-    const updated = TrackingRegistry.simulateAdvanceStage(currentTask.id);
-    if (updated) {
-      setCurrentTask(updated);
-
-      if (updated.status === 'runner_assigned') {
-        UpdatesRegistry.notifyCustomer({
-          title: 'A TUMA runner has been assigned',
-          message: `A verified runner has been assigned to your errand (${updated.id}).`,
-          category: 'tasks',
-          relatedTaskRef: updated.id,
-        });
-      } else if (updated.status === 'heading_to_pickup') {
-        UpdatesRegistry.notifyCustomer({
-          title: 'Your runner is heading to the pickup location',
-          message: `Your runner is heading to ${updated.pickupArea} for your errand.`,
-          category: 'tasks',
-          relatedTaskRef: updated.id,
-        });
-      } else if (updated.status === 'in_progress') {
-        UpdatesRegistry.notifyCustomer({
-          title: 'Your task is now in progress',
-          message: `Your errand at ${updated.pickupArea} is actively in progress.`,
-          category: 'tasks',
-          relatedTaskRef: updated.id,
-        });
-      } else if (updated.status === 'ready_for_handover') {
-        UpdatesRegistry.notifyCustomer({
-          title: 'Your runner has arrived with your errand',
-          message: `Your runner is ready for handover for errand ${updated.id}. Please review items and confirm readiness.`,
-          category: 'tasks',
-          relatedTaskRef: updated.id,
-        });
-        UpdatesRegistry.notifyOps({
-          title: 'Task ready for handover',
-          message: `Task ${updated.id} reached ready for handover.`,
-          category: 'tasks',
-          relatedTaskRef: updated.id,
-        });
-      } else if (updated.status === 'completed') {
-        UpdatesRegistry.notifyCustomer({
-          title: 'Your task has been completed',
-          message: `Your errand ${updated.id} was completed successfully and handover verified.`,
-          category: 'tasks',
-          relatedTaskRef: updated.id,
-        });
-        UpdatesRegistry.notifyOps({
-          title: 'Task completed',
-          message: `Task ${updated.id} completed with verified PIN handover.`,
-          category: 'tasks',
-          relatedTaskRef: updated.id,
-        });
-      }
+    try {
+      await TaskFirestoreService.updateTask(currentTask.id, {
+        rating: selectedRating,
+        feedbackText: feedbackNote,
+        feedbackSubmitted: true,
+      });
+      setCurrentTask((prev) =>
+        prev
+          ? {
+              ...prev,
+              rating: selectedRating,
+              feedbackText: feedbackNote,
+              feedbackSubmitted: true,
+            }
+          : null
+      );
+      setFeedbackSubmitted(true);
+    } catch (err) {
+      console.error('[CustomerTrackingModal] Error submitting feedback:', err);
     }
   };
 
   const handleConfirmCustomerHandover = async () => {
-    if (!currentTask) return;
+    if (!currentTask || !isProductionCustomer) return;
     setShowPin(false);
 
-    if (isProductionCustomer && !currentTask.id.startsWith('TUMA-DEMO')) {
-      try {
-        await TaskFirestoreService.updateTask(currentTask.id, {
-          handoverCustomerConfirmed: true,
-          handoverStatus: 'customer_confirmed',
-        });
-        setCurrentTask((prev) =>
-          prev
-            ? {
-                ...prev,
-                customerHandoverConfirmed: true,
-                handoverStatus: 'customer_confirmed',
-              }
-            : null
-        );
-      } catch (err) {
-        console.error('[CustomerTrackingModal] Error confirming handover:', err);
-      }
-      return;
-    }
-
-    const updated = TrackingRegistry.confirmCustomerHandover(currentTask.id);
-    if (updated) {
-      setCurrentTask(updated);
-      UpdatesRegistry.notifyCustomer({
-        title: 'Handover review confirmed',
-        message: `You confirmed the errand review. Please tap “Reveal PIN to share in person” when your runner is present to complete ${currentTask.id}.`,
-        category: 'tasks',
-        relatedTaskRef: currentTask.id,
+    try {
+      await TaskFirestoreService.updateTask(currentTask.id, {
+        handoverCustomerConfirmed: true,
+        handoverStatus: 'customer_confirmed',
       });
-      UpdatesRegistry.notifyRunner({
-        title: 'Customer confirmed errand review',
-        message: `Customer is ready for handover on task ${currentTask.id}. In-person masked PIN entry required.`,
-        category: 'tasks',
-        relatedTaskRef: currentTask.id,
-      });
+      setCurrentTask((prev) =>
+        prev
+          ? {
+              ...prev,
+              customerHandoverConfirmed: true,
+              handoverStatus: 'customer_confirmed',
+            }
+          : null
+      );
+    } catch (err) {
+      console.error('[CustomerTrackingModal] Error confirming handover:', err);
     }
   };
 
   // Step 12A: Customer Spend Reconciliation Handlers
   const handleConfirmCustomerSpend = async () => {
-    if (!currentTask) return;
+    if (!currentTask || !isProductionCustomer) return;
 
-    if (isProductionCustomer && !currentTask.id.startsWith('TUMA-DEMO')) {
-      try {
-        await TaskFirestoreService.updateTask(currentTask.id, {
-          customerReviewedSpend: true,
-          customerReviewedChange: true,
-        });
-        setCurrentTask((prev) =>
-          prev
-            ? {
-                ...prev,
-                customerReviewedSpend: true,
-                customerReviewedChange: true,
-              }
-            : null
-        );
-        setConfirmReviewedBudget(true);
-      } catch (err) {
-        console.error('[CustomerTrackingModal] Error reviewing spend:', err);
-      }
-      return;
-    }
-
-    const updated = TrackingRegistry.confirmCustomerSpendReview(currentTask.id, true, true);
-    if (updated) {
-      setCurrentTask(updated);
+    try {
+      await TaskFirestoreService.updateTask(currentTask.id, {
+        customerReviewedSpend: true,
+        customerReviewedChange: true,
+      });
+      setCurrentTask((prev) =>
+        prev
+          ? {
+              ...prev,
+              customerReviewedSpend: true,
+              customerReviewedChange: true,
+            }
+          : null
+      );
       setConfirmReviewedBudget(true);
-      UpdatesRegistry.notifyCustomer({
-        title: 'Item spend reconciled',
-        message: `You confirmed the item spend and change for errand ${currentTask.id}.`,
-        category: 'tasks',
-        relatedTaskRef: currentTask.id,
-      });
-      UpdatesRegistry.notifyRunner({
-        title: 'Customer confirmed item spend',
-        message: `Customer verified the receipt and change for task ${currentTask.id}.`,
-        category: 'tasks',
-        relatedTaskRef: currentTask.id,
-      });
-      UpdatesRegistry.notifyOps({
-        title: `Item spend reconciled (${currentTask.id})`,
-        message: `Customer and runner reconciled item spend (${formatMWK(updated.itemSpendRecord?.actualSpendMWK || 0)}) and change (${formatMWK(updated.itemSpendRecord?.budgetRemainingMWK || 0)}).`,
-        category: 'tasks',
-        relatedTaskRef: currentTask.id,
-      });
+    } catch (err) {
+      console.error('[CustomerTrackingModal] Error reviewing spend:', err);
     }
   };
 
   const handleReportCustomerBudgetDiscrepancy = async () => {
-    if (!currentTask) return;
+    if (!currentTask || !isProductionCustomer) return;
     const fullNote = `${disputeReason}${disputeNotes.trim() ? `: ${disputeNotes.trim()}` : ''}`;
 
-    if (isProductionCustomer && !currentTask.id.startsWith('TUMA-DEMO')) {
-      try {
-        await TaskFirestoreService.updateTask(currentTask.id, {
-          budgetIssueReported: true,
-          budgetIssueNote: fullNote,
-        });
-        setCurrentTask((prev) =>
-          prev
-            ? {
-                ...prev,
-                budgetIssueReported: true,
-                budgetIssueNote: fullNote,
-              }
-            : null
-        );
-        setShowDisputeModal(false);
-        setDisputeSuccessMsg('Budget discrepancy report recorded. Handover is on hold while operations investigates.');
-      } catch (err) {
-        console.error('[CustomerTrackingModal] Error reporting dispute:', err);
-      }
-      return;
+    try {
+      await TaskFirestoreService.updateTask(currentTask.id, {
+        budgetIssueReported: true,
+        budgetIssueNote: fullNote,
+      });
+      setCurrentTask((prev) =>
+        prev
+          ? {
+              ...prev,
+              budgetIssueReported: true,
+              budgetIssueNote: fullNote,
+            }
+          : null
+      );
+      setShowDisputeModal(false);
+      setDisputeSuccessMsg('Budget discrepancy report recorded. Handover is on hold while operations investigates.');
+    } catch (err) {
+      console.error('[CustomerTrackingModal] Error reporting dispute:', err);
     }
-
-    const result = TrackingRegistry.reportCustomerBudgetDifference(currentTask.id, fullNote);
-    if (result?.task) {
-      setCurrentTask(result.task);
-    }
-    setShowDisputeModal(false);
-    setDisputeSuccessMsg(`Budget difference reported (Ticket: ${result?.ticketId || 'SUP-MW'}). Handover is paused while TUMA Operations assists.`);
   };
 
   const handleBackToSearch = () => {
@@ -663,63 +484,50 @@ export function CustomerTrackingModal({
   };
 
   // Submit General Help (Non-cancellation)
-  const handleSubmitGeneralHelp = () => {
-    if (!currentTask || !selectedHelpOption) return;
+  const handleSubmitGeneralHelp = async () => {
+    if (!currentTask || !selectedHelpOption || !isProductionCustomer || !user?.uid) return;
 
-    let title = 'Customer Help Request';
-    let issueType = 'Something else';
-    let category = 'Customer Support';
-
+    let issueType = 'General inquiry';
     if (selectedHelpOption === 'delayed') {
-      title = `Customer reports runner delayed (${currentTask.id})`;
       issueType = 'Runner delayed';
-      category = 'Schedule Delay';
     } else if (selectedHelpOption === 'change_details') {
-      title = `Customer requested change of task details (${currentTask.id})`;
       issueType = 'Change task details';
-      category = 'Task Details';
-    } else {
-      title = `Customer support inquiry (${currentTask.id})`;
-      issueType = 'General inquiry';
-      category = 'Customer Inquiry';
     }
 
-    const result = TrackingRegistry.requestHelp(currentTask.id, issueType, helpDetailsText);
-    if (result) {
-      // Add to Support Registry for Ops queue
-      const supportTicket: OpsSupportItem = {
-        id: result.ticketId,
-        title,
-        description: `Customer submitted inquiry via tracking view. Notes: ${helpDetailsText || 'No additional details provided.'}`,
-        priority: selectedHelpOption === 'delayed' ? 'High' : 'Medium',
-        status: 'Open',
-        relatedTaskRef: currentTask.id,
-        category,
-        reportedAt: 'Just now',
-        source: 'Customer',
+    try {
+      const ticketRef = await addDoc(collection(db, 'support_tickets'), {
+        createdBy: user.uid,
+        userId: user.uid,
+        userRole: 'customer',
+        userEmail: user.email || '',
+        taskId: currentTask.id,
+        taskReference: currentTask.referenceCode || currentTask.id,
         issueType,
-        submittedByNote: helpDetailsText,
-      };
-      SupportRegistry.addSupportItem(supportTicket);
-
-      // In-app Updates
-      UpdatesRegistry.notifyCustomer({
-        title: 'Your support request has been added to the TUMA queue',
-        message: `Inquiry submitted for ${currentTask.id}: ${helpDetailsText || issueType}. Dispatchers are reviewing your errand.`,
-        category: 'support',
-        relatedTaskRef: currentTask.id,
-      });
-      UpdatesRegistry.notifyOps({
-        title: `Customer support request (${currentTask.id})`,
-        message: `${title} — ${helpDetailsText || 'No additional notes'}`,
-        category: 'support',
-        relatedTaskRef: currentTask.id,
+        chatHistory: `Customer tracking support request for ${currentTask.referenceCode || currentTask.id}\nIssue: ${issueType}\nDetails: ${helpDetailsText || 'No additional details provided.'}`,
+        status: 'pending_admin_review',
+        createdAt: serverTimestamp(),
       });
 
-      setCurrentTask(result.task);
+      await TaskFirestoreService.updateTask(currentTask.id, {
+        supportRequested: true,
+        supportTicketId: ticketRef.id,
+      });
+
+      setCurrentTask((prev) =>
+        prev
+          ? {
+              ...prev,
+              supportRequested: true,
+              supportTicketId: ticketRef.id,
+            }
+          : null
+      );
       setShowHelpModal(false);
-      setSupportSuccessMessage('Your demo support request has been added to the TUMA support queue.');
+      setSupportSuccessMessage('Your support request has been submitted to the TUMA Operations queue.');
       setTimeout(() => setSupportSuccessMessage(null), 7000);
+    } catch (err) {
+      console.error('[CustomerTrackingModal] Failed to submit support ticket:', err);
+      setSearchError('Could not submit your support request right now. Please try again.');
     }
   };
 
@@ -730,92 +538,47 @@ export function CustomerTrackingModal({
 
   // Confirm and Execute Cancellation
   const handleConfirmCancellation = async () => {
-    if (!currentTask) return;
+    if (!currentTask || !isProductionCustomer) return;
 
-    if (isProductionCustomer && !currentTask.id.startsWith('TUMA-DEMO')) {
-      try {
-        if (currentTask.status === 'request_received') {
-          await TaskFirestoreService.updateTask(currentTask.id, {
-            status: 'cancelled',
-            cancelledAt: new Date().toISOString(),
-            cancellationReason,
-            cancellationRequestedAt: new Date().toISOString(),
-          });
-          setCurrentTask((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  status: 'cancelled',
-                  statusLabel: 'Cancelled by customer',
-                  cancellationReason,
-                }
-              : null
-          );
-        } else {
-          await TaskFirestoreService.updateTask(currentTask.id, {
-            cancellationReason,
-            cancellationRequestedAt: new Date().toISOString(),
-          });
-          setCurrentTask((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  cancellationReason,
-                }
-              : null
-          );
-        }
-        setShowCancelConfirmModal(false);
-        setShowHelpModal(false);
-        setSupportSuccessMessage(
-          `Cancellation recorded for ${currentTask.referenceCode || currentTask.id}.`
+    try {
+      if (currentTask.status === 'request_received') {
+        await TaskFirestoreService.updateTask(currentTask.id, {
+          status: 'cancelled',
+          cancelledAt: new Date().toISOString(),
+          cancellationReason,
+          cancellationRequestedAt: new Date().toISOString(),
+        });
+        setCurrentTask((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'cancelled',
+                statusLabel: 'Cancelled by customer',
+                cancellationReason,
+              }
+            : null
         );
-      } catch (err) {
-        console.error('[CustomerTrackingModal] Error updating cancellation in Firestore:', err);
+      } else {
+        await TaskFirestoreService.updateTask(currentTask.id, {
+          cancellationReason,
+          cancellationRequestedAt: new Date().toISOString(),
+        });
+        setCurrentTask((prev) =>
+          prev
+            ? {
+                ...prev,
+                cancellationReason,
+              }
+            : null
+        );
       }
-      return;
-    }
-
-    const result = TrackingRegistry.requestCancellation(currentTask.id, cancellationReason, helpDetailsText);
-    if (result) {
-      // Add to Support Registry for Ops queue
-      const supportTicket: OpsSupportItem = {
-        id: result.ticketId,
-        title: `Customer requested task cancellation (${currentTask.id})`,
-        description: `Cancellation Reason: ${cancellationReason}. Customer Notes: ${helpDetailsText || 'No additional details provided.'}`,
-        priority: 'High',
-        status: 'Open',
-        relatedTaskRef: currentTask.id,
-        category: 'Cancellation',
-        reportedAt: 'Just now',
-        source: 'Customer',
-        issueType: 'Cancellation request',
-        isCancellationRequest: true,
-        cancellationReason,
-        submittedByNote: helpDetailsText,
-      };
-      SupportRegistry.addSupportItem(supportTicket);
-
-      // In-app Updates
-      UpdatesRegistry.notifyCustomer({
-        title: 'A cancellation request is being reviewed',
-        message: `Your cancellation request for ${currentTask.id} (${cancellationReason}) has been logged in the TUMA Operations queue.`,
-        category: 'support',
-        relatedTaskRef: currentTask.id,
-      });
-      UpdatesRegistry.notifyOps({
-        title: `Cancellation request (${currentTask.id})`,
-        message: `Customer requested cancellation for ${currentTask.id}: ${cancellationReason}. Notes: ${helpDetailsText || 'None'}`,
-        category: 'support',
-        relatedTaskRef: currentTask.id,
-      });
-
-      setCurrentTask(result.task);
       setShowCancelConfirmModal(false);
       setShowHelpModal(false);
       setSupportSuccessMessage(
-        `Cancellation requested (Demo). Your request (${cancellationReason}) has been logged in the TUMA Operations queue.`
+        `Cancellation recorded for ${currentTask.referenceCode || currentTask.id}.`
       );
+    } catch (err) {
+      console.error('[CustomerTrackingModal] Error updating cancellation in Firestore:', err);
     }
   };
 
@@ -895,10 +658,10 @@ export function CustomerTrackingModal({
             </div>
             <div>
               <div className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider">
-                TUMA Customer Post-Submission
+                TUMA Customer Errand Tracker
               </div>
               <h3 className="text-base sm:text-lg font-extrabold text-slate-900 font-heading">
-                Task Tracking Experience (Demo)
+                Live Errand Tracking & Handover
               </h3>
             </div>
           </div>
@@ -913,57 +676,97 @@ export function CustomerTrackingModal({
         </div>
 
         {/* Sub-Header Navigation Tabs */}
-        <div className="px-6 pt-2.5 pb-0 border-b border-slate-200 bg-slate-50 flex items-center space-x-2">
-          <button
-            type="button"
-            onClick={() => setActiveCustomerTab('tracking')}
-            className={`px-3.5 py-2 text-xs font-bold border-b-2 transition-all cursor-pointer flex items-center space-x-1.5 ${
-              activeCustomerTab === 'tracking'
-                ? 'border-emerald-600 text-emerald-950 bg-white rounded-t-xl shadow-xs'
-                : 'border-transparent text-slate-700 hover:text-slate-900'
-            }`}
-          >
-            <Search className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Track Errand</span>
-          </button>
+        {isProductionCustomer && (
+          <div className="px-6 pt-2.5 pb-0 border-b border-slate-200 bg-slate-50 flex items-center space-x-2">
+            <button
+              type="button"
+              onClick={() => setActiveCustomerTab('tracking')}
+              className={`px-3.5 py-2 text-xs font-bold border-b-2 transition-all cursor-pointer flex items-center space-x-1.5 ${
+                activeCustomerTab === 'tracking'
+                  ? 'border-emerald-600 text-emerald-950 bg-white rounded-t-xl shadow-xs'
+                  : 'border-transparent text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Track Errand</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveCustomerTab('updates')}
-            className={`px-3.5 py-2 text-xs font-bold border-b-2 transition-all cursor-pointer flex items-center space-x-1.5 ${
-              activeCustomerTab === 'updates'
-                ? 'border-emerald-600 text-emerald-950 bg-white rounded-t-xl shadow-xs'
-                : 'border-transparent text-slate-700 hover:text-slate-900'
-            }`}
-          >
-            <Bell className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Task Updates</span>
-            {customerUpdates.filter((u) => !u.read).length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-emerald-600 text-white">
-                {customerUpdates.filter((u) => !u.read).length}
-              </span>
-            )}
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setActiveCustomerTab('updates')}
+              className={`px-3.5 py-2 text-xs font-bold border-b-2 transition-all cursor-pointer flex items-center space-x-1.5 ${
+                activeCustomerTab === 'updates'
+                  ? 'border-emerald-600 text-emerald-950 bg-white rounded-t-xl shadow-xs'
+                  : 'border-transparent text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              <Bell className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Task Updates</span>
+            </button>
+          </div>
+        )}
 
         {/* Modal Body */}
         <div className="p-5 sm:p-6 overflow-y-auto space-y-6">
           {/* Low-data / connection status banner */}
           <ConnectionStatusBanner />
-          
-          {/* TAB: IN-APP UPDATES CENTRE */}
-          {activeCustomerTab === 'updates' ? (
+
+          {!isProductionCustomer ? (
+            <div className="py-6 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+                <ShieldCheck className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5 max-w-md mx-auto">
+                <h4 className="text-base font-extrabold text-slate-900 font-heading">
+                  {isAuthenticated && profile?.role && profile.role !== 'customer'
+                    ? 'Customer Account Required for Errand Tracking'
+                    : 'Sign In to Track Your Errands'}
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {isAuthenticated && profile?.role && profile.role !== 'customer'
+                    ? `You are currently signed in with a ${profile.role} account. Live errand tracking and handover PIN verification are restricted to the customer account that created the errand.`
+                    : 'Sign in to your TUMA customer account to view live errand progress, runner details, and your private 4-digit handover PIN.'}
+                </p>
+              </div>
+              {(!isAuthenticated || isPrototypeSession) && onOpenAuthModal && (
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAuthModal('login');
+                    }}
+                    className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-2 cursor-pointer shadow-xs"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>Sign In as Customer</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAuthModal('register');
+                    }}
+                    className="w-full sm:w-auto px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Create Customer Account
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : activeCustomerTab === 'updates' ? (
             <UpdatesCentreView
               role="customer"
               updates={customerUpdates}
               onSelectTaskRef={(taskRef) => {
                 setReferenceInput(taskRef);
-                const match = TrackingRegistry.getAllTasks().find(
-                  (t) => t.id.toUpperCase() === taskRef.toUpperCase()
+                const match = recentTasks.find(
+                  (t) =>
+                    t.id.toUpperCase() === taskRef.toUpperCase() ||
+                    t.referenceCode?.toUpperCase() === taskRef.toUpperCase()
                 );
                 if (match) {
-                  setPinInput(match.pin);
-                  setCurrentTask(match);
+                  handleQuickLoad(match);
                 }
                 setActiveCustomerTab('tracking');
               }}
@@ -979,7 +782,7 @@ export function CustomerTrackingModal({
                   <span>Secure Task Status Verification</span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Enter your TUMA Task Reference and 4-digit handover PIN from your submission confirmation to view the simulated progress of your errand in this prototype session across Lilongwe, Blantyre, Zomba, or Mzuzu.
+                  Enter your TUMA Task Reference and 4-digit handover PIN from your submission confirmation to view live progress across Lilongwe, Blantyre, Zomba, or Mzuzu.
                 </p>
               </div>
 
@@ -991,7 +794,7 @@ export function CustomerTrackingModal({
                     </label>
                     <input
                       type="text"
-                      placeholder="e.g. TUMA-DEMO-1042"
+                      placeholder="e.g. TUMA-4821"
                       value={referenceInput}
                       onChange={(e) => setReferenceInput(e.target.value)}
                       className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500 uppercase placeholder:normal-case placeholder:font-sans"
@@ -1031,22 +834,20 @@ export function CustomerTrackingModal({
                 </button>
               </form>
 
-              {/* Sample / Quick-Select Demo Tasks */}
+              {/* Quick-Select Live Customer Errands */}
               <div className="pt-2 border-t border-slate-100 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    {isProductionCustomer ? 'Your Live Errands (Click to track):' : 'Sample Demo Tasks (Click to test):'}
+                    Your Live Errands (Click to track):
                   </span>
                   <span className="text-[10px] text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded-md">
-                    {isProductionCustomer ? 'Firestore Realtime' : 'Session Registry'}
+                    Live Tracking
                   </span>
                 </div>
 
                 {recentTasks.length === 0 ? (
                   <div className="p-6 text-center rounded-2xl border border-dashed border-slate-200 bg-slate-50 text-xs text-slate-500">
-                    {isProductionCustomer
-                      ? 'No active errands found on your account. Tap Hire a Runner to create your first errand.'
-                      : 'No sample demo errands found in this session.'}
+                    No active errands found on your account. Tap Request an Errand to create your first errand.
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1145,7 +946,7 @@ export function CustomerTrackingModal({
                 <div className="p-4 bg-amber-50 border-2 border-amber-300 rounded-2xl text-xs text-amber-900 space-y-1.5 animate-in fade-in">
                   <div className="flex items-center space-x-2 font-bold text-amber-950">
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>Cancellation Requested (Demo)</span>
+                    <span>Cancellation Requested</span>
                   </div>
                   <p className="text-amber-800 leading-relaxed">
                     You submitted a request to cancel this errand ({currentTask.cancellationReason || 'Requested'}). This request has been forwarded to the TUMA Operations team for review. Completion controls are disabled.
@@ -1157,32 +958,38 @@ export function CustomerTrackingModal({
                 <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl text-xs text-slate-200 space-y-2 animate-in fade-in">
                   <div className="flex items-center space-x-2 font-bold text-red-400">
                     <Ban className="w-4 h-4 text-red-400 shrink-0" />
-                    <span>Errand Cancelled (Demo)</span>
+                    <span>Errand Cancelled</span>
                   </div>
                   <p className="text-slate-300 leading-relaxed">
-                    This errand has been cancelled by operations approval. No payment or cancellation fee was assessed. You can submit a new errand request whenever you are ready.
+                    This errand has been cancelled. You can submit a new errand request whenever you are ready.
                   </p>
                 </div>
               )}
 
-              {/* Clear Task Status Summary (Step 12B) */}
+              {/* Clear Task Status Summary */}
               <TaskStatusSummaryCard task={currentTask} />
 
-              {/* Live Route Map Tracking Simulation */}
+              {/* Live Route Map Tracker */}
               <LiveRouteTrackerView
                 pickupArea={currentTask.pickupArea}
                 destinationArea={currentTask.destinationArea}
                 cityHub={currentTask.cityHub || 'Lilongwe'}
                 status={currentTask.status}
-                runnerName={assignedRunnerProfile?.displayName || 'Ellen Kylie'}
+                runnerName={assignedRunnerProfile?.displayName || 'TUMA Runner'}
               />
 
-              {/* Safe Task Clarifications Response Card (Step 12C) */}
+              {/* Safe Task Clarifications Response Card */}
               <CustomerClarificationCard 
                 task={currentTask} 
-                onResponded={() => {
-                  const refreshed = TrackingRegistry.getAllTasks().find((t) => t.id === currentTask.id);
-                  if (refreshed) setCurrentTask(refreshed);
+                onResponded={async () => {
+                  try {
+                    const refreshed = await TaskFirestoreService.getTask(currentTask.id);
+                    if (refreshed) {
+                      setCurrentTask((prev) => toCustomerTrackingTask(refreshed, { pin: prev?.pin || '••••' }));
+                    }
+                  } catch (err) {
+                    console.warn('[CustomerTrackingModal] Refresh after clarification error:', err);
+                  }
                 }} 
               />
 
@@ -1287,8 +1094,8 @@ export function CustomerTrackingModal({
                     <Wallet className="w-4 h-4 text-emerald-600" />
                     <span>Transparent Fare & Payment Summary</span>
                   </div>
-                  <span className="text-[10px] font-bold text-slate-600 bg-white border border-slate-200 px-2.5 py-0.5 rounded-full font-mono">
-                    Status: {currentTask.paymentStatus || 'Demo — not collected'}
+                  <span className="text-[10px] font-bold text-slate-600 bg-white border border-slate-200 px-2.5 py-0.5 rounded-full font-mono uppercase">
+                    Status: {currentTask.paymentStatus || 'pending'}
                   </span>
                 </div>
 
@@ -1316,15 +1123,13 @@ export function CustomerTrackingModal({
                   </div>
 
                   <div className="bg-white p-3 rounded-2xl border border-slate-200/80 space-y-0.5">
-                    <span className="text-slate-500 text-[11px] block">Selected payment preference:</span>
+                    <span className="text-slate-500 text-[11px] block">Selected payment method:</span>
                     <span className="font-bold text-emerald-800 text-xs">
                       {currentTask.paymentPreference === 'cash_on_completion' 
                         ? 'Cash on completion'
-                        : currentTask.paymentPreference === 'payment_link'
-                        ? 'Payment link in a future version'
-                        : 'Mobile money (e.g. Airtel Money, TNM Mpamba)'}
+                        : 'PayChangu / Mobile Money'}
                     </span>
-                    <span className="text-[10px] text-amber-700 font-semibold block">Demo only — TUMA cannot accept mobile-money payments yet.</span>
+                    <span className="text-[10px] text-slate-500 block">Secured via TUMA platform</span>
                   </div>
                 </div>
 
@@ -1332,8 +1137,8 @@ export function CustomerTrackingModal({
                 {currentTask.transparentFareBreakdown && (
                   <div className="bg-emerald-950 text-white rounded-2xl p-3.5 text-xs space-y-2 border border-emerald-900">
                     <div className="font-bold text-emerald-300 flex items-center justify-between text-[11px] border-b border-emerald-900 pb-1.5">
-                      <span>Transparent Estimate Components</span>
-                      <span className="text-[10px] font-mono text-emerald-400">Demo Pricing</span>
+                      <span>Transparent Pricing Components</span>
+                      <span className="text-[10px] font-mono text-emerald-400">MWK Breakdown</span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-emerald-200">
                       <div>
@@ -1358,7 +1163,7 @@ export function CustomerTrackingModal({
                       )}
                     </div>
                     <div className="pt-1.5 border-t border-emerald-900 text-[10px] text-emerald-400 text-center">
-                      Demo estimate only. Final pricing rules will be confirmed before TUMA launches.
+                      Transparent TUMA pricing calculated from route distance and urgency.
                     </div>
                   </div>
                 )}
@@ -1545,11 +1350,11 @@ export function CustomerTrackingModal({
                       Status Timeline
                     </h5>
                     <p className="text-[11px] text-slate-500">
-                      Step-by-step progress updates (Simulated demo status)
+                      Step-by-step live errand progress
                     </p>
                   </div>
                   <span className="text-[10px] font-semibold bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-200">
-                    Demo Updates
+                    Live Updates
                   </span>
                 </div>
 
@@ -1652,36 +1457,7 @@ export function CustomerTrackingModal({
                         The assigned runner profile is not available yet.
                       </div>
                     )
-                  ) : currentTask.runner ? (
-                    <div className="flex items-center bg-white rounded-2xl p-3.5 border border-emerald-100">
-                      <div className="flex items-center space-x-3">
-                        <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-sm">
-                          {currentTask.runner.firstName.charAt(0)}
-                        </div>
-                        <div>
-                          <div className="text-sm font-bold text-slate-900">
-                            {currentTask.runner.firstName}
-                          </div>
-                          <div className="text-xs text-slate-600 flex items-center space-x-1.5">
-                            {getTransportIcon(currentTask.runner.transportType)}
-                            <span>Transport: {currentTask.runner.transportType}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
                   ) : null}
-
-                  {!isProductionCustomer && (
-                    <>
-                      <div className="text-[11px] text-emerald-900 leading-relaxed px-1">
-                        Your runner has been assigned to this errand.
-                      </div>
-
-                      <p className="text-[11px] text-slate-600 px-3 py-2 bg-white/80 rounded-2xl border border-emerald-200/60 leading-relaxed">
-                        Runner information shown here is for the TUMA prototype only. TUMA’s production verification and contact procedures will be introduced later.
-                      </p>
-                    </>
-                  )}
                 </div>
               )}
 
@@ -1805,7 +1581,7 @@ export function CustomerTrackingModal({
                         <span className="text-sm font-heading">Handover needs TUMA Operations review</span>
                       </div>
                       <p className="text-[11px] leading-relaxed text-red-100">
-                        Multiple incorrect PIN attempts were entered. For safety in this demo session, PIN entry has been paused and an operations support ticket has been created to assist you and the runner.
+                        Multiple incorrect PIN attempts were entered. For safety, PIN entry has been paused and TUMA Operations assistance is required.
                       </p>
                     </div>
                   )}
@@ -1850,7 +1626,7 @@ export function CustomerTrackingModal({
                             </p>
                           </div>
                           <p className="text-[10px] text-slate-400 max-w-md mx-auto leading-relaxed">
-                            This handover process is simulated for the TUMA prototype session. It does not verify real identity, location, payment, or delivery.
+                            Only share this PIN once you have inspected the delivered items and are satisfied.
                           </p>
                           <div className="pt-1">
                             <button
@@ -1891,9 +1667,7 @@ export function CustomerTrackingModal({
                             </button>
                           </div>
                           <p className="text-[10px] text-slate-400">
-                            {isProductionCustomer
-                              ? 'Keep this PIN private. Only share verbally with your runner at the delivery location.'
-                              : 'This handover process is simulated for the TUMA prototype session.'}
+                            Keep this PIN private. Only share verbally with your runner at the delivery location.
                           </p>
                         </div>
                       )
@@ -1908,42 +1682,24 @@ export function CustomerTrackingModal({
                             : 'Your 4-digit handover PIN remains protected and hidden. It can only be revealed in person once your runner arrives and you confirm errand inspection.'}
                         </p>
                         <p className="text-[10px] text-slate-500">
-                          {isProductionCustomer
-                            ? 'Handover PIN is encrypted and securely stored in Firestore.'
-                            : 'This handover process is simulated for the TUMA prototype session.'}
+                          Handover PIN is securely stored in your TUMA account.
                         </p>
                       </div>
                     )}
 
-                    {/* Live status or Prototype Simulation Controls */}
-                    {isProductionCustomer && !currentTask.id.startsWith('TUMA-DEMO') ? (
-                      <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
-                        <div className="flex items-center space-x-2 text-[11px] text-emerald-400 font-medium">
-                          <span className="relative flex h-2 w-2">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                          </span>
-                          <span>Live Firestore updates active</span>
-                        </div>
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          Ref: {currentTask.referenceCode || currentTask.id}
+                    {/* Live Firestore updates status */}
+                    <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
+                      <div className="flex items-center space-x-2 text-[11px] text-emerald-400 font-medium">
+                        <span className="relative flex h-2 w-2">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                         </span>
+                        <span>Live updates active</span>
                       </div>
-                    ) : (
-                      <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
-                        <span className="text-[11px] text-slate-400">
-                          Prototype simulation controls:
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleSimulateAdvance}
-                          className="px-3.5 py-1.5 bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition-all flex items-center space-x-1.5 cursor-pointer shadow-xs"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Advance Demo Progress</span>
-                        </button>
-                      </div>
-                    )}
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        Ref: {currentTask.referenceCode || currentTask.id}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Handover Activity Events (if present) */}
@@ -1951,7 +1707,7 @@ export function CustomerTrackingModal({
                     <div className="bg-slate-50 border border-slate-200 rounded-3xl p-4.5 space-y-3">
                       <div className="flex items-center space-x-2 text-xs font-bold text-slate-900 border-b border-slate-200/80 pb-2">
                         <Clock className="w-3.5 h-3.5 text-emerald-700" />
-                        <span>Handover Activity (Demo)</span>
+                        <span>Handover Activity</span>
                       </div>
                       <div className="space-y-2">
                         {currentTask.handoverEvents.map((evt, idx) => (
@@ -1978,7 +1734,7 @@ export function CustomerTrackingModal({
 
                   <div className="space-y-1.5">
                     <h4 className="text-xl font-bold text-slate-900 font-heading">
-                      Your demo handover has been confirmed
+                      Your handover has been confirmed
                     </h4>
                     <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
                       Thank you for using TUMA. We hope your experience was smooth and helpful.
@@ -1987,11 +1743,11 @@ export function CustomerTrackingModal({
 
                   <div className="bg-white rounded-2xl p-4 border border-emerald-100 text-xs text-left max-w-sm mx-auto space-y-2">
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Final Demo Task Status:</span>
+                      <span className="text-slate-500">Final Task Status:</span>
                       <span className="font-bold text-emerald-800">Completed & Handed Over</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Demo Fare Estimated:</span>
+                      <span className="text-slate-500">Service Fee:</span>
                       <span className="font-extrabold text-slate-900">{formatMWK(currentTask.estimatedFareMWK)}</span>
                     </div>
                   </div>
@@ -2001,7 +1757,7 @@ export function CustomerTrackingModal({
                     <div className="bg-white rounded-2xl p-4 border border-emerald-100 text-xs text-left max-w-md mx-auto space-y-2">
                       <div className="flex items-center space-x-1.5 font-bold text-slate-800 pb-1 border-b border-slate-100 text-[11px]">
                         <Clock className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Handover Activity Log (Demo)</span>
+                        <span>Handover Activity Log</span>
                       </div>
                       <div className="space-y-1.5">
                         {currentTask.handoverEvents.map((evt, idx) => (
@@ -2019,7 +1775,7 @@ export function CustomerTrackingModal({
                     {!feedbackSubmitted ? (
                       <form onSubmit={handleSubmitFeedback} className="space-y-3 bg-white p-4 rounded-2xl border border-emerald-200">
                         <label className="block text-xs font-bold text-slate-800 text-center">
-                          Rate your runner experience (Demo):
+                          Rate your runner experience:
                         </label>
                         <div className="flex items-center justify-center space-x-2">
                           {[1, 2, 3, 4, 5].map((star) => (
@@ -2048,7 +1804,7 @@ export function CustomerTrackingModal({
                             rows={2}
                             value={feedbackNote}
                             onChange={(e) => setFeedbackNote(e.target.value)}
-                            placeholder="Kondwani was very prompt and handled the items carefully..."
+                            placeholder="Share how your runner handled communication, speed, and items..."
                             className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
                           />
                         </div>
@@ -2067,7 +1823,7 @@ export function CustomerTrackingModal({
                           <span>Feedback Recorded ({selectedRating} ★)</span>
                         </div>
                         <p className="text-[11px] text-emerald-700">
-                          Thank you for your feedback. This has been recorded for the prototype only.
+                          Thank you for your feedback.
                         </p>
                       </div>
                     )}
@@ -2274,7 +2030,7 @@ export function CustomerTrackingModal({
               <div className="p-3.5 bg-slate-100 rounded-2xl border border-slate-200 text-xs text-slate-600 flex items-start space-x-2">
                 <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
                 <p className="text-[11px] leading-relaxed text-slate-600">
-                  <strong>Safety Notice:</strong> For urgent safety concerns, use appropriate local emergency and support channels. TUMA prototype support is not an emergency service.
+                  <strong>Safety Notice:</strong> For urgent safety concerns, contact local emergency services immediately.
                 </p>
               </div>
             </div>
@@ -2295,7 +2051,7 @@ export function CustomerTrackingModal({
                   onClick={handleInitiateCancellation}
                   className="px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
                 >
-                  Proceed to Cancel (Demo)
+                  Proceed to Cancel
                 </button>
               ) : (
                 <button
@@ -2329,15 +2085,7 @@ export function CustomerTrackingModal({
                 Confirm Cancellation Request
               </h4>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Are you sure you want to request cancellation for task <strong className="font-mono">{currentTask?.id}</strong>?
-              </p>
-            </div>
-
-            {/* Prototype Cancellation Disclaimer */}
-            <div className="p-3.5 bg-amber-50 rounded-2xl border border-amber-200 text-xs text-amber-900 space-y-1 text-center">
-              <strong className="block font-bold">Prototype Notice</strong>
-              <p className="text-[11px] text-amber-800 leading-relaxed">
-                “This is a prototype cancellation. No real task or payment will be affected.”
+                Are you sure you want to request cancellation for task <strong className="font-mono">{currentTask?.referenceCode || currentTask?.id}</strong>?
               </p>
             </div>
 
@@ -2347,8 +2095,10 @@ export function CustomerTrackingModal({
                 <span className="font-bold text-slate-800">{cancellationReason}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500">Status will update to:</span>
-                <span className="font-bold text-amber-700">Cancellation requested</span>
+                <span className="text-slate-500">Action:</span>
+                <span className="font-bold text-amber-700">
+                  {currentTask?.status === 'request_received' ? 'Cancel unassigned errand' : 'Forward to Operations review'}
+                </span>
               </div>
             </div>
 
@@ -2366,7 +2116,7 @@ export function CustomerTrackingModal({
                 onClick={handleConfirmCancellation}
                 className="py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
               >
-                Confirm Cancellation (Demo)
+                Confirm Cancellation
               </button>
             </div>
 

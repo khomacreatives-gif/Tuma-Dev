@@ -16,7 +16,6 @@ interface FooterProps {
   onOpenApplyModal: () => void;
   onOpenEstimatorModal?: () => void;
   onOpenPortalModal: (portal: 'customer' | 'runner' | 'admin') => void;
-  onOpenRunnerDemo?: () => void;
   onOpenTrackModal?: () => void;
   onOpenTrustCentre: (tab?: TrustCentreTab) => void;
   onOpenKhomaModal?: () => void;

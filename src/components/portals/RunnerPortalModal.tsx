@@ -50,9 +50,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
 import { toRunnerDashboardTask } from '../../services/taskAdapters';
-import { SupportRegistry } from '../../data/demoSupportRegistry';
-import { TrackingRegistry } from '../../data/demoTrackingTasks';
-import { RunnerPreferencesRegistry, DEFAULT_RUNNER_PREFERENCES } from '../../data/demoRunnerPreferences';
+import { RunnerPreferencesRegistry } from '../../data/demoRunnerPreferences';
 import { RunnerPreferencesModal } from '../modals/RunnerPreferencesModal';
 import { UpdatesRegistry } from '../../data/demoUpdatesRegistry';
 import { UpdatesCentreView } from '../updates/UpdatesCentreView';
@@ -63,6 +61,7 @@ import { RunnerRatingAppealModal } from '../modals/RunnerRatingAppealModal';
 import { RunnerVerificationStatusCard } from '../runner/RunnerVerificationStatusCard';
 import { ConnectionStatusBanner } from '../common/ConnectionStatusBanner';
 import { TumaDraftStorage } from '../../data/tumaDraftStorage';
+import { canAccessRunnerDispatchPortal } from '../../lib/workspaceAccess';
 
 interface RunnerPortalModalProps {
   isOpen: boolean;
@@ -70,277 +69,6 @@ interface RunnerPortalModalProps {
   onOpenApplyModal?: () => void;
   initialTab?: 'available' | 'my_tasks' | 'updates' | 'earnings';
 }
-
-const INITIAL_AVAILABLE_TASKS: RunnerDashboardTask[] = [
-  {
-    id: 'TASK-LL-001',
-    title: 'Grocery shopping and market produce delivery',
-    category: 'Shopping & Groceries',
-    cityHub: 'Lilongwe',
-    travelDistanceRange: 'short_trip',
-    travelDistanceLabel: 'Short trip (3 to 5 km)',
-    pickup: 'Area 3 Market',
-    pickupLandmark: 'Near Area 3 Market main entrance',
-    pickupNote: 'Vendor stall #14, Ask for Amai Kondwani',
-    destination: 'Area 47 Sector 3',
-    destinationLandmark: 'Next to the blue pharmacy',
-    destinationNote: 'Behind the red gate, ring the bell',
-    distanceKm: 5,
-    earningsMWK: 4000,
-    transparentFareBreakdown: {
-      baseServiceFee: 3000,
-      travelDistanceFee: 1500,
-      urgencyFee: 0,
-      complexityAdjustmentFee: 500,
-      serviceFeeTotal: 5000,
-      runnerEstimatedEarningsMWK: 4000,
-      currency: 'MWK',
-      isEstimate: true,
-      city: 'Lilongwe',
-      travelDistance: 'short_trip',
-    },
-    time: 'Today, 10:30 AM',
-    urgency: 'Standard',
-    description: 'Purchase fresh vegetables (tomatoes, onions, spinach) and 2kg Irish potatoes from Area 3 market vendors and deliver to Area 47 Sector 3.',
-    customerNote: 'Vegetable list is attached in chat. Please request receipt from vendor.',
-    hasItemBudget: true,
-    itemBudgetMWK: 15000,
-    itemBudgetNote: 'Fresh market produce (tomatoes, onions, potatoes)',
-    paymentPreference: 'mobile_money',
-    paymentStatus: 'Demo — not collected',
-  },
-  {
-    id: 'TASK-LL-002',
-    title: 'Sealed parcel document delivery',
-    category: 'Pickups & Deliveries',
-    cityHub: 'Lilongwe',
-    travelDistanceRange: 'short_trip',
-    travelDistanceLabel: 'Short trip (3 to 5 km)',
-    pickup: 'City Centre Office Complex',
-    pickupLandmark: 'Opposite Gateway Mall',
-    pickupNote: 'First floor reception desk',
-    destination: 'Area 18 Residential',
-    destinationLandmark: 'Near Area 18 filling station',
-    destinationNote: 'Security gate #2, announce delivery',
-    distanceKm: 3,
-    earningsMWK: 4800,
-    transparentFareBreakdown: {
-      baseServiceFee: 2500,
-      travelDistanceFee: 1500,
-      urgencyFee: 2000,
-      complexityAdjustmentFee: 0,
-      serviceFeeTotal: 6000,
-      runnerEstimatedEarningsMWK: 4800,
-      currency: 'MWK',
-      isEstimate: true,
-      city: 'Lilongwe',
-      travelDistance: 'short_trip',
-    },
-    time: 'Today, 12:00 PM',
-    urgency: 'Express',
-    description: 'Pick up a sealed parcel envelope from commercial office in City Centre and deliver to Area 18 residence.',
-    customerNote: 'Contact security guard upon arrival at gate.',
-    hasItemBudget: false,
-    paymentPreference: 'mobile_money',
-    paymentStatus: 'Demo — not collected',
-  },
-  {
-    id: 'TASK-LL-003',
-    title: 'Urgent signed contract collection',
-    category: 'Documents & Office',
-    cityHub: 'Lilongwe',
-    travelDistanceRange: 'same_area',
-    travelDistanceLabel: 'Same area / nearby (up to 2 km)',
-    pickup: 'Capital Hill Ministry HQ',
-    pickupLandmark: 'Opposite Capital Hill main gate',
-    pickupNote: 'Block 4 Room 12',
-    destination: 'Area 12 Legal Chambers',
-    destinationLandmark: 'Opposite Gateway Mall branch road',
-    destinationNote: 'Ground floor legal dispatch',
-    distanceKm: 2,
-    earningsMWK: 3200,
-    transparentFareBreakdown: {
-      baseServiceFee: 2500,
-      travelDistanceFee: 1000,
-      urgencyFee: 0,
-      complexityAdjustmentFee: 500,
-      serviceFeeTotal: 4000,
-      runnerEstimatedEarningsMWK: 3200,
-      currency: 'MWK',
-      isEstimate: true,
-      city: 'Lilongwe',
-      travelDistance: 'same_area',
-    },
-    time: 'Today, 2:00 PM',
-    urgency: 'Scheduled',
-    description: 'Collect signed tender submission documents from Ministry offices at Capital Hill and deliver to legal office in Area 12.',
-    customerNote: 'Please keep documents flat and protected in a waterproof folder.',
-    hasItemBudget: false,
-    paymentPreference: 'cash_on_completion',
-    paymentStatus: 'Demo — not collected',
-  },
-  {
-    id: 'TASK-LL-004',
-    title: 'Pharmacy prescription pickup & wellness items',
-    category: 'Pharmacy',
-    cityHub: 'Lilongwe',
-    travelDistanceRange: 'medium_trip',
-    travelDistanceLabel: 'Medium trip (6 to 10 km)',
-    pickup: 'Old Town Retail Pharmacy',
-    pickupLandmark: 'Next to the blue pharmacy sign in Old Town',
-    pickupNote: 'Dispensary counter 1',
-    destination: 'Area 10',
-    destinationLandmark: 'Near Area 10 roundabout',
-    destinationNote: 'House #44B, ring outer buzzer',
-    distanceKm: 6,
-    earningsMWK: 4400,
-    transparentFareBreakdown: {
-      baseServiceFee: 2500,
-      travelDistanceFee: 2500,
-      urgencyFee: 0,
-      complexityAdjustmentFee: 500,
-      serviceFeeTotal: 5500,
-      runnerEstimatedEarningsMWK: 4400,
-      currency: 'MWK',
-      isEstimate: true,
-      city: 'Lilongwe',
-      travelDistance: 'medium_trip',
-    },
-    time: 'Today, 3:30 PM',
-    urgency: 'Standard',
-    description: 'Pick up paid monthly prescription and wellness package from Old Town Pharmacy and hand over to customer.',
-    customerNote: 'Prescription order number is #RX-8842.',
-    hasItemBudget: true,
-    itemBudgetMWK: 22000,
-    itemBudgetNote: 'Monthly prescription #RX-8842 + vitamin supplement',
-    paymentPreference: 'mobile_money',
-    paymentStatus: 'Demo — not collected',
-  },
-  {
-    id: 'TASK-LL-005',
-    title: 'Passport collection line standing & verification',
-    category: 'Queue Standing',
-    cityHub: 'Lilongwe',
-    travelDistanceRange: 'same_area',
-    travelDistanceLabel: 'Same area / nearby (up to 2 km)',
-    pickup: 'Immigration Department (Capital Hill)',
-    destination: 'City Centre',
-    distanceKm: 2,
-    earningsMWK: 5500,
-    transparentFareBreakdown: {
-      baseServiceFee: 4500,
-      travelDistanceFee: 1000,
-      urgencyFee: 1000,
-      complexityAdjustmentFee: 500,
-      serviceFeeTotal: 7000,
-      runnerEstimatedEarningsMWK: 5500,
-      currency: 'MWK',
-      isEstimate: true,
-      city: 'Lilongwe',
-      travelDistance: 'same_area',
-    },
-    time: 'Today, 08:30 AM',
-    urgency: 'Scheduled',
-    description: 'Arrive early at Immigration Department ticket counter, take queue number, stand in line, and call customer 15 minutes before ticket is called.',
-    customerNote: 'Customer will arrive at counter once runner signals ticket #42 is near.',
-    hasItemBudget: false,
-    paymentPreference: 'mobile_money',
-    paymentStatus: 'Demo — not collected',
-  },
-  {
-    id: 'TASK-BT-006',
-    title: 'Hardware materials and electrical fittings pickup',
-    category: 'Personal Errands',
-    cityHub: 'Blantyre',
-    travelDistanceRange: 'medium_trip',
-    travelDistanceLabel: 'Medium trip (6 to 10 km)',
-    pickup: 'Limbe Commercial District',
-    destination: 'Namiwawa',
-    distanceKm: 7,
-    earningsMWK: 5200,
-    transparentFareBreakdown: {
-      baseServiceFee: 3000,
-      travelDistanceFee: 2500,
-      urgencyFee: 0,
-      complexityAdjustmentFee: 1000,
-      serviceFeeTotal: 6500,
-      runnerEstimatedEarningsMWK: 5200,
-      currency: 'MWK',
-      isEstimate: true,
-      city: 'Blantyre',
-      travelDistance: 'medium_trip',
-    },
-    time: 'Today, 11:15 AM',
-    urgency: 'Standard',
-    description: 'Collect pre-ordered electrical cables and circuit breakers from Limbe hardware shop and deliver to Namiwawa residential site.',
-    customerNote: 'Invoice #HW-901 is pre-settled at the store counter.',
-    hasItemBudget: false,
-    paymentPreference: 'cash_on_completion',
-    paymentStatus: 'Demo — not collected',
-  },
-  {
-    id: 'TASK-BT-007',
-    title: 'Surprise celebration cake & flower transfer',
-    category: 'Pickups & Deliveries',
-    cityHub: 'Blantyre',
-    travelDistanceRange: 'short_trip',
-    travelDistanceLabel: 'Short trip (3 to 5 km)',
-    pickup: 'Chichiri Shopping Mall',
-    destination: 'Sunnyside',
-    distanceKm: 4,
-    earningsMWK: 4500,
-    transparentFareBreakdown: {
-      baseServiceFee: 2500,
-      travelDistanceFee: 1500,
-      urgencyFee: 1500,
-      complexityAdjustmentFee: 500,
-      serviceFeeTotal: 6000,
-      runnerEstimatedEarningsMWK: 4500,
-      currency: 'MWK',
-      isEstimate: true,
-      city: 'Blantyre',
-      travelDistance: 'short_trip',
-    },
-    time: 'Today, 01:30 PM',
-    urgency: 'Express',
-    description: 'Pick up a custom birthday cake in insulated packaging and fresh flowers from Chichiri mall bakery and hand over to recipient in Sunnyside.',
-    customerNote: 'Handle with delicate care on motorbike rear carrier.',
-    hasItemBudget: false,
-    paymentPreference: 'payment_link',
-    paymentStatus: 'Demo — not collected',
-  },
-  {
-    id: 'TASK-LL-008',
-    title: 'Cross-town office printer cartridges & stationery',
-    category: 'Documents & Office',
-    cityHub: 'Lilongwe',
-    travelDistanceRange: 'longer_trip',
-    travelDistanceLabel: 'Longer cross-city trip (11 to 20 km)',
-    pickup: 'Kanengo Industrial Zone',
-    destination: 'Area 9 Residential Office',
-    distanceKm: 14,
-    earningsMWK: 7200,
-    transparentFareBreakdown: {
-      baseServiceFee: 2500,
-      travelDistanceFee: 4500,
-      urgencyFee: 1000,
-      complexityAdjustmentFee: 1000,
-      serviceFeeTotal: 9000,
-      runnerEstimatedEarningsMWK: 7200,
-      currency: 'MWK',
-      isEstimate: true,
-      city: 'Lilongwe',
-      travelDistance: 'longer_trip',
-    },
-    time: 'Today, 04:00 PM',
-    urgency: 'Standard',
-    description: 'Transport packaged toner cartridges and box of stationery supplies from Kanengo warehouse across town to Area 9 office.',
-    customerNote: 'Delivery reception closes at 17:00 CAT.',
-    hasItemBudget: false,
-    paymentPreference: 'mobile_money',
-    paymentStatus: 'Demo — not collected',
-  }
-];
 
 export function RunnerPortalModal({
   isOpen,
@@ -358,11 +86,10 @@ export function RunnerPortalModal({
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab]);
-  const [availableTasks, setAvailableTasks] = useState<RunnerDashboardTask[]>(INITIAL_AVAILABLE_TASKS);
+  const [availableTasks, setAvailableTasks] = useState<RunnerDashboardTask[]>([]);
   const [activeTask, setActiveTask] = useState<RunnerDashboardTask | null>(null);
   const [completedTasks, setCompletedTasks] = useState<RunnerDashboardTask[]>([]);
   const [todayEarnings, setTodayEarnings] = useState<number>(0);
-  const [baseWeeklyEarnings] = useState<number>(14500);
 
   // In-App Updates Centre state (Step 9C)
   const [runnerUpdates, setRunnerUpdates] = useState<DemoUpdate[]>(() =>
@@ -475,7 +202,7 @@ export function RunnerPortalModal({
 
       return () => unsubscribe();
     } else {
-      setAvailableTasks(INITIAL_AVAILABLE_TASKS);
+      setAvailableTasks([]);
       setTasksLoading(false);
       setTasksError(null);
     }
@@ -522,47 +249,7 @@ export function RunnerPortalModal({
     }
   }, [isOpen, isProductionRunner, isEligibleProductionRunner, user?.uid]);
 
-  // Sync active task handover, reconciliation, and clarification status with TrackingRegistry (Demo Only)
-  useEffect(() => {
-    if (isProductionRunner) return;
-    const handleTrackingUpdated = () => {
-      if (!activeTask) return;
-      const stored = TrackingRegistry.getStoredTasks().find(
-        (t) => t.id.toUpperCase() === activeTask.id.toUpperCase()
-      );
-      if (stored) {
-        setCustomerHandoverConfirmed(Boolean(stored.handoverCustomerConfirmed));
-        if (stored.failedPinAttempts !== undefined) {
-          setFailedPinAttempts(stored.failedPinAttempts);
-        }
-        setActiveTask((prev) =>
-          prev
-            ? {
-                ...prev,
-                handoverStatus: stored.handoverStatus || prev.handoverStatus,
-                failedPinAttempts: stored.failedPinAttempts,
-                itemSpendRecord: stored.itemSpendRecord || prev.itemSpendRecord,
-                reconciliationStatus: stored.reconciliationStatus || prev.reconciliationStatus,
-                budgetIssueReported: stored.budgetIssueReported || prev.budgetIssueReported,
-                clarification: stored.clarification || prev.clarification,
-                clarificationStatus: stored.clarificationStatus || prev.clarificationStatus,
-                needsAttention: stored.budgetIssueReported ? true : prev.needsAttention,
-                progressStatus:
-                  stored.status === 'completed'
-                    ? 'completed'
-                    : stored.status === 'ready_for_handover'
-                    ? 'ready_for_handover'
-                    : prev.progressStatus,
-              }
-            : null
-        );
-      }
-    };
-    window.addEventListener('tuma_tracking_tasks_updated', handleTrackingUpdated);
-    return () => window.removeEventListener('tuma_tracking_tasks_updated', handleTrackingUpdated);
-  }, [activeTask, isProductionRunner]);
-
-  // Step 12A: Item Spend Recording State (Prototype)
+  // Step 12A: Item Spend Recording State
   const [itemSpendAmount, setItemSpendAmount] = useState<string>('');
   const [itemSpendVendor, setItemSpendVendor] = useState<string>('');
   const [itemSpendReceiptRef, setItemSpendReceiptRef] = useState<string>('');
@@ -597,6 +284,58 @@ export function RunnerPortalModal({
 
   if (!isOpen) return null;
 
+  if (!canAccessRunnerDispatchPortal({ isAuthenticated, isPrototypeSession, profile })) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+        <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="inline-flex items-center gap-2 text-xs font-extrabold uppercase text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1 rounded-full">
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>Dispatch Locked</span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close runner dispatch modal"
+              className="p-2 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <h3 className="text-lg font-extrabold text-slate-900 font-heading">
+            Verified Runner Account Required
+          </h3>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            {profile?.role === 'runner'
+              ? 'Live dispatch and errand claiming unlock only after your runner account is active, Didit identity verification is approved, and TUMA Operations approves your onboarding.'
+              : 'Live runner dispatch is strictly restricted to verified and approved TUMA Runner accounts.'}
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            {onOpenApplyModal && (!profile || profile.role === 'runner') && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenApplyModal();
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Open Runner Onboarding
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 py-2.5 px-4 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Helper for category icon
   const getCategoryIcon = (category: string) => {
     switch (category) {
@@ -630,116 +369,39 @@ export function RunnerPortalModal({
   };
 
   const handleConfirmAcceptTask = async () => {
-    if (!selectedDetailTask) return;
+    if (!selectedDetailTask || !user?.uid) return;
 
-    if (isProductionRunner && user?.uid) {
-      if (!runnerCityHub) {
-        setClaimError('Your profile does not have an operational city hub configured. You cannot claim production errands without a configured city hub.');
-        return;
-      }
-      setIsClaiming(true);
-      setClaimError(null);
-      try {
-        await TaskFirestoreService.claimTask(selectedDetailTask.id, {
-          uid: user.uid,
-          fullName: profile?.fullName || user.displayName || 'TUMA Runner',
-          phoneNumber: profile?.phoneNumber || undefined,
-          transport: runnerPrefs.transportType || 'Motorbike (Kabaza)',
-          cityHub: runnerCityHub,
-        });
-
-        setShowAcceptConfirmModal(false);
-        setSelectedDetailTask(null);
-        setActiveTab('my_tasks');
-      } catch (err: any) {
-        console.error('[RunnerPortalModal] Claim task failed:', err);
-        setClaimError(err.message || 'Failed to claim errand. It may have already been claimed by another runner.');
-      } finally {
-        setIsClaiming(false);
-      }
+    if (!runnerCityHub) {
+      setClaimError('Your profile does not have an operational city hub configured. You cannot claim production errands without a configured city hub.');
       return;
     }
 
-    const accepted: RunnerDashboardTask = {
-      ...selectedDetailTask,
-      progressStatus: 'accepted',
-      acceptedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
+    setIsClaiming(true);
+    setClaimError(null);
+    try {
+      await TaskFirestoreService.claimTask(selectedDetailTask.id, {
+        uid: user.uid,
+        fullName: profile?.fullName || user.displayName || 'TUMA Runner',
+        phoneNumber: profile?.phoneNumber || undefined,
+        transport: runnerPrefs.transportType || 'Motorbike (Kabaza)',
+        cityHub: runnerCityHub,
+      });
 
-    // Ensure task is present in TrackingRegistry so customer and runner are in sync
-    const existingTracking = TrackingRegistry.getStoredTasks().find(
-      (t) => t.id.toUpperCase() === accepted.id.toUpperCase()
-    );
-    if (!existingTracking) {
-      const trackingTask: CustomerTrackingTask = {
-        id: accepted.id,
-        pin: '4821',
-        title: accepted.title,
-        description: accepted.description || accepted.title,
-        category: accepted.category,
-        pickupArea: accepted.pickup,
-        destinationArea: accepted.destination,
-        preferredTime: accepted.time || 'Today',
-        estimatedFareMWK: accepted.earningsMWK,
-        status: 'runner_assigned',
-        statusLabel: 'Runner assigned',
-        handoverStatus: 'awaiting_customer_review',
-        submittedAt: 'Today, Just now',
-        runner: {
-          firstName: 'Blessings',
-          transportType: 'Bicycle',
-          note: 'Your runner has been assigned to this errand.',
-        },
-        timeline: [
-          { stage: 'request_received', label: 'Request received', time: 'Just now', description: 'Errand requested.', completed: true, current: false },
-          { stage: 'runner_assigned', label: 'Runner assigned', time: 'Just now', description: 'Blessings assigned to your errand.', completed: true, current: true },
-          { stage: 'heading_to_pickup', label: 'Runner heading to pickup', time: 'Pending', description: 'Runner on the way to pickup location.', completed: false, current: false },
-          { stage: 'in_progress', label: 'Task in progress', time: 'Pending', description: 'Task in progress.', completed: false, current: false },
-          { stage: 'ready_for_handover', label: 'Ready for handover', time: 'Pending', description: 'Runner arrived with items.', completed: false, current: false },
-          { stage: 'completed', label: 'Completed', time: 'Pending', description: 'Handover complete.', completed: false, current: false },
-        ],
-      };
-      TrackingRegistry.addTask(trackingTask);
+      setShowAcceptConfirmModal(false);
+      setSelectedDetailTask(null);
+      setActiveTab('my_tasks');
+    } catch (err: any) {
+      console.error('[RunnerPortalModal] Claim task failed:', err);
+      setClaimError(err.message || 'Failed to claim errand. It may have already been claimed by another runner.');
+    } finally {
+      setIsClaiming(false);
     }
-
-    // Remove from available tasks
-    setAvailableTasks(prev => prev.filter(t => t.id !== selectedDetailTask.id));
-    // Set as active task
-    setActiveTask(accepted);
-    setShowAcceptConfirmModal(false);
-    setSelectedDetailTask(null);
-
-    // In-App Updates Dispatching
-    UpdatesRegistry.notifyRunner({
-      title: 'A task has been assigned to you',
-      message: `You accepted "${accepted.title}" (${accepted.id}). Pickup: ${accepted.pickup}.`,
-      category: 'tasks',
-      relatedTaskRef: accepted.id,
-      actionTab: 'my_tasks',
-    });
-
-    UpdatesRegistry.notifyCustomer({
-      title: 'A TUMA runner has been assigned',
-      message: `Runner Blessings K. accepted your errand (${accepted.id}).`,
-      category: 'tasks',
-      relatedTaskRef: accepted.id,
-    });
-
-    UpdatesRegistry.notifyOps({
-      title: `Runner assigned to task (${accepted.id})`,
-      message: `Runner Blessings K. accepted ${accepted.title} (${accepted.pickup} → ${accepted.destination}).`,
-      category: 'tasks',
-      relatedTaskRef: accepted.id,
-    });
-
-    // Move to My Tasks tab
-    setActiveTab('my_tasks');
   };
 
   // Advance active task status
   const handleAdvanceStatus = async (nextStatus: RunnerTaskProgressStatus) => {
     if (!activeTask) return;
-    if (activeTask.needsAttention) return; // Prevent completion or advance while issue active
+    if (activeTask.needsAttention) return;
     if (nextStatus === 'ready_for_handover') {
       if (activeTask.hasItemBudget) {
         if (!activeTask.itemSpendRecord) {
@@ -756,193 +418,85 @@ export function RunnerPortalModal({
       return;
     }
 
-    if (isProductionRunner) {
-      setIsAdvancingStatus(true);
-      try {
-        const canonicalStatus = nextStatus === 'on_the_way'
-          ? 'heading_to_pickup'
-          : nextStatus === 'in_progress'
-          ? 'in_progress'
-          : 'runner_assigned';
+    setIsAdvancingStatus(true);
+    try {
+      const canonicalStatus = nextStatus === 'on_the_way'
+        ? 'heading_to_pickup'
+        : nextStatus === 'in_progress'
+        ? 'in_progress'
+        : 'runner_assigned';
 
-        await TaskFirestoreService.advanceRunnerStatus(
-          activeTask.id,
-          canonicalStatus,
-          canonicalStatus === 'heading_to_pickup'
-            ? 'Runner heading to pickup'
-            : 'In progress'
-        );
-      } catch (err: any) {
-        console.error('[RunnerPortalModal] Failed to advance status in Firestore:', err);
-      } finally {
-        setIsAdvancingStatus(false);
-      }
-      return;
-    }
-
-    setActiveTask({
-      ...activeTask,
-      progressStatus: nextStatus,
-    });
-
-    if (nextStatus === 'on_the_way') {
-      UpdatesRegistry.notifyRunner({
-        title: 'Your task status was updated',
-        message: `Task ${activeTask.id}: Heading to pickup (${activeTask.pickup}).`,
-        category: 'tasks',
-        relatedTaskRef: activeTask.id,
-        actionTab: 'my_tasks',
-      });
-      UpdatesRegistry.notifyCustomer({
-        title: 'Your runner is heading to the pickup location',
-        message: `Your runner is en route to ${activeTask.pickup} for errand ${activeTask.id}.`,
-        category: 'tasks',
-        relatedTaskRef: activeTask.id,
-      });
-    } else if (nextStatus === 'in_progress') {
-      UpdatesRegistry.notifyRunner({
-        title: 'Your task status was updated',
-        message: `Task ${activeTask.id}: In progress at ${activeTask.pickup}.`,
-        category: 'tasks',
-        relatedTaskRef: activeTask.id,
-        actionTab: 'my_tasks',
-      });
-      UpdatesRegistry.notifyCustomer({
-        title: 'Your task is now in progress',
-        message: `Your errand ${activeTask.id} is actively in progress at ${activeTask.pickup}.`,
-        category: 'tasks',
-        relatedTaskRef: activeTask.id,
-      });
+      await TaskFirestoreService.advanceRunnerStatus(
+        activeTask.id,
+        canonicalStatus,
+        canonicalStatus === 'heading_to_pickup'
+          ? 'Runner heading to pickup'
+          : 'In progress'
+      );
+    } catch (err: any) {
+      console.error('[RunnerPortalModal] Failed to advance status in Firestore:', err);
+    } finally {
+      setIsAdvancingStatus(false);
     }
   };
 
-  // Step 11B: Confirm Ready for Handover
+  // Confirm Ready for Handover
   const handleConfirmReadyForHandover = async () => {
     if (!activeTask) return;
-
-    if (isProductionRunner) {
-      setIsAdvancingStatus(true);
-      try {
-        await TaskFirestoreService.advanceRunnerStatus(
-          activeTask.id,
-          'ready_for_handover',
-          'Ready for handover'
-        );
-        setShowReadyForHandoverModal(false);
-        setPinInput('');
-        setPinError(null);
-        setPinSuccess(null);
-      } catch (err: any) {
-        console.error('[RunnerPortalModal] Failed to mark ready for handover in Firestore:', err);
-      } finally {
-        setIsAdvancingStatus(false);
-      }
-      return;
+    setIsAdvancingStatus(true);
+    try {
+      await TaskFirestoreService.advanceRunnerStatus(
+        activeTask.id,
+        'ready_for_handover',
+        'Ready for handover'
+      );
+      setShowReadyForHandoverModal(false);
+      setPinInput('');
+      setPinError(null);
+      setPinSuccess(null);
+    } catch (err: any) {
+      console.error('[RunnerPortalModal] Failed to mark ready for handover in Firestore:', err);
+    } finally {
+      setIsAdvancingStatus(false);
     }
-
-    TrackingRegistry.markReadyForHandover(activeTask.id);
-
-    setActiveTask((prev) =>
-      prev
-        ? {
-            ...prev,
-            progressStatus: 'ready_for_handover',
-            handoverStatus: 'awaiting_customer_review',
-          }
-        : null
-    );
-
-    setShowReadyForHandoverModal(false);
-    setPinInput('');
-    setPinError(null);
-    setPinSuccess(null);
-
-    UpdatesRegistry.notifyRunner({
-      title: 'Ready for handover',
-      message: `Task ${activeTask.id}: Arrived with customer. Awaiting customer review and handover PIN.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-      actionTab: 'my_tasks',
-    });
-    UpdatesRegistry.notifyCustomer({
-      title: 'Your runner has arrived with your errand',
-      message: `Your runner is ready for handover for errand ${activeTask.id}. Please review items and share your PIN in person.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-    });
-    UpdatesRegistry.notifyOps({
-      title: `Task ready for handover (${activeTask.id})`,
-      message: `Runner Blessings K. marked ready for handover on ${activeTask.id}.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-    });
   };
 
-  // Step 11B: Verify Customer PIN
+  // Verify Customer PIN
   const handleVerifyHandoverPin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeTask || pinInput.length !== 4) return;
 
-    if (isProductionRunner) {
-      setIsVerifyingPin(true);
-      setPinError(null);
-      setPinSuccess(null);
-      try {
-        const result = await TaskFirestoreService.verifyHandoverPin(activeTask.id, pinInput);
-        if (result.success) {
-          setPinSuccess('Handover confirmed — errand completed!');
-          setPinError(null);
-          setPinInput('');
+    setIsVerifyingPin(true);
+    setPinError(null);
+    setPinSuccess(null);
+    try {
+      const result = await TaskFirestoreService.verifyHandoverPin(activeTask.id, pinInput);
+      if (result.success) {
+        setPinSuccess('Handover confirmed — errand completed!');
+        setPinError(null);
+        setPinInput('');
 
-          setTimeout(() => {
-            setCompletionSuccessInfo({
-              task: activeTask,
-              amount: activeTask.earningsMWK,
-            });
-            setShowCompleteConfirmModal(false);
-            setPinSuccess(null);
-          }, 600);
-        } else {
-          setPinError(result.error || 'The handover PIN could not be confirmed.');
-          setFailedPinAttempts(result.locked ? 3 : (failedPinAttempts + 1));
-          setPinInput('');
-        }
-      } catch (err: any) {
-        setPinError(err.message || 'Error verifying handover PIN.');
-      } finally {
-        setIsVerifyingPin(false);
-      }
-      return;
-    }
-
-    const result = TrackingRegistry.verifyHandoverPin(activeTask.id, pinInput);
-
-    if (result.success) {
-      setPinSuccess('Handover confirmed — task completed.');
-      setPinError(null);
-      setPinInput('');
-
-      setTimeout(() => {
-        handleFinalizeCompletion();
-        setPinSuccess(null);
-      }, 600);
-    } else {
-      if (result.locked || (result.attempts !== undefined && result.attempts >= 3)) {
-        setFailedPinAttempts(3);
-        setPinError('Handover needs TUMA Operations review.');
-        setActiveTask((prev) =>
-          prev ? { ...prev, handoverStatus: 'needs_ops_review', failedPinAttempts: 3 } : null
-        );
+        setTimeout(() => {
+          setCompletionSuccessInfo({
+            task: activeTask,
+            amount: activeTask.earningsMWK,
+          });
+          setShowCompleteConfirmModal(false);
+          setPinSuccess(null);
+        }, 600);
       } else {
-        const nextAttempts = result.attempts || (failedPinAttempts + 1);
-        setFailedPinAttempts(nextAttempts);
-        setPinError('The handover PIN could not be confirmed. Please ask the customer to check the PIN.');
+        setPinError(result.error || 'The handover PIN could not be confirmed.');
+        setFailedPinAttempts(result.locked ? 3 : (failedPinAttempts + 1));
         setPinInput('');
       }
+    } catch (err: any) {
+      setPinError(err.message || 'Error verifying handover PIN.');
+    } finally {
+      setIsVerifyingPin(false);
     }
   };
 
-  // Step 12A: Save Item Spend Record
+  // Save Item Spend Record
   const handleSaveItemSpend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!activeTask) return;
@@ -971,91 +525,27 @@ export function RunnerPortalModal({
       budgetUsedPercent: budget > 0 ? Math.round((spendNum / budget) * 100) : 100,
     };
 
-    if (isProductionRunner) {
-      try {
-        await TaskFirestoreService.recordItemSpend(activeTask.id, newRecord);
-        setIsEditingSpend(false);
-        setItemSpendSuccess(`Item spend of ${formatMWK(spendNum)} recorded. Remaining change due to customer: ${formatMWK(remaining)}.`);
-      } catch (err: any) {
-        setItemSpendError(err.message || 'Failed to save item spend in Firestore.');
-      }
-      return;
+    try {
+      await TaskFirestoreService.recordItemSpend(activeTask.id, newRecord);
+      setIsEditingSpend(false);
+      setItemSpendSuccess(`Item spend of ${formatMWK(spendNum)} recorded. Remaining change due to customer: ${formatMWK(remaining)}.`);
+    } catch (err: any) {
+      setItemSpendError(err.message || 'Failed to save item spend in Firestore.');
     }
-
-    TrackingRegistry.recordItemSpend(activeTask.id, {
-      actualSpendMWK: spendNum,
-      storeOrMarketArea: itemSpendVendor.trim() || undefined,
-      receiptReferenceNote: itemSpendReceiptRef.trim() || undefined,
-    });
-
-    setActiveTask((prev) =>
-      prev
-        ? {
-            ...prev,
-            itemSpendRecord: newRecord,
-            reconciliationStatus: 'awaiting_customer_review',
-            budgetIssueReported: false,
-          }
-        : null
-    );
-
-    setIsEditingSpend(false);
-    setItemSpendSuccess(`Item spend of ${formatMWK(spendNum)} recorded. Remaining change due to customer: ${formatMWK(remaining)}.`);
-
-    UpdatesRegistry.notifyCustomer({
-      title: 'Runner recorded purchase spend',
-      message: `Runner recorded item spend of ${formatMWK(spendNum)} (Change due: ${formatMWK(remaining)}). Please review physical receipt at handover.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-    });
-
-    UpdatesRegistry.notifyOps({
-      title: `Item spend recorded (${activeTask.id})`,
-      message: `Runner recorded spend: ${formatMWK(spendNum)} of ${formatMWK(budget)} budget. Change due: ${formatMWK(remaining)}.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-    });
   };
 
-  // Step 12A: Report Budget Issue to Operations
+  // Report Budget Issue to Operations
   const handleReportBudgetIssue = async () => {
     if (!activeTask) return;
     const spendNum = parseFloat(itemSpendAmount) || ((activeTask.itemBudgetMWK || 10000) + 2500);
 
-    if (isProductionRunner) {
-      try {
-        await TaskFirestoreService.reportBudgetIssue(activeTask.id, spendNum, budgetIssueCustomNote);
-        setShowBudgetIssueModal(false);
-        setItemSpendError(`Budget issue flagged for Operations review. Handover is paused pending review.`);
-      } catch (err: any) {
-        setItemSpendError(err.message || 'Failed to report budget issue in Firestore.');
-      }
-      return;
+    try {
+      await TaskFirestoreService.reportBudgetIssue(activeTask.id, spendNum, budgetIssueCustomNote);
+      setShowBudgetIssueModal(false);
+      setItemSpendError(`Budget issue flagged for Operations review. Handover is paused pending review.`);
+    } catch (err: any) {
+      setItemSpendError(err.message || 'Failed to report budget issue in Firestore.');
     }
-
-    const result = TrackingRegistry.reportBudgetIssue(activeTask.id, spendNum, budgetIssueCustomNote);
-
-    setActiveTask((prev) =>
-      prev
-        ? {
-            ...prev,
-            needsAttention: true,
-            budgetIssueReported: true,
-            reconciliationStatus: 'budget_issue_reported',
-            handoverStatus: 'needs_ops_review',
-          }
-        : null
-    );
-
-    setShowBudgetIssueModal(false);
-    setItemSpendError(`Budget issue flagged for Operations review (Ticket: ${result?.ticketId || 'SUP-MW'}). Handover is paused pending review.`);
-
-    UpdatesRegistry.notifyOps({
-      title: `Budget discrepancy reported (${activeTask.id})`,
-      message: `Runner reported spend of ${formatMWK(spendNum)} exceeds approved budget of ${formatMWK(activeTask.itemBudgetMWK || 0)}. Ticket created.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-    });
   };
 
   // Open Issue Reporting Modal
@@ -1068,13 +558,8 @@ export function RunnerPortalModal({
   // Submit Reported Issue
   const handleSubmitReportedIssue = () => {
     if (!activeTask) return;
-
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const isSafetyIssue = selectedIssueReason.includes('safely');
-    const priority = isSafetyIssue ? 'High' : 'Medium';
-
-    // Update active task to "Needs attention"
-    const updatedActiveTask: RunnerDashboardTask = {
+    setActiveTask({
       ...activeTask,
       needsAttention: true,
       issueReported: {
@@ -1082,119 +567,21 @@ export function RunnerPortalModal({
         details: issueDetailsText,
         reportedAt: nowTime,
       },
-    };
-    setActiveTask(updatedActiveTask);
-
-    // Create item in SupportRegistry for Operations queue
-    const ticketId = `SUP-MW-${Math.floor(400 + Math.random() * 599)}`;
-    const supportItem: OpsSupportItem = {
-      id: ticketId,
-      title: `Runner reported issue: ${selectedIssueReason}`,
-      description: `Task ${activeTask.id} (${activeTask.pickup} → ${activeTask.destination}). Runner notes: ${issueDetailsText || 'No extra notes provided.'}`,
-      priority,
-      status: 'Open',
-      relatedTaskRef: activeTask.id,
-      category: 'Runner Support',
-      reportedAt: 'Just now',
-      source: 'Runner',
-      issueType: selectedIssueReason,
-      submittedByNote: issueDetailsText,
-    };
-    SupportRegistry.addSupportItem(supportItem);
-
-    // In-App Updates
-    UpdatesRegistry.notifyRunner({
-      title: 'Issue reported to TUMA Operations',
-      message: `Support logged for task ${activeTask.id}: "${selectedIssueReason}". Dispatch is alerted.`,
-      category: 'support',
-      relatedTaskRef: activeTask.id,
-      actionTab: 'my_tasks',
     });
-    UpdatesRegistry.notifyOps({
-      title: `Runner issue reported (${activeTask.id})`,
-      message: `Runner Blessings K. reported: "${selectedIssueReason}" on ${activeTask.id}. Notes: ${issueDetailsText || 'None'}.`,
-      category: 'support',
-      relatedTaskRef: activeTask.id,
-    });
-
     setShowReportIssueModal(false);
-    setIssueSuccessMessage('Issue reported to TUMA dispatch (Demo). Task marked as Needs Attention.');
+    setIssueSuccessMessage('Issue flagged for TUMA Operations review. Task status marked as Needs Attention.');
     setTimeout(() => setIssueSuccessMessage(null), 8000);
   };
 
-  // Resolve issue & continue demo flow
+  // Resolve local issue flag
   const handleResolveRunnerIssue = () => {
     if (!activeTask) return;
     setActiveTask({
       ...activeTask,
       needsAttention: false,
     });
-
-    UpdatesRegistry.notifyRunner({
-      title: 'TUMA Operations has resolved your reported issue',
-      message: `Issue on task ${activeTask.id} was marked resolved in the demo session. You may continue.`,
-      category: 'support',
-      relatedTaskRef: activeTask.id,
-      actionTab: 'my_tasks',
-    });
-
-    setIssueSuccessMessage('Issue marked resolved for this demo session. You can now proceed with task actions.');
+    setIssueSuccessMessage('Issue marked resolved. You can now proceed with task actions.');
     setTimeout(() => setIssueSuccessMessage(null), 5000);
-  };
-
-  // Complete active task
-  const handleFinalizeCompletion = () => {
-    if (!activeTask) return;
-
-    const completed: RunnerDashboardTask = {
-      ...activeTask,
-      progressStatus: 'completed',
-      completedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-
-    setCompletedTasks(prev => [completed, ...prev]);
-    setTodayEarnings(prev => prev + activeTask.earningsMWK);
-    setCompletionSuccessInfo({
-      task: completed,
-      amount: activeTask.earningsMWK,
-    });
-
-    // In-App Updates
-    UpdatesRegistry.notifyRunner({
-      title: 'Your task has been completed',
-      message: `Task ${activeTask.id} delivered and verified. ${formatMWK(activeTask.earningsMWK)} added to today's earnings.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-      actionTab: 'earnings',
-    });
-
-    UpdatesRegistry.notifyCustomer({
-      title: 'Your task has been completed',
-      message: `Your errand ${activeTask.id} was marked completed and security handover PIN verified.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-    });
-
-    UpdatesRegistry.notifyOps({
-      title: `Task completed (${activeTask.id})`,
-      message: `Runner Blessings K. verified handover PIN and finished errand ${activeTask.id}.`,
-      category: 'tasks',
-      relatedTaskRef: activeTask.id,
-    });
-
-    setActiveTask(null);
-    setShowCompleteConfirmModal(false);
-  };
-
-  // Reset demo tasks
-  const handleResetDemoState = () => {
-    setAvailableTasks(INITIAL_AVAILABLE_TASKS);
-    setActiveTask(null);
-    setCompletedTasks([]);
-    setTodayEarnings(0);
-    setSelectedDetailTask(null);
-    setCompletionSuccessInfo(null);
-    setActiveTab('available');
   };
 
   // Sort and evaluate tasks against preferences
@@ -1263,18 +650,14 @@ export function RunnerPortalModal({
               <div className="flex items-center space-x-1.5 text-xs text-slate-500 mt-0.5">
                 <MapPin className="w-3.5 h-3.5 text-emerald-600" />
                 <span className="font-semibold text-slate-700">
-                  {isProductionRunner ? (runnerCityHub ? `${runnerCityHub}, Malawi` : 'City Hub Not Configured') : `${runnerPrefs.cityHub}, Malawi`}
+                  {runnerCityHub ? `${runnerCityHub}, Malawi` : 'City Hub Not Configured'}
                 </span>
                 <span>•</span>
                 <span>{runnerPrefs.transportType}</span>
                 <span>•</span>
-                {isProductionRunner ? (
-                  <span className="text-[11px] text-emerald-700 font-bold">
-                    {isEligibleProductionRunner ? 'Eligible Runner' : 'Approval pending'}
-                  </span>
-                ) : (
-                  <span className="text-[11px] text-slate-400">Demo runner</span>
-                )}
+                <span className="text-[11px] text-emerald-700 font-bold">
+                  {isEligibleProductionRunner ? 'Approved Runner' : 'Approval pending'}
+                </span>
               </div>
             </div>
           </div>
@@ -1290,7 +673,7 @@ export function RunnerPortalModal({
               <span>Promote Profile</span>
             </button>
 
-            {/* Step 8B: Availability & Preferences Action Button */}
+            {/* Availability & Preferences Action Button */}
             <button
               type="button"
               onClick={() => setIsPreferencesModalOpen(true)}
@@ -1300,14 +683,6 @@ export function RunnerPortalModal({
               <span>Availability & preferences</span>
             </button>
 
-            <button
-              onClick={handleResetDemoState}
-              title="Reset Demo Tasks"
-              className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer text-xs flex items-center space-x-1"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span className="hidden sm:inline text-[11px] font-semibold">Reset</span>
-            </button>
             <button
               onClick={onClose}
               aria-label="Close runner dashboard"
@@ -1320,7 +695,7 @@ export function RunnerPortalModal({
 
         <RunnerVerificationStatusCard
           profile={profile}
-          isPrototypeSession={isPrototypeSession}
+          isPrototypeSession={false}
         />
 
         {/* Top Simple Earnings Summary Card */}
@@ -1329,7 +704,7 @@ export function RunnerPortalModal({
             <div className="flex items-center space-x-6">
               <div>
                 <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
-                  Today's Estimated Earnings
+                  Estimated Earnings
                 </span>
                 <span className="text-xl sm:text-2xl font-black text-emerald-950 font-heading">
                   {formatMWK(todayEarnings)}
@@ -1359,9 +734,9 @@ export function RunnerPortalModal({
               </div>
             </div>
 
-            <div className="text-[11px] text-slate-500 bg-white/80 px-2.5 py-1.5 rounded-xl border border-emerald-200/60 flex items-center space-x-1.5 max-w-xs">
+            <div className="text-[11px] text-slate-600 bg-white/80 px-2.5 py-1.5 rounded-xl border border-emerald-200/60 flex items-center space-x-1.5 max-w-xs">
               <Info className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>Demo earnings only — no real payouts are processed.</span>
+              <span>Synced from your completed Firestore errands.</span>
             </div>
           </div>
         </div>
@@ -1466,7 +841,7 @@ export function RunnerPortalModal({
                   </div>
 
                   <p className="text-xs text-amber-900 leading-relaxed bg-white/70 p-3 rounded-xl border border-amber-200">
-                    Your availability is simulated in this prototype. When you're ready to receive and accept errand opportunities again, switch your status back to <strong>Available</strong>.
+                    Your runner status is set to Taking a Break. Switch back to <strong>Available</strong> when you are ready to receive and accept errands.
                   </p>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1540,10 +915,10 @@ export function RunnerPortalModal({
                   </div>
                   <div>
                     <span className="font-bold text-slate-800 block">
-                      Showing demo task feed matching your preferences:
+                      Task feed filtered by your runner preferences:
                     </span>
                     <span className="text-[11px] text-slate-500">
-                      City: <strong className="text-slate-700">{runnerPrefs.cityHub}</strong> • Transport: <strong className="text-slate-700">{runnerPrefs.transportType}</strong> • Max range: <strong className="text-slate-700">{runnerPrefs.maxTravelRange.replace('up_to_', 'Up to ')}</strong> • Categories: <strong className="text-slate-700">{runnerPrefs.taskTypes.length} active</strong>
+                      City: <strong className="text-slate-700">{runnerCityHub || runnerPrefs.cityHub}</strong> • Transport: <strong className="text-slate-700">{runnerPrefs.transportType}</strong> • Max range: <strong className="text-slate-700">{runnerPrefs.maxTravelRange.replace('up_to_', 'Up to ')}</strong> • Categories: <strong className="text-slate-700">{runnerPrefs.taskTypes.length} active</strong>
                     </span>
                   </div>
                 </div>
@@ -1569,14 +944,10 @@ export function RunnerPortalModal({
                 </span>
                 <span className="text-emerald-700 font-bold text-[11px] flex items-center space-x-1">
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  {isProductionRunner ? (
-                    runnerCityHub ? (
-                      <span>{runnerCityHub} Live Dispatch Feed (Firestore)</span>
-                    ) : (
-                      <span className="text-amber-700">Dispatch Paused (No City Hub)</span>
-                    )
+                  {runnerCityHub ? (
+                    <span>{runnerCityHub} Live Dispatch Feed</span>
                   ) : (
-                    <span>{runnerPrefs.cityHub} Dispatch Feed (Simulated)</span>
+                    <span className="text-amber-700">Dispatch Paused (No City Hub)</span>
                   )}
                 </span>
               </div>
@@ -1639,12 +1010,10 @@ export function RunnerPortalModal({
                     <CheckCircle2 className="w-6 h-6" />
                   </div>
                   <h4 className="text-base font-bold text-slate-900">
-                    {isProductionRunner ? 'No errands waiting right now' : 'All available tasks accepted!'}
+                    No errands waiting right now
                   </h4>
                   <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                    {isProductionRunner
-                      ? `There are currently no unclaimed customer errands in ${runnerCityHub}. As customers submit errand requests, they will appear here in real time.`
-                      : 'You have accepted all demo tasks. Check "My Tasks" to advance their progress, or reset the demo feed.'}
+                    There are currently no unclaimed customer errands in {runnerCityHub || runnerPrefs.cityHub}. As customers submit errand requests, they will appear here in real time.
                   </p>
                   <div className="pt-2 flex justify-center space-x-3">
                     <button
@@ -1653,15 +1022,6 @@ export function RunnerPortalModal({
                     >
                       Go to My Tasks
                     </button>
-                    {!isProductionRunner && (
-                      <button
-                        onClick={handleResetDemoState}
-                        className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-1"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reset Demo Tasks</span>
-                      </button>
-                    )}
                   </div>
                 </div>
               ) : (
@@ -1756,9 +1116,6 @@ export function RunnerPortalModal({
                             <span className="text-lg font-extrabold text-emerald-700 font-heading">
                               {formatMWK(task.earningsMWK)}
                             </span>
-                            <span className="text-[9px] text-amber-700 font-medium block sm:text-right">
-                              Demo estimate
-                            </span>
                           </div>
 
                           <button
@@ -1791,7 +1148,7 @@ export function RunnerPortalModal({
                     {completionSuccessInfo.task.title}
                   </h4>
                   <div className="text-sm text-emerald-300 font-bold">
-                    Demo earnings added: {formatMWK(completionSuccessInfo.amount)}
+                    Earnings credited: {formatMWK(completionSuccessInfo.amount)}
                   </div>
                   <p className="text-xs text-slate-300">
                     The task has been archived in your completed tasks ledger.
@@ -1859,7 +1216,7 @@ export function RunnerPortalModal({
                       </p>
 
                       <div className="p-2.5 bg-white/90 rounded-xl border border-amber-200 text-[11px] text-amber-800">
-                        Task completion is paused while this issue is flagged. In production, TUMA dispatch will contact you. In this demo, you can resolve it whenever ready.
+                        Task completion is paused while this issue is flagged. Please coordinate with TUMA dispatch if assistance is needed.
                       </div>
 
                       <div className="pt-1 flex justify-end">
@@ -1869,7 +1226,7 @@ export function RunnerPortalModal({
                           className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs transition-all shadow-xs cursor-pointer flex items-center space-x-1.5"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          <span>Resolve issue & continue demo flow</span>
+                          <span>Mark issue resolved</span>
                         </button>
                       </div>
                     </div>
@@ -2020,28 +1377,24 @@ export function RunnerPortalModal({
                         </div>
                       ) : null}
 
-                      {/* Payment Preference Prototype Banner */}
+                      {/* Payment Preference Banner */}
                       <div className="p-3 bg-slate-900 text-white rounded-2xl text-xs space-y-1">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] text-emerald-400 font-bold uppercase tracking-wider">
                             Customer Payment Preference
                           </span>
-                          <span className="text-[10px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded font-mono">
-                            Demo — prototype only
-                          </span>
                         </div>
                         <div className="font-semibold text-slate-100 flex items-center space-x-1.5">
                           <Wallet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                           <span>
-                            Customer selected payment preference:{' '}
+                            Selected method:{' '}
                             <strong className="text-emerald-300">
                               {activeTask.paymentPreference === 'cash_on_completion'
                                 ? 'Cash on completion'
                                 : activeTask.paymentPreference === 'payment_link'
                                 ? 'Payment link'
                                 : 'Mobile Money (Airtel / TNM)'}
-                            </strong>{' '}
-                            (Demo — prototype only)
+                            </strong>
                           </span>
                         </div>
                       </div>
@@ -2449,7 +1802,7 @@ export function RunnerPortalModal({
                               <span className="text-sm font-heading">Handover needs TUMA Operations review</span>
                             </div>
                             <p className="text-[11px] leading-relaxed text-red-100">
-                              3 failed handover PIN attempts entered. PIN entry is paused for this demo session. A high-priority support ticket has been created for TUMA Operations dispatch to assist.
+                              3 failed handover PIN attempts entered. PIN entry is paused and this task has been flagged for TUMA Operations review.
                             </p>
                           </div>
                         ) : (
@@ -2514,11 +1867,7 @@ export function RunnerPortalModal({
                             </button>
 
                             <p className="text-[10px] text-slate-400 text-center leading-relaxed">
-                              {isProductionRunner ? (
-                                <span>PIN verification completes the task on Firestore and updates the customer tracking view in real time.</span>
-                              ) : (
-                                <span>This handover process is simulated for the TUMA prototype session. It does not verify real identity, location, payment, or delivery.</span>
-                              )}
+                              PIN verification completes the task in Firestore and updates the customer tracking view in real time.
                             </p>
                           </form>
                         )}
@@ -2599,47 +1948,38 @@ export function RunnerPortalModal({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="bg-white rounded-2xl p-4 border border-emerald-200 shadow-2xs space-y-1">
                   <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
-                    Today’s earnings
+                    Total recorded earnings
                   </span>
                   <div className="text-2xl font-black text-emerald-950 font-heading">
                     {formatMWK(todayEarnings)}
                   </div>
                   <span className="text-[11px] text-slate-500 block">
-                    {completedTasks.length} task{completedTasks.length === 1 ? '' : 's'} completed today
+                    {completedTasks.length} completed task{completedTasks.length === 1 ? '' : 's'}
                   </span>
                 </div>
 
                 <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-1">
                   <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                    This week’s earnings
-                  </span>
-                  <div className="text-2xl font-black text-slate-900 font-heading">
-                    {formatMWK(baseWeeklyEarnings + todayEarnings)}
-                  </div>
-                  <span className="text-[11px] text-emerald-700 font-semibold block">
-                    Includes {formatMWK(baseWeeklyEarnings)} demo base
-                  </span>
-                </div>
-
-                <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                    Completed task count
+                    Completed tasks
                   </span>
                   <div className="text-2xl font-black text-slate-900 font-heading">
                     {completedTasks.length}
                   </div>
-                  <span className="text-[11px] text-slate-500 block">
-                    Session demo runs
+                  <span className="text-[11px] text-emerald-700 font-semibold block">
+                    Synced from Firestore
                   </span>
                 </div>
-              </div>
 
-              {/* Prototype Earnings Disclaimer Banner */}
-              <div className="p-4 bg-amber-50/90 rounded-2xl border border-amber-200 text-xs text-amber-900 flex items-start space-x-2.5">
-                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                <div className="leading-relaxed">
-                  <strong className="block font-bold">TUMA Prototype Notice:</strong>
-                  All figures are for the TUMA prototype only. Real runner earnings and payout rules will be introduced in a future version.
+                <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-1">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                    Active Hub
+                  </span>
+                  <div className="text-2xl font-black text-slate-900 font-heading">
+                    {runnerCityHub || 'Unassigned'}
+                  </div>
+                  <span className="text-[11px] text-slate-500 block">
+                    Operational service city
+                  </span>
                 </div>
               </div>
 
@@ -2647,7 +1987,7 @@ export function RunnerPortalModal({
               <div className="bg-white rounded-2xl p-5 border border-slate-200 space-y-3">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                    Session Earnings Breakdown
+                    Completed Earnings Breakdown
                   </h4>
                   <span className="text-xs font-bold text-emerald-700">
                     Total: {formatMWK(todayEarnings)}
@@ -2656,8 +1996,8 @@ export function RunnerPortalModal({
 
                 {completedTasks.length === 0 ? (
                   <div className="text-center py-6 text-slate-400 text-xs space-y-1">
-                    <p>No earnings accumulated yet in this session.</p>
-                    <p className="text-[11px]">Accept and complete available tasks to preview how runner earnings accumulate in MWK.</p>
+                    <p>No completed errands recorded yet.</p>
+                    <p className="text-[11px]">Completed errands from your Firestore account will appear here automatically.</p>
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 text-xs">
@@ -2861,28 +2201,24 @@ export function RunnerPortalModal({
                 </div>
               ) : null}
 
-              {/* Payment Preference Prototype Banner */}
+              {/* Payment Preference */}
               <div className="p-3 bg-slate-900 text-white rounded-2xl text-xs space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-emerald-400 font-bold uppercase tracking-wider">
                     Customer Payment Preference
                   </span>
-                  <span className="text-[10px] bg-slate-800 text-slate-300 px-2 py-0.5 rounded font-mono">
-                    Demo — prototype only
-                  </span>
                 </div>
                 <div className="font-semibold text-slate-100 flex items-center space-x-1.5">
                   <Wallet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span>
-                    Customer selected payment preference:{' '}
+                    Selected method:{' '}
                     <strong className="text-emerald-300">
                       {selectedDetailTask.paymentPreference === 'cash_on_completion'
                         ? 'Cash on completion'
                         : selectedDetailTask.paymentPreference === 'payment_link'
                         ? 'Payment link'
                         : 'Mobile Money (Airtel / TNM)'}
-                    </strong>{' '}
-                    (Demo — prototype only)
+                    </strong>
                   </span>
                 </div>
               </div>
@@ -2893,12 +2229,6 @@ export function RunnerPortalModal({
                 <span className="font-medium">
                   Safety reminder: Only accept tasks you can complete safely and on time.
                 </span>
-              </div>
-
-              {/* Prototype Notice */}
-              <div className="p-2.5 bg-amber-50 rounded-xl text-[11px] text-amber-800 border border-amber-200/80 flex items-center space-x-2">
-                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                <span>This is a prototype task. No real customer has submitted this request.</span>
               </div>
             </div>
 
@@ -2969,11 +2299,7 @@ export function RunnerPortalModal({
             )}
 
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-500 leading-normal">
-              {isProductionRunner ? (
-                <span>You are claiming a live customer errand from Firestore. Once claimed, you are assigned as the runner in real time.</span>
-              ) : (
-                <span>Please note that accepting tasks in this demo is simulated for prototype preview. No real customer has submitted this request.</span>
-              )}
+              You are claiming a live customer errand from Firestore. Once claimed, you are assigned as the runner in real time.
             </div>
 
             <div className="grid grid-cols-2 gap-3 pt-2">
@@ -3159,7 +2485,7 @@ export function RunnerPortalModal({
             <div className="p-3.5 bg-slate-100 rounded-2xl border border-slate-200 text-xs text-slate-600 flex items-start space-x-2">
               <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               <p className="text-[11px] leading-relaxed text-slate-600">
-                <strong>Safety Notice:</strong> For urgent safety concerns, use appropriate local emergency and support channels. TUMA prototype support is not an emergency service.
+                <strong>Safety Notice:</strong> For urgent safety concerns, use appropriate local emergency and support channels. TUMA support is not an emergency service.
               </p>
             </div>
 
@@ -3178,7 +2504,7 @@ export function RunnerPortalModal({
                 onClick={handleSubmitReportedIssue}
                 className="py-2.5 px-4 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer"
               >
-                Submit Issue (Demo)
+                Submit Issue
               </button>
             </div>
 
@@ -3295,15 +2621,15 @@ export function RunnerPortalModal({
         isOpen={isPromoteModalOpen}
         onClose={() => setIsPromoteModalOpen(false)}
         runnerName={profile?.fullName || 'TUMA Runner'}
-        runnerEmail={user?.email || 'runner@tumamw.com'}
-        runnerPhone={profile?.phoneNumber || '+265991234567'}
+        runnerEmail={profile?.email || user?.email || ''}
+        runnerPhone={profile?.phoneNumber || ''}
       />
 
       {/* RUNNER RATING APPEAL MODAL */}
       <RunnerRatingAppealModal
         isOpen={Boolean(ratingAppealTask)}
         onClose={() => setRatingAppealTask(null)}
-        runnerId={user?.uid || 'runner-123'}
+        runnerId={user?.uid || ''}
         runnerName={profile?.fullName || 'TUMA Runner'}
         taskId={ratingAppealTask?.id || ''}
         taskReferenceCode={ratingAppealTask?.id}

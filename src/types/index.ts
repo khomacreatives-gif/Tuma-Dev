@@ -28,6 +28,9 @@ export interface UserProfile {
   avatarUrl?: string;
   rating?: number;
   completedTasksCount?: number;
+  isPromoted?: boolean;
+  promotionPlan?: 'daily' | 'weekly' | 'monthly';
+  promotedUntil?: any;
   language?: 'English' | 'Chichewa';
   createdAt?: any;
   updatedAt?: any;
@@ -63,7 +66,16 @@ export type VerificationStatus = 'unverified' | 'pending_review' | 'verified' | 
 
 export type PaymentMethod = 'paychangu' | 'airtel_money' | 'tnm_mpamba' | 'bank_transfer' | 'cash_escrow';
 
-export type PaymentStatus = 'pending' | 'verified' | 'escrow_held' | 'released' | 'refunded' | 'failed';
+export type PaymentStatus =
+  | 'pending'
+  | 'verified'
+  | 'escrow_held'
+  | 'released'
+  | 'refunded'
+  | 'reversed'
+  | 'chargeback'
+  | 'disputed'
+  | 'failed';
 
 export interface MalawiLocation {
   city: MalawiCity;

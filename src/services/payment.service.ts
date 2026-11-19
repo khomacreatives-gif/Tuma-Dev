@@ -12,6 +12,12 @@ export interface PayChanguCheckoutInput {
   customerPhone?: string;
 }
 
+export interface RunnerPromotionCheckoutInput {
+  planKey: 'daily' | 'weekly' | 'monthly';
+  runnerName?: string;
+  runnerEmail?: string;
+}
+
 export interface PayChanguCheckoutPayload {
   public_key: string;
   tx_ref: string;
@@ -149,39 +155,28 @@ async function loadPayChanguScript(): Promise<void> {
 export class PaymentService {
   public static async openPayChanguCheckout(
     input: PayChanguCheckoutInput
-  ): Promise<{ txRef: string; amountMWK: number }> {
-    const publicKey = import.meta.env.VITE_PAYCHANGU_PUBLIC_KEY?.trim();
-    const callbackUrl = import.meta.env.VITE_PAYCHANGU_CALLBACK_URL?.trim();
-    const returnUrl = import.meta.env.VITE_PAYCHANGU_RETURN_URL?.trim() || window.location.origin;
-
-    if (!publicKey) {
-      throw new Error('PayChangu public key is not configured. Set VITE_PAYCHANGU_PUBLIC_KEY.');
-    }
-    if (!callbackUrl) {
-      throw new Error('PayChangu callback URL is not configured. Set VITE_PAYCHANGU_CALLBACK_URL.');
-    }
-
-    const txRef = `TUMA-${input.taskId}-${Date.now()}`;
-    const amountMWK = input.amountMWK || 7500;
-    const [firstName = '', ...lastNameParts] = input.customerName.trim().split(/\s+/).filter(Boolean);
-
+  ): Promise<{ txRef: string; amountMWK: number; redirected?: boolean }> {
     const currentUser = auth.currentUser;
-    const token = currentUser ? await currentUser.getIdToken() : '';
+    if (!currentUser) {
+      throw new Error('Please sign in to proceed with PayChangu payment.');
+    }
+
+    const token = await currentUser.getIdToken();
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://tumamw.com';
+    const returnUrl =
+      import.meta.env.VITE_PAYCHANGU_RETURN_URL?.trim() || `${origin}/customer?payment=returned`;
+    const callbackUrl = import.meta.env.VITE_PAYCHANGU_CALLBACK_URL?.trim();
+    const publicKey = import.meta.env.VITE_PAYCHANGU_PUBLIC_KEY?.trim();
 
     const res = await fetch('/api/paychangu-init', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({
-        amount: amountMWK,
-        currency: 'MWK',
-        tx_ref: txRef,
-        first_name: firstName || 'TUMA',
-        last_name: lastNameParts.join(' ') || 'Customer',
-        email: input.customerEmail.trim(),
-        callback_url: callbackUrl,
+        paymentType: 'task_service_fee',
+        taskId: input.taskId,
         return_url: returnUrl,
         meta: {
           uuid: input.taskId,
@@ -191,22 +186,74 @@ export class PaymentService {
     });
 
     const data = await res.json();
-    if (!res.ok || !data.success) {
+    if (!res.ok || !data?.success) {
       throw new Error(data?.message || 'Could not initialize PayChangu payment.');
     }
 
-    await loadPayChanguScript();
-    const checkout = window.PaychanguCheckout;
-    if (!checkout) {
-      throw new Error('PayChangu checkout is unavailable. Please try again.');
+    const txRef = String(data.tx_ref || '');
+    const amountMWK = Number(data.amountMWK || input.amountMWK || 0);
+
+    if (typeof data.checkout_url === 'string' && data.checkout_url.startsWith('https://')) {
+      window.location.assign(data.checkout_url);
+      return { txRef, amountMWK, redirected: true };
     }
 
-    const payload = buildPayChanguCheckoutPayload(
-      { ...input, amountMWK },
-      { publicKey, callbackUrl, returnUrl },
-      txRef
-    );
-    checkout(payload);
-    return { txRef, amountMWK };
+    if (publicKey && callbackUrl) {
+      await loadPayChanguScript();
+      const checkout = window.PaychanguCheckout;
+      if (!checkout) {
+        throw new Error('PayChangu checkout is unavailable. Please try again.');
+      }
+
+      const payload = buildPayChanguCheckoutPayload(
+        { ...input, amountMWK },
+        { publicKey, callbackUrl, returnUrl },
+        txRef
+      );
+      checkout(payload);
+      return { txRef, amountMWK, redirected: false };
+    }
+
+    throw new Error('PayChangu checkout URL was not returned by the payment server.');
+  }
+
+  public static async startRunnerPromotionCheckout(
+    input: RunnerPromotionCheckoutInput
+  ): Promise<{ txRef: string; amountMWK: number; checkoutUrl: string }> {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error('Please sign in with your approved runner account to promote your profile.');
+    }
+
+    const token = await currentUser.getIdToken();
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://tumamw.com';
+    const returnUrl = `${origin}/runner?payment=returned`;
+
+    const res = await fetch('/api/paychangu-init', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        paymentType: 'runner_promotion',
+        planKey: input.planKey,
+        return_url: returnUrl,
+        ...(input.runnerName ? { runnerName: input.runnerName } : {}),
+        ...(input.runnerEmail ? { runnerEmail: input.runnerEmail } : {}),
+      }),
+    });
+
+    const data = await res.json();
+    if (!res.ok || !data?.success || typeof data.checkout_url !== 'string' || !data.checkout_url.startsWith('https://')) {
+      throw new Error(data?.message || 'Could not initialize PayChangu promotion checkout.');
+    }
+
+    window.location.assign(data.checkout_url);
+    return {
+      txRef: String(data.tx_ref || ''),
+      amountMWK: Number(data.amountMWK || 0),
+      checkoutUrl: data.checkout_url,
+    };
   }
 }

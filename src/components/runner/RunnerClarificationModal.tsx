@@ -22,6 +22,7 @@ import { TumaDraftStorage } from '../../data/tumaDraftStorage';
 import { useConnectionStatus } from '../common/ConnectionStatusBanner';
 import { useAuth } from '../../context/AuthContext';
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
+import { isDemoModeAllowed } from '../../lib/workspaceAccess';
 
 interface RunnerClarificationModalProps {
   isOpen: boolean;
@@ -133,13 +134,18 @@ export function RunnerClarificationModal({
         return;
       }
 
+      if (!isDemoModeAllowed()) {
+        setErrorMessage('Please sign in with an active runner account to send a clarification.');
+        return;
+      }
+
       const result = TrackingRegistry.requestClarification(taskId, category, runnerNote, false);
       if (result) {
         // Clear saved draft on send
         TumaDraftStorage.clearRunnerClarificationDraft(taskId);
         setHasSavedDraft(false);
         setDraftSavedAt(null);
-        setSuccessMessage('Clarification sent — updated in this demo session.');
+        setSuccessMessage('Clarification sent — updated in this session.');
         if (onSuccess) {
           onSuccess(result.clarification);
         }
@@ -304,11 +310,11 @@ export function RunnerClarificationModal({
             </p>
           </div>
 
-          {/* Prototype Session Notice (Prompt requirement 1 & 2) */}
+          {/* Operations Transparency Notice */}
           <div className="p-3 bg-slate-100 rounded-xl border border-slate-200/80 text-[11px] text-slate-600 space-y-1">
-            <span className="font-semibold text-slate-800 block">Prototype Notice:</span>
+            <span className="font-semibold text-slate-800 block">Operations Notice:</span>
             <p>
-              “This clarification is simulated for the current prototype session.”
+              Clarifications are logged directly on the active task so both the customer and TUMA Operations can review instructions clearly.
             </p>
           </div>
 

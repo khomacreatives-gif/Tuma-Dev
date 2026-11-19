@@ -1,51 +1,41 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  X, 
-  Bike, 
-  User, 
-  MapPin, 
-  Clock, 
-  CheckCircle2, 
-  ShieldCheck, 
-  ChevronRight, 
-  Info, 
-  Sparkles, 
-  Banknote, 
-  SlidersHorizontal, 
-  Coffee, 
-  Moon, 
-  Zap, 
-  Check, 
-  RotateCcw, 
+import {
+  X,
+  Bike,
+  MapPin,
+  Clock,
+  CheckCircle2,
+  ShieldCheck,
+  ChevronRight,
+  Info,
+  Sparkles,
+  Banknote,
+  SlidersHorizontal,
+  Coffee,
+  Moon,
+  Zap,
+  Check,
   AlertCircle,
-  Tag,
   Package,
-  FileText,
-  ShoppingBag,
-  HeartPulse,
-  TrendingUp,
-  ArrowRight
+  ArrowRight,
+  LogOut,
+  ShieldAlert,
+  Lock,
 } from 'lucide-react';
 import { formatMWK } from '../../lib/utils';
-import { 
-  RunnerPreferences, 
-  RunnerWorkingStatus, 
-  RunnerTravelRangePreference, 
-  RunnerTransportOption,
-  MalawiCity,
-  RunnerDashboardTask
+import {
+  RunnerPreferences,
+  RunnerWorkingStatus,
+  RunnerDashboardTask,
 } from '../../types';
-import { 
-  RunnerPreferencesRegistry, 
-  RUNNER_TASK_TYPE_OPTIONS,
-  RUNNER_TRAVEL_RANGE_OPTIONS,
-  RUNNER_TRANSPORT_OPTIONS 
-} from '../../data/demoRunnerPreferences';
-import { AccountRegistry, RunnerDemoProfile } from '../../data/demoAccountRegistry';
-import { BRAND } from '../../data/tumaData';
+import { RunnerPreferencesRegistry } from '../../data/demoRunnerPreferences';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/auth.service';
 import { RunnerVerificationStatusCard } from '../runner/RunnerVerificationStatusCard';
+import { TaskFirestoreService } from '../../services/taskFirestore.service';
+import { toRunnerDashboardTask } from '../../services/taskAdapters';
+import { RunnerPromoteModal } from '../modals/RunnerPromoteModal';
+import { canAccessRunnerWorkspace, isApprovedActiveRunner } from '../../lib/workspaceAccess';
 
 function getDefaultPublicDisplayName(fullName?: string): string {
   const [firstName, ...remainingNames] = fullName?.trim().split(/\s+/).filter(Boolean) || [];
@@ -72,108 +62,224 @@ function normalizeAvatarUrl(value: string): string {
 export interface RunnerWorkspaceModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onOpenRunnerDemo: (initialTab?: 'available' | 'my_tasks' | 'earnings' | 'updates') => void;
+  onOpenRunnerPortal: (initialTab?: 'available' | 'my_tasks' | 'earnings' | 'updates') => void;
   onOpenPreferencesModal: () => void;
-  onSwitchToCustomerWorkspace?: () => void;
+  onOpenApplyModal?: () => void;
   onOpenAuthModal?: (mode?: 'login' | 'register', role?: 'customer' | 'runner') => void;
+}
+
+interface EditableRunnerProfile {
+  publicDisplayName: string;
+  publicBio: string;
+  avatarUrl: string;
+  language: 'English' | 'Chichewa';
 }
 
 export function RunnerWorkspaceModal({
   isOpen,
   onClose,
-  onOpenRunnerDemo,
+  onOpenRunnerPortal,
   onOpenPreferencesModal,
-  onSwitchToCustomerWorkspace,
+  onOpenApplyModal,
   onOpenAuthModal,
 }: RunnerWorkspaceModalProps) {
   const { user, profile: authProfile, isAuthenticated, isPrototypeSession, refreshProfile, signOut } = useAuth();
 
-  const [activeSection, setActiveSection] = useState<'overview' | 'tasks' | 'earnings' | 'preferences'>('overview');
-
-  // Runner profile state (session name, language)
-  const [profile, setProfile] = useState<RunnerDemoProfile>(() => {
-    const demo = AccountRegistry.getRunnerProfile();
-    return {
-      ...demo,
-      firstName: authProfile?.fullName?.split(' ')[0] || demo.firstName,
-      publicDisplayName: authProfile?.publicDisplayName || (
-        authProfile?.fullName ? getDefaultPublicDisplayName(authProfile.fullName) : demo.publicDisplayName || 'TUMA Runner'
-      ),
-      publicBio: authProfile?.publicBio || demo.publicBio || '',
-      avatarUrl: authProfile?.avatarUrl || demo.avatarUrl || '',
-      language: authProfile?.language || demo.language,
-    };
+  const canAccessRunner = canAccessRunnerWorkspace({
+    user,
+    profile: authProfile,
+    isAuthenticated,
+    isPrototypeSession,
   });
-  const [draftProfile, setDraftProfile] = useState<RunnerDemoProfile>(() => profile);
+  const isApprovedRunner = isApprovedActiveRunner(authProfile) && canAccessRunner;
 
-  // Runner operational preferences (availability status, transport, travel range, task types)
-  const [preferences, setPreferences] = useState<RunnerPreferences>(() => 
+  const [activeSection, setActiveSection] = useState<'overview' | 'tasks' | 'earnings' | 'preferences'>('overview');
+  const [isPromoteModalOpen, setIsPromoteModalOpen] = useState(false);
+
+  const [draftProfile, setDraftProfile] = useState<EditableRunnerProfile>({
+    publicDisplayName: 'TUMA Runner',
+    publicBio: '',
+    avatarUrl: '',
+    language: 'English',
+  });
+
+  const [preferences, setPreferences] = useState<RunnerPreferences>(() =>
     RunnerPreferencesRegistry.getPreferences()
   );
+
+  const [activeRunnerTask, setActiveRunnerTask] = useState<RunnerDashboardTask | null>(null);
+  const [completedTasks, setCompletedTasks] = useState<RunnerDashboardTask[]>([]);
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [tasksError, setTasksError] = useState<string | null>(null);
 
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
   const [saveMessageIsError, setSaveMessageIsError] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Sync with registries and authProfile
   useEffect(() => {
-    const sync = () => {
-      const demo = AccountRegistry.getRunnerProfile();
-      if (isAuthenticated && authProfile) {
-        setProfile({
-          ...demo,
-          firstName: authProfile.fullName?.split(' ')[0] || demo.firstName,
-          publicDisplayName: authProfile.publicDisplayName || (
-            authProfile.fullName ? getDefaultPublicDisplayName(authProfile.fullName) : demo.publicDisplayName
-          ) || 'TUMA Runner',
-          publicBio: authProfile.publicBio || '',
-          avatarUrl: authProfile.avatarUrl || '',
-          language: authProfile.language || demo.language,
-        });
-      } else {
-        setProfile(demo);
-      }
-      setPreferences(RunnerPreferencesRegistry.getPreferences());
-    };
-
-    const unsubProfile = AccountRegistry.subscribe(sync);
     const unsubPrefs = RunnerPreferencesRegistry.subscribe((p) => setPreferences(p));
-    window.addEventListener('storage', sync);
-    window.addEventListener('tuma_account_profile_updated', sync);
-    window.addEventListener('tuma_runner_preferences_updated', sync);
-
     return () => {
-      unsubProfile();
       unsubPrefs();
-      window.removeEventListener('storage', sync);
-      window.removeEventListener('tuma_account_profile_updated', sync);
-      window.removeEventListener('tuma_runner_preferences_updated', sync);
     };
-  }, [isAuthenticated, authProfile]);
+  }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      const demo = AccountRegistry.getRunnerProfile();
-      const currentProf: RunnerDemoProfile = (isAuthenticated && authProfile) ? {
-        ...demo,
-        firstName: authProfile.fullName?.split(' ')[0] || demo.firstName,
-        publicDisplayName: authProfile.publicDisplayName || (
-          authProfile.fullName ? getDefaultPublicDisplayName(authProfile.fullName) : demo.publicDisplayName
-        ) || 'TUMA Runner',
+    if (isOpen && authProfile) {
+      setDraftProfile({
+        publicDisplayName:
+          authProfile.publicDisplayName ||
+          getDefaultPublicDisplayName(authProfile.fullName || user?.displayName || ''),
         publicBio: authProfile.publicBio || '',
         avatarUrl: authProfile.avatarUrl || '',
-        language: authProfile.language || demo.language,
-      } : demo;
-
-      setProfile(currentProf);
-      setDraftProfile(currentProf);
+        language: authProfile.language === 'Chichewa' ? 'Chichewa' : 'English',
+      });
       setPreferences(RunnerPreferencesRegistry.getPreferences());
       setSaveSuccessMessage(null);
       setSaveMessageIsError(false);
     }
-  }, [isOpen, isAuthenticated, authProfile]);
+  }, [isOpen, authProfile, user?.displayName]);
+
+  useEffect(() => {
+    if (!isOpen || !canAccessRunner || !user?.uid) {
+      setActiveRunnerTask(null);
+      setCompletedTasks([]);
+      setTasksLoading(false);
+      setTasksError(null);
+      return;
+    }
+
+    setTasksLoading(true);
+    setTasksError(null);
+    const unsubscribe = TaskFirestoreService.subscribeToRunnerTasks(
+      user.uid,
+      (tasks) => {
+        const mapped = tasks.map((t) => toRunnerDashboardTask(t));
+        const active = mapped.find((t) => t.progressStatus !== 'completed') || null;
+        const completed = mapped.filter((t) => t.progressStatus === 'completed');
+        setActiveRunnerTask(active);
+        setCompletedTasks(completed);
+        setTasksLoading(false);
+        setTasksError(null);
+      },
+      (error) => {
+        console.error('[RunnerWorkspaceModal] Failed to subscribe to runner tasks:', error);
+        setTasksError(error.message || 'Unable to load runner tasks from Firestore.');
+        setTasksLoading(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [isOpen, canAccessRunner, user?.uid]);
 
   if (!isOpen) return null;
+
+  if (!isAuthenticated || isPrototypeSession) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="runner-workspace-title"
+      >
+        <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-5 text-center relative">
+          <button
+            onClick={onClose}
+            aria-label="Close Runner Workspace"
+            className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div className="w-12 h-12 rounded-2xl bg-slate-900 text-emerald-400 flex items-center justify-center mx-auto">
+            <Bike className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h3 id="runner-workspace-title" className="text-lg font-extrabold text-slate-900 font-heading">
+              Runner Sign In Required
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Sign in with your TUMA runner account to check verification status, manage runner preferences, or accept tasks once approved.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            {onOpenAuthModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAuthModal('login', 'runner');
+                }}
+                className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Runner Sign In
+              </button>
+            )}
+            {onOpenApplyModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenApplyModal();
+                }}
+                className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                Apply as Runner
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!canAccessRunner) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="runner-workspace-title"
+      >
+        <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-5 text-center relative">
+          <button
+            onClick={onClose}
+            aria-label="Close Runner Workspace"
+            className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h3 id="runner-workspace-title" className="text-lg font-extrabold text-slate-900 font-heading">
+              Runner Account Required
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              You are currently signed in with a <strong className="uppercase">{authProfile?.role || 'non-runner'}</strong> account ({user?.email}). Switch to a verified Runner account to access the Runner Workspace.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await signOut();
+              if (onOpenAuthModal) {
+                onClose();
+                onOpenAuthModal('login', 'runner');
+              }
+            }}
+            className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out &amp; Sign In as Runner</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const totalEarnedMWK = completedTasks.reduce((sum, task) => sum + (task.earningsMWK || 0), 0);
+  const effectiveCityHub = authProfile?.cityHub || preferences.cityHub;
+  const effectiveTransport = authProfile?.transportMethod || preferences.transportType;
 
   const handleWorkingStatusChange = (status: RunnerWorkingStatus) => {
     const updated = RunnerPreferencesRegistry.setWorkingStatus(status);
@@ -182,123 +288,43 @@ export function RunnerWorkspaceModal({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user?.uid) return;
     setIsSaving(true);
+    setSaveSuccessMessage(null);
+    setSaveMessageIsError(false);
 
     try {
-      const publicDisplayName = draftProfile.publicDisplayName?.trim() || '';
+      const publicDisplayName = draftProfile.publicDisplayName.trim();
       if (!publicDisplayName) {
         throw new Error('Enter the display name customers should see.');
       }
-      const publicBio = draftProfile.publicBio?.trim() || '';
+      const publicBio = draftProfile.publicBio.trim();
       if (publicBio.length > 280) {
         throw new Error('Your public bio must be 280 characters or fewer.');
       }
-      const avatarUrl = normalizeAvatarUrl(draftProfile.avatarUrl || '');
+      const avatarUrl = normalizeAvatarUrl(draftProfile.avatarUrl);
 
-      if (isAuthenticated && user) {
-        await AuthService.updateUserProfile(user.uid, {
-          publicDisplayName,
-          publicBio,
-          avatarUrl,
-          cityHub: preferences.cityHub,
-          transportMethod: preferences.transportType,
-          language: draftProfile.language,
-        });
-        await refreshProfile();
-        setSaveSuccessMessage(
-          isPrototypeSession
-            ? 'Your runner profile was saved for this prototype session.'
-            : 'Your runner profile was saved to your TUMA account.'
-        );
-        setSaveMessageIsError(false);
-      } else {
-        const updated = AccountRegistry.saveRunnerProfile({
-          publicDisplayName,
-          publicBio,
-          avatarUrl,
-          language: draftProfile.language,
-        });
-        setProfile(updated);
-        setSaveSuccessMessage('Your preferences were saved for this prototype session only.');
-        setSaveMessageIsError(false);
-      }
+      await AuthService.updateUserProfile(user.uid, {
+        publicDisplayName,
+        publicBio,
+        avatarUrl,
+        cityHub: preferences.cityHub,
+        transportMethod: preferences.transportType,
+        language: draftProfile.language,
+      });
+      await refreshProfile();
+      setSaveSuccessMessage('Your runner profile was saved to your TUMA account.');
     } catch (err: unknown) {
       console.error('Failed to save runner profile:', err);
       setSaveSuccessMessage(err instanceof Error ? err.message : 'Could not save profile changes. Please try again.');
       setSaveMessageIsError(true);
     } finally {
       setIsSaving(false);
-      setTimeout(() => {
-        setSaveSuccessMessage(null);
-      }, 4000);
     }
   };
 
-  // Mock Active Task for the runner in demo
-  const activeRunnerTask: RunnerDashboardTask = {
-    id: 'TASK-LL-001',
-    title: 'Grocery shopping & fresh market produce delivery',
-    category: 'Shopping & Groceries',
-    cityHub: preferences.cityHub,
-    travelDistanceRange: 'short_trip',
-    travelDistanceLabel: 'Short trip (3 to 5 km)',
-    pickup: 'Area 3 Market, Lilongwe',
-    destination: 'Area 47 Sector 3, Lilongwe',
-    distanceKm: 4.5,
-    earningsMWK: 4000,
-    transparentFareBreakdown: {
-      baseServiceFee: 3000,
-      travelDistanceFee: 1500,
-      urgencyFee: 0,
-      complexityAdjustmentFee: 500,
-      serviceFeeTotal: 5000,
-      runnerEstimatedEarningsMWK: 4000,
-    },
-    time: 'Today, 10:30 AM',
-    urgency: 'Standard',
-    description: 'Purchase fresh market tomatoes, onions, spinach, and Irish potatoes from Area 3 market vendors.',
-    customerNote: 'Produce list attached in chat. Please request vendor receipts.',
-    hasItemBudget: true,
-    itemBudgetMWK: 15000,
-    progressStatus: 'accepted',
-  };
-
-  // Mock completed runner tasks
-  const completedDemoTasks = [
-    {
-      id: 'TASK-LL-005',
-      title: 'Immigration passport queue standing ticket counter',
-      category: 'Queue Standing',
-      date: 'Today, 08:30 AM',
-      city: 'Lilongwe',
-      distanceLabel: 'Same area (2 km)',
-      earningsMWK: 5500,
-      status: 'Completed',
-    },
-    {
-      id: 'TASK-BT-006',
-      title: 'Hardware materials & electrical fittings transfer',
-      category: 'Personal Errands',
-      date: 'Yesterday, 02:15 PM',
-      city: 'Blantyre',
-      distanceLabel: 'Medium trip (7 km)',
-      earningsMWK: 5200,
-      status: 'Completed',
-    },
-    {
-      id: 'TASK-BT-007',
-      title: 'Surprise celebration cake & flowers delivery',
-      category: 'Pickups & Deliveries',
-      date: 'Yesterday, 11:30 AM',
-      city: 'Blantyre',
-      distanceLabel: 'Short trip (4 km)',
-      earningsMWK: 4500,
-      status: 'Completed',
-    },
-  ];
-
   return (
-    <div 
+    <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto"
       role="dialog"
       aria-modal="true"
@@ -315,50 +341,31 @@ export function RunnerWorkspaceModal({
               <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider flex items-center space-x-1.5">
                 <span>My TUMA • Runner Workspace</span>
                 <span className="w-1 h-1 rounded-full bg-emerald-400" />
-                <span className={`font-mono text-[9px] px-1.5 py-0.5 rounded-sm ${isAuthenticated ? 'bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/40' : 'text-slate-400'}`}>
-                  {isAuthenticated ? 'FIREBASE AUTHENTICATED' : 'DEMO PREVIEW'}
+                <span className="font-mono text-[9px] px-1.5 py-0.5 rounded-sm bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/40">
+                  {isApprovedRunner ? 'APPROVED RUNNER' : 'VERIFICATION PENDING'}
                 </span>
               </div>
               <h3 id="runner-workspace-title" className="text-lg sm:text-xl font-extrabold text-white font-heading">
-                Welcome, {isAuthenticated ? (authProfile?.fullName || user?.displayName || profile.firstName) : (profile.firstName || 'Kondwani')}
+                Welcome, {authProfile?.fullName || user?.displayName || 'Runner'}
               </h3>
             </div>
           </div>
 
           <div className="flex items-center space-x-2">
-            {!isAuthenticated && onOpenAuthModal && (
-              <button
-                onClick={() => onOpenAuthModal('login', 'runner')}
-                className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                <span>Runner Sign In</span>
-              </button>
-            )}
-            {isAuthenticated && (
-              <button
-                onClick={async () => {
-                  try {
-                    await signOut();
-                  } catch (e) {
-                    console.error('Sign out error:', e);
-                  }
-                }}
-                className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-rose-900/60 hover:text-rose-200 text-slate-300 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
-                title="Sign out of TUMA"
-              >
-                <span>Sign Out</span>
-              </button>
-            )}
-            {onSwitchToCustomerWorkspace && (
-              <button
-                onClick={onSwitchToCustomerWorkspace}
-                className="hidden sm:inline-flex items-center space-x-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                title="Switch to Customer Workspace preview"
-              >
-                <User className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Customer Workspace</span>
-              </button>
-            )}
+            <button
+              onClick={async () => {
+                try {
+                  await signOut();
+                  onClose();
+                } catch (e) {
+                  console.error('Sign out error:', e);
+                }
+              }}
+              className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-rose-900/60 hover:text-rose-200 text-slate-300 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              title="Sign out of TUMA"
+            >
+              <span>Sign Out</span>
+            </button>
             <button
               onClick={onClose}
               aria-label="Close Runner Workspace"
@@ -370,29 +377,15 @@ export function RunnerWorkspaceModal({
         </div>
 
         {/* Notice Banner */}
-        <div className={`px-5 sm:px-6 py-2.5 border-b text-xs flex items-center justify-between ${
-          isAuthenticated && !isPrototypeSession
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-900' 
-            : 'bg-amber-500/10 border-amber-500/20 text-amber-900'
-        }`}>
+        <div className="px-5 sm:px-6 py-2.5 border-b text-xs flex items-center justify-between bg-emerald-50 border-emerald-200 text-emerald-900">
           <div className="flex items-center space-x-2">
-            {isAuthenticated && !isPrototypeSession ? (
-              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <Info className="w-4 h-4 text-amber-600 shrink-0" />
-            )}
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
             <span className="font-medium">
-              {isAuthenticated && !isPrototypeSession ? (
-                <span>Signed in as Runner (<strong>{user?.email}</strong>). Public profile and operational preference updates persist to Firestore.</span>
-              ) : isPrototypeSession ? (
-                <strong>Prototype runner profile. Changes are saved for this prototype session only.</strong>
-              ) : (
-                <strong>Profile and account information shown here is simulated for the TUMA prototype. Sign in to save across sessions.</strong>
-              )}
+              Signed in as Runner (<strong>{user?.email}</strong>). Profile and task updates sync directly with Firestore.
             </span>
           </div>
           <span className="text-[11px] font-mono hidden md:inline shrink-0">
-            {isAuthenticated && !isPrototypeSession ? 'Cloud Synced' : 'Session Only'}
+            Live Account
           </span>
         </div>
 
@@ -420,10 +413,10 @@ export function RunnerWorkspaceModal({
                     : 'bg-slate-500'
               }`} />
               <span>
-                {preferences.workingStatus === 'available' 
-                  ? 'Available for Errands' 
-                  : preferences.workingStatus === 'taking_break' 
-                    ? 'Taking a Break' 
+                {preferences.workingStatus === 'available'
+                  ? 'Available for Errands'
+                  : preferences.workingStatus === 'taking_break'
+                    ? 'Taking a Break'
                     : 'Offline'}
               </span>
             </span>
@@ -488,7 +481,7 @@ export function RunnerWorkspaceModal({
             }`}
           >
             <Package className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Active & Completed Tasks</span>
+            <span>Active &amp; Completed Tasks</span>
           </button>
           <button
             onClick={() => setActiveSection('earnings')}
@@ -499,7 +492,7 @@ export function RunnerWorkspaceModal({
             }`}
           >
             <Banknote className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Estimated MWK Earnings</span>
+            <span>MWK Earnings</span>
           </button>
           <button
             onClick={() => setActiveSection('preferences')}
@@ -510,7 +503,7 @@ export function RunnerWorkspaceModal({
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Preferences & Profile</span>
+            <span>Preferences &amp; Profile</span>
           </button>
         </div>
 
@@ -523,24 +516,47 @@ export function RunnerWorkspaceModal({
                 Runner Quick Actions
               </span>
               <h4 className="text-base sm:text-lg font-bold text-white mt-0.5 font-heading">
-                Explore simulated runner flows or adjust your settings
+                {isApprovedRunner
+                  ? 'Access live errand dispatch or promote your runner card'
+                  : 'Complete your runner verification to unlock live task dispatch'}
               </h4>
               <p className="text-xs text-slate-300 mt-0.5">
-                Connected to {preferences.cityHub} runner dispatch hub • {preferences.transportType}.
+                {effectiveCityHub} hub • {effectiveTransport}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-              <button
-                onClick={() => {
-                  onClose();
-                  onOpenRunnerDemo('available');
-                }}
-                className="flex-1 sm:flex-initial px-4 py-2.5 min-h-[42px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
-              >
-                <Package className="w-4 h-4" />
-                <span>View Tasks</span>
-              </button>
+              {isApprovedRunner ? (
+                <>
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onOpenRunnerPortal('available');
+                    }}
+                    className="flex-1 sm:flex-initial px-4 py-2.5 min-h-[42px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
+                  >
+                    <Package className="w-4 h-4" />
+                    <span>Open Runner Dispatch</span>
+                  </button>
+                  <button
+                    onClick={() => setIsPromoteModalOpen(true)}
+                    className="flex-1 sm:flex-initial px-4 py-2.5 min-h-[42px] bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>Promote Profile</span>
+                  </button>
+                </>
+              ) : (
+                onOpenApplyModal && (
+                  <button
+                    onClick={onOpenApplyModal}
+                    className="flex-1 sm:flex-initial px-4 py-2.5 min-h-[42px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>Complete Runner Onboarding</span>
+                  </button>
+                )
+              )}
               <button
                 onClick={onOpenPreferencesModal}
                 className="flex-1 sm:flex-initial px-4 py-2.5 min-h-[42px] bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 rounded-xl text-xs font-bold transition-all flex items-center justify-center space-x-1.5 cursor-pointer"
@@ -548,54 +564,62 @@ export function RunnerWorkspaceModal({
                 <SlidersHorizontal className="w-4 h-4 text-emerald-400" />
                 <span>Update Availability</span>
               </button>
-              <button
-                onClick={() => {
-                  onClose();
-                  onOpenRunnerDemo('earnings');
-                }}
-                className="px-3.5 py-2.5 min-h-[42px] bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-xl text-xs font-bold transition-all flex items-center justify-center space-x-1 cursor-pointer"
-              >
-                <Banknote className="w-4 h-4" />
-                <span>View Earnings</span>
-              </button>
             </div>
           </div>
+
+          {!isApprovedRunner && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 flex items-start gap-3">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold">Dispatch Locked Until Full Verification</div>
+                <p className="text-amber-900 leading-relaxed">
+                  You can review your verification progress and update your profile preferences here. Live customer tasks, errand claiming, and profile promotion unlock once contact verification, Didit National ID verification, and Operations approval are completed.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {tasksError && (
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{tasksError}</span>
+            </div>
+          )}
 
           {/* Section 1: Overview */}
           {activeSection === 'overview' && (
             <div className="space-y-6">
-              {/* Top Highlights Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    Today's Demo Earnings
+                    Verified Completed Earnings
                   </span>
                   <div className="text-xl font-extrabold text-slate-900 font-heading">
-                    {formatMWK(14800)}
+                    {formatMWK(totalEarnedMWK)}
                   </div>
                   <span className="text-[11px] text-emerald-700 font-medium block">
-                    3 errands completed today
+                    {completedTasks.length} completed {completedTasks.length === 1 ? 'errand' : 'errands'}
                   </span>
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    This Week (Simulation)
+                    Current Dispatch Status
                   </span>
                   <div className="text-xl font-extrabold text-slate-900 font-heading">
-                    {formatMWK(52400)}
+                    {activeRunnerTask ? '1 Active' : '0 Active'}
                   </div>
                   <span className="text-[11px] text-slate-500 font-medium block">
-                    8 total verified deliveries
+                    {tasksLoading ? 'Syncing with Firestore…' : 'Live task count'}
                   </span>
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    Assigned Hub & Travel
+                    Assigned Hub &amp; Travel
                   </span>
                   <div className="text-sm font-bold text-slate-900 truncate">
-                    {preferences.cityHub} • {preferences.transportType}
+                    {effectiveCityHub} • {effectiveTransport}
                   </div>
                   <span className="text-[11px] text-slate-500 font-medium block">
                     Range: Up to 10 km
@@ -610,65 +634,78 @@ export function RunnerWorkspaceModal({
                     <Clock className="w-4 h-4 text-emerald-600" />
                     <span>Active Task Summary</span>
                   </h4>
-                  <button
-                    onClick={() => {
-                      onClose();
-                      onOpenRunnerDemo('my_tasks');
-                    }}
-                    className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer flex items-center space-x-1"
-                  >
-                    <span>Manage in Runner Demo</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="p-5 rounded-2xl border-2 border-emerald-500/30 bg-emerald-50/20 space-y-3 shadow-xs">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 pb-2.5">
-                    <div className="flex items-center space-x-2">
-                      <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-md">
-                        {activeRunnerTask.id}
-                      </span>
-                      <span className="text-xs text-slate-700 font-bold">
-                        {activeRunnerTask.title}
-                      </span>
-                    </div>
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-600 text-white w-fit">
-                      Accepted • In Progress
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600">
-                    <div className="space-y-1">
-                      <div><strong>Pickup:</strong> {activeRunnerTask.pickup}</div>
-                      <div><strong>Destination:</strong> {activeRunnerTask.destination}</div>
-                      <div><strong>Category:</strong> {activeRunnerTask.category} ({activeRunnerTask.travelDistanceLabel})</div>
-                    </div>
-                    <div className="p-3 bg-white rounded-xl border border-slate-200 flex flex-col justify-between">
-                      <div className="flex items-center justify-between">
-                        <span className="text-slate-500">Estimated Runner Earnings:</span>
-                        <span className="text-sm font-extrabold text-emerald-800 font-heading">
-                          {formatMWK(activeRunnerTask.earningsMWK)}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-1">
-                        MWK net estimate — no payout % deducted
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-2 flex justify-end">
+                  {isApprovedRunner && (
                     <button
                       onClick={() => {
                         onClose();
-                        onOpenRunnerDemo('my_tasks');
+                        onOpenRunnerPortal('my_tasks');
                       }}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                      className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer flex items-center space-x-1"
                     >
-                      <span>Open Task Progress Steps</span>
-                      <ChevronRight className="w-4 h-4" />
+                      <span>Open Dispatch Portal</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
                     </button>
-                  </div>
+                  )}
                 </div>
+
+                {activeRunnerTask ? (
+                  <div className="p-5 rounded-2xl border-2 border-emerald-500/30 bg-emerald-50/20 space-y-3 shadow-xs">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 pb-2.5">
+                      <div className="flex items-center space-x-2">
+                        <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-md">
+                          {activeRunnerTask.referenceCode || activeRunnerTask.id}
+                        </span>
+                        <span className="text-xs text-slate-700 font-bold">
+                          {activeRunnerTask.title}
+                        </span>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-600 text-white w-fit capitalize">
+                        {(activeRunnerTask.progressStatus || 'accepted').replace(/_/g, ' ')}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-600">
+                      <div className="space-y-1">
+                        <div><strong>Pickup:</strong> {activeRunnerTask.pickup}</div>
+                        <div><strong>Destination:</strong> {activeRunnerTask.destination}</div>
+                        <div><strong>Category:</strong> {activeRunnerTask.category}</div>
+                      </div>
+                      <div className="p-3 bg-white rounded-xl border border-slate-200 flex flex-col justify-between">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-500">Runner Net Earnings:</span>
+                          <span className="text-sm font-extrabold text-emerald-800 font-heading">
+                            {formatMWK(activeRunnerTask.earningsMWK)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {isApprovedRunner && (
+                      <div className="pt-2 flex justify-end">
+                        <button
+                          onClick={() => {
+                            onClose();
+                            onOpenRunnerPortal('my_tasks');
+                          }}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                        >
+                          <span>Manage Active Errand</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-6 rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-center space-y-2">
+                    <Package className="w-8 h-8 text-slate-300 mx-auto" />
+                    <div className="text-xs font-bold text-slate-700">No active assigned errand</div>
+                    <p className="text-[11px] text-slate-500 max-w-md mx-auto">
+                      {isApprovedRunner
+                        ? 'Open Runner Dispatch to browse available errands in your city hub.'
+                        : 'Once your runner onboarding is approved, available customer errands will appear in Dispatch.'}
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Preferences Summary */}
@@ -689,11 +726,11 @@ export function RunnerWorkspaceModal({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100">
                     <div className="text-[10px] text-slate-400 font-bold uppercase">City Hub</div>
-                    <div className="font-bold text-slate-900 mt-0.5">{preferences.cityHub}</div>
+                    <div className="font-bold text-slate-900 mt-0.5">{effectiveCityHub}</div>
                   </div>
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100">
                     <div className="text-[10px] text-slate-400 font-bold uppercase">Transport Type</div>
-                    <div className="font-bold text-slate-900 mt-0.5">{preferences.transportType}</div>
+                    <div className="font-bold text-slate-900 mt-0.5">{effectiveTransport}</div>
                   </div>
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100">
                     <div className="text-[10px] text-slate-400 font-bold uppercase">Max Travel Range</div>
@@ -704,109 +741,113 @@ export function RunnerWorkspaceModal({
                     <div className="font-bold text-slate-900 mt-0.5">{preferences.taskTypes.length} categories</div>
                   </div>
                 </div>
-
-                <div className="p-3.5 rounded-2xl bg-white border border-slate-200 flex items-center justify-between">
-                  <div className="text-xs text-slate-600">
-                    Fine-tune your working times, preferred zones (e.g. Capital Hill, Sunnyside), and task types.
-                  </div>
-                  <button
-                    onClick={onOpenPreferencesModal}
-                    className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-bold transition-colors cursor-pointer shrink-0 ml-2"
-                  >
-                    Open Availability Controls
-                  </button>
-                </div>
               </div>
             </div>
           )}
 
-          {/* Section 2: Tasks (Active and Recent Completed) */}
+          {/* Section 2: Tasks (Active and Completed) */}
           {activeSection === 'tasks' && (
             <div className="space-y-6">
-              {/* Active Task */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                     Current Active Errand
                   </h4>
-                  <button
-                    onClick={() => {
-                      onClose();
-                      onOpenRunnerDemo('available');
-                    }}
-                    className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    Browse available errands feed
-                  </button>
-                </div>
-
-                <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-md">
-                      {activeRunnerTask.id}
-                    </span>
-                    <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
-                      Accepted • In progress
-                    </span>
-                  </div>
-
-                  <h5 className="text-sm font-bold text-slate-900">{activeRunnerTask.title}</h5>
-                  <p className="text-xs text-slate-500">{activeRunnerTask.description}</p>
-
-                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-                    <div>
-                      <span className="text-slate-400 block text-[10px]">Estimated Earnings:</span>
-                      <span className="text-base font-extrabold text-slate-900 font-heading">
-                        {formatMWK(activeRunnerTask.earningsMWK)}
-                      </span>
-                    </div>
-
+                  {isApprovedRunner && (
                     <button
                       onClick={() => {
                         onClose();
-                        onOpenRunnerDemo('my_tasks');
+                        onOpenRunnerPortal('available');
                       }}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition-colors flex items-center space-x-1 cursor-pointer"
+                      className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
                     >
-                      <span>Advance Task in Runner Demo</span>
-                      <ChevronRight className="w-4 h-4" />
+                      Browse available errands feed
                     </button>
-                  </div>
+                  )}
                 </div>
-              </div>
 
-              {/* Recent Completed Tasks */}
-              <div className="space-y-3">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Recent Completed Demo Deliveries
-                </h4>
+                {activeRunnerTask ? (
+                  <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-md">
+                        {activeRunnerTask.referenceCode || activeRunnerTask.id}
+                      </span>
+                      <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full capitalize">
+                        {(activeRunnerTask.progressStatus || 'accepted').replace(/_/g, ' ')}
+                      </span>
+                    </div>
 
-                <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden bg-white">
-                  {completedDemoTasks.map((task) => (
-                    <div key={task.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 transition-colors">
-                      <div className="space-y-1">
-                        <div className="flex items-center space-x-2">
-                          <span className="font-mono text-xs font-bold text-slate-500">{task.id}</span>
-                          <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
-                            {task.status}
-                          </span>
-                          <span className="text-xs text-slate-400">• {task.category}</span>
-                        </div>
-                        <div className="text-xs font-bold text-slate-900">{task.title}</div>
-                        <div className="text-[11px] text-slate-400">
-                          {task.date} • {task.city} • {task.distanceLabel}
-                        </div>
-                      </div>
+                    <h5 className="text-sm font-bold text-slate-900">{activeRunnerTask.title}</h5>
+                    <p className="text-xs text-slate-500">{activeRunnerTask.description}</p>
 
-                      <div className="sm:text-right">
-                        <span className="text-xs text-slate-400 block">Runner Earned:</span>
-                        <span className="text-sm font-extrabold text-slate-900 font-heading">
-                          {formatMWK(task.earningsMWK)}
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                      <div>
+                        <span className="text-slate-400 block text-[10px]">Runner Earnings:</span>
+                        <span className="text-base font-extrabold text-slate-900 font-heading">
+                          {formatMWK(activeRunnerTask.earningsMWK)}
                         </span>
                       </div>
+
+                      {isApprovedRunner && (
+                        <button
+                          onClick={() => {
+                            onClose();
+                            onOpenRunnerPortal('my_tasks');
+                          }}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition-colors flex items-center space-x-1 cursor-pointer"
+                        >
+                          <span>Advance Active Task</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
-                  ))}
-                </div>
+                  </div>
+                ) : (
+                  <div className="p-6 text-center rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-xs text-slate-500">
+                    You do not have an active errand assigned right now.
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Completed Deliveries ({completedTasks.length})
+                </h4>
+
+                {completedTasks.length === 0 ? (
+                  <div className="p-6 text-center rounded-2xl border border-slate-200 bg-white text-xs text-slate-500">
+                    No completed deliveries recorded yet on your runner account.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden bg-white">
+                    {completedTasks.map((task) => (
+                      <div key={task.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 transition-colors">
+                        <div className="space-y-1">
+                          <div className="flex items-center space-x-2">
+                            <span className="font-mono text-xs font-bold text-slate-500">
+                              {task.referenceCode || task.id}
+                            </span>
+                            <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-full">
+                              Completed
+                            </span>
+                            <span className="text-xs text-slate-400">• {task.category}</span>
+                          </div>
+                          <div className="text-xs font-bold text-slate-900">{task.title}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {task.completedAt || task.time} • {task.cityHub}
+                          </div>
+                        </div>
+
+                        <div className="sm:text-right">
+                          <span className="text-xs text-slate-400 block">Runner Earned:</span>
+                          <span className="text-sm font-extrabold text-slate-900 font-heading">
+                            {formatMWK(task.earningsMWK)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -817,62 +858,63 @@ export function RunnerWorkspaceModal({
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 text-xs text-slate-600">
                 <div className="font-bold text-slate-900 flex items-center space-x-1.5">
                   <Banknote className="w-4 h-4 text-emerald-600" />
-                  <span>Transparent Runner Earnings (MWK)</span>
+                  <span>Verified Runner Earnings (MWK)</span>
                 </div>
                 <p>
-                  TUMA displays transparent earnings in Malawi Kwacha. No platform commission percentages, cuts, or payout deductions are shown on the runner display.
+                  TUMA calculates earnings directly from your verified completed tasks in Firestore.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="p-5 rounded-2xl border border-slate-200 bg-white space-y-2">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    Today’s Estimated Earnings
+                    Total Earned (Completed Tasks)
                   </span>
                   <div className="text-2xl font-extrabold text-slate-900 font-heading">
-                    {formatMWK(14800)}
+                    {formatMWK(totalEarnedMWK)}
                   </div>
                   <div className="text-xs text-slate-500">
-                    Based on 3 completed errands in {preferences.cityHub}.
+                    Across {completedTasks.length} completed {completedTasks.length === 1 ? 'errand' : 'errands'} in {effectiveCityHub}.
                   </div>
                 </div>
 
                 <div className="p-5 rounded-2xl border border-slate-200 bg-white space-y-2">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    Weekly Total (Demo)
+                    Promotion Status
                   </span>
-                  <div className="text-2xl font-extrabold text-slate-900 font-heading">
-                    {formatMWK(52400)}
+                  <div className="text-lg font-extrabold text-slate-900 font-heading">
+                    {authProfile?.isPromoted ? 'Promoted Runner' : 'Standard Listing'}
                   </div>
-                  <div className="text-xs text-slate-500">
-                    8 total verified errand handovers completed.
-                  </div>
+                  {isApprovedRunner ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsPromoteModalOpen(true)}
+                      className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      Boost your profile visibility →
+                    </button>
+                  ) : (
+                    <span className="text-xs text-slate-500 block">
+                      Promotion unlocks after runner approval.
+                    </span>
+                  )}
                 </div>
               </div>
 
-              {/* Safety & Earnings Safeguard Disclaimer */}
-              <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-900 space-y-1.5">
-                <div className="font-bold flex items-center space-x-1.5 text-amber-950">
-                  <ShieldCheck className="w-4 h-4 text-amber-700" />
-                  <span>Important Prototype Notice</span>
+              {isApprovedRunner && (
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onOpenRunnerPortal('earnings');
+                    }}
+                    className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-emerald-400 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer"
+                  >
+                    <span>Open Detailed Earnings Breakdown</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
                 </div>
-                <p className="leading-relaxed">
-                  Estimated demo earnings are simulation figures for the TUMA prototype. TUMA does not promise specific earnings or guarantee errand volume. Real runner payouts will be disbursed directly in MWK through verified mobile money or bank transfers upon commercial launch.
-                </p>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  onClick={() => {
-                    onClose();
-                    onOpenRunnerDemo('earnings');
-                  }}
-                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-emerald-400 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer"
-                >
-                  <span>Open Detailed Earnings in Runner Demo</span>
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
+              )}
             </div>
           )}
 
@@ -907,7 +949,6 @@ export function RunnerWorkspaceModal({
 
               <form onSubmit={handleSaveProfile} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* Legal Full Name (Locked) */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-700">
                       Legal Full Name (Locked for ID Verification)
@@ -915,15 +956,14 @@ export function RunnerWorkspaceModal({
                     <input
                       type="text"
                       disabled
-                      value={authProfile?.fullName || 'Verified Runner'}
+                      value={authProfile?.fullName || user?.displayName || 'Runner'}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs text-slate-500 bg-slate-100 cursor-not-allowed font-medium"
                     />
                     <span className="text-[10px] text-amber-700 font-bold block">
-                      Legal full name cannot be changed in your dashboard. Admin approval strictly requires name matching your National ID / Didit verification.
+                      Legal full name is matched to your National ID / Didit verification record.
                     </span>
                   </div>
 
-                  {/* Public display name */}
                   <div className="space-y-1.5">
                     <label htmlFor="runner-public-display-name" className="text-xs font-bold text-slate-700">
                       Public Display Name
@@ -931,26 +971,22 @@ export function RunnerWorkspaceModal({
                     <input
                       id="runner-public-display-name"
                       type="text"
-                      value={draftProfile.publicDisplayName || ''}
+                      value={draftProfile.publicDisplayName}
                       onChange={(e) => setDraftProfile({ ...draftProfile, publicDisplayName: e.target.value })}
-                      placeholder="e.g. Kondwani K."
+                      placeholder="Display name shown to customers"
                       maxLength={50}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 bg-white"
                       required
                     />
-                    <span className="text-[10px] text-slate-400">
-                      This name appears in runner directories and task profiles.
-                    </span>
                   </div>
 
-                  {/* Public bio */}
                   <div className="space-y-1.5">
                     <label htmlFor="runner-public-bio" className="text-xs font-bold text-slate-700">
                       Short Bio
                     </label>
                     <textarea
                       id="runner-public-bio"
-                      value={draftProfile.publicBio || ''}
+                      value={draftProfile.publicBio}
                       onChange={(e) => setDraftProfile({ ...draftProfile, publicBio: e.target.value })}
                       placeholder="Tell customers a little about your experience."
                       maxLength={280}
@@ -958,11 +994,10 @@ export function RunnerWorkspaceModal({
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 bg-white resize-y"
                     />
                     <span className="text-[10px] text-slate-400">
-                      {(draftProfile.publicBio || '').length}/280 characters.
+                      {draftProfile.publicBio.length}/280 characters.
                     </span>
                   </div>
 
-                  {/* Optional avatar URL */}
                   <div className="space-y-1.5">
                     <label htmlFor="runner-avatar-url" className="text-xs font-bold text-slate-700">
                       Profile Photo URL (Optional)
@@ -970,7 +1005,7 @@ export function RunnerWorkspaceModal({
                     <input
                       id="runner-avatar-url"
                       type="url"
-                      value={draftProfile.avatarUrl || ''}
+                      value={draftProfile.avatarUrl}
                       onChange={(e) => setDraftProfile({ ...draftProfile, avatarUrl: e.target.value })}
                       placeholder="https://example.com/photo.jpg"
                       maxLength={2048}
@@ -981,7 +1016,6 @@ export function RunnerWorkspaceModal({
                     </span>
                   </div>
 
-                  {/* Language */}
                   <div className="space-y-1.5">
                     <label htmlFor="runner-language" className="text-xs font-bold text-slate-700">
                       Language Preference
@@ -995,49 +1029,22 @@ export function RunnerWorkspaceModal({
                       <option value="English">English</option>
                       <option value="Chichewa">Chichewa</option>
                     </select>
-                    <span className="text-[10px] text-slate-400">
-                      Interface and task brief language.
-                    </span>
                   </div>
 
-                  {/* Current Transport */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-700">
-                      Transport Mode
+                      Transport Mode &amp; City Hub
                     </label>
                     <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 font-medium flex items-center justify-between">
-                      <span>{preferences.transportType}</span>
+                      <span>{effectiveCityHub} • {effectiveTransport}</span>
                       <button
                         type="button"
                         onClick={onOpenPreferencesModal}
-                        className="text-emerald-700 font-bold hover:underline"
+                        className="text-emerald-700 font-bold hover:underline cursor-pointer"
                       >
                         Change
                       </button>
                     </div>
-                    <span className="text-[10px] text-slate-400">
-                      Configured in Availability & Preferences.
-                    </span>
-                  </div>
-
-                  {/* Current City Hub */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700">
-                      Assigned City Hub
-                    </label>
-                    <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 font-medium flex items-center justify-between">
-                      <span>{preferences.cityHub}</span>
-                      <button
-                        type="button"
-                        onClick={onOpenPreferencesModal}
-                        className="text-emerald-700 font-bold hover:underline"
-                      >
-                        Change
-                      </button>
-                    </div>
-                    <span className="text-[10px] text-slate-400">
-                      Configured in Availability & Preferences.
-                    </span>
                   </div>
                 </div>
 
@@ -1048,7 +1055,7 @@ export function RunnerWorkspaceModal({
                     className="text-xs font-bold text-slate-700 hover:text-emerald-700 flex items-center space-x-1 cursor-pointer"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>Open Full Availability & Preferences Controls</span>
+                    <span>Open Full Availability &amp; Preferences Controls</span>
                   </button>
 
                   <button
@@ -1057,7 +1064,7 @@ export function RunnerWorkspaceModal({
                     className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center space-x-1.5"
                   >
                     <Check className="w-4 h-4" />
-                    <span>{isSaving ? 'Saving...' : isAuthenticated ? 'Save Account Profile' : 'Save demo profile'}</span>
+                    <span>{isSaving ? 'Saving...' : 'Save Account Profile'}</span>
                   </button>
                 </div>
               </form>
@@ -1069,28 +1076,25 @@ export function RunnerWorkspaceModal({
         <div className="px-5 sm:px-6 py-3 border-t border-slate-100 bg-slate-50 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <div className="flex items-center space-x-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>TUMA V0.1 — Runner Account Experience Prototype</span>
+            <span>TUMA Runner Workspace</span>
           </div>
 
-          <div className="flex items-center space-x-3">
-            {onSwitchToCustomerWorkspace && (
-              <button
-                onClick={onSwitchToCustomerWorkspace}
-                className="text-xs font-bold text-slate-700 hover:text-emerald-700 cursor-pointer flex items-center space-x-1"
-              >
-                <span>Switch to Customer Workspace</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-            <button
-              onClick={onClose}
-              className="px-3.5 py-1.5 bg-white hover:bg-slate-200 border border-slate-200 rounded-lg text-slate-700 font-bold transition-colors cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
+          <button
+            onClick={onClose}
+            className="px-3.5 py-1.5 bg-white hover:bg-slate-200 border border-slate-200 rounded-lg text-slate-700 font-bold transition-colors cursor-pointer"
+          >
+            Close
+          </button>
         </div>
       </div>
+
+      <RunnerPromoteModal
+        isOpen={isPromoteModalOpen}
+        onClose={() => setIsPromoteModalOpen(false)}
+        runnerName={authProfile?.publicDisplayName || authProfile?.fullName || user?.displayName || 'TUMA Runner'}
+        runnerEmail={authProfile?.email || user?.email || undefined}
+        runnerPhone={authProfile?.phoneNumber}
+      />
     </div>
   );
 }

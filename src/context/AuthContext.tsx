@@ -1,12 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
 import { User as FirebaseUser, onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../lib/firebase';
+import { isDemoModeAllowed } from '../lib/workspaceAccess';
 import { AuthService, StoredAuthSession } from '../services/auth.service';
 import { UserProfile, UserRole } from '../types';
 
 /**
  * A signed-in user is either a real Firebase user or a locally
- * stored prototype/demo session exposed with the same user-shaped fields.
+ * stored dev/test preview session exposed with the same user-shaped fields.
  */
 export type DemoSessionUser = Pick<FirebaseUser, 'uid' | 'email' | 'displayName'> & {
   emailVerified: true;
@@ -35,6 +36,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<TumaUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const demoAllowed = isDemoModeAllowed();
 
   const isMountedRef = React.useRef(true);
   useEffect(() => {
@@ -44,7 +46,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     };
   }, []);
 
-  // Sync state between Firebase and local storage demo session
+  // Sync state between Firebase and local storage preview session (dev/test only)
   const syncSession = async () => {
     if (auth.currentUser) {
       if (isMountedRef.current) setUser(auth.currentUser);
@@ -58,7 +60,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       return;
     }
 
-    const demo = AuthService.getStoredDemoSession();
+    const demo = demoAllowed ? AuthService.getStoredDemoSession() : null;
+    if (!demoAllowed) {
+      AuthService.clearDemoSession();
+    }
     if (!isMountedRef.current) return;
     if (demo) {
       setUser({
@@ -78,16 +83,19 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   useEffect(() => {
     let isMounted = true;
 
-    // Check initial stored demo session if Firebase takes time to report
-    const initialDemo = AuthService.getStoredDemoSession();
-    if (initialDemo) {
-      setUser({
-        uid: initialDemo.uid,
-        email: initialDemo.email,
-        displayName: initialDemo.displayName,
-        emailVerified: true,
-      });
-      setProfile(initialDemo.profile);
+    if (!demoAllowed) {
+      AuthService.clearDemoSession();
+    } else {
+      const initialDemo = AuthService.getStoredDemoSession();
+      if (initialDemo) {
+        setUser({
+          uid: initialDemo.uid,
+          email: initialDemo.email,
+          displayName: initialDemo.displayName,
+          emailVerified: true,
+        });
+        setProfile(initialDemo.profile);
+      }
     }
 
     // Subscribe to Firebase Auth state observer
@@ -108,8 +116,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           }
         }
       } else {
-        // If Firebase user is not logged in, check if a demo session is active
-        const demo = AuthService.getStoredDemoSession();
+        const demo = demoAllowed ? AuthService.getStoredDemoSession() : null;
         if (demo) {
           setUser({
             uid: demo.uid,
@@ -144,7 +151,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       window.removeEventListener('tuma_auth_changed', handleStorageChange);
       window.removeEventListener('storage', handleStorageChange);
     };
-  }, []);
+  }, [demoAllowed]);
 
   const refreshProfile = useCallback(async () => {
     if (auth.currentUser) {
@@ -154,15 +161,17 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       } catch (error) {
         console.error('[AuthContext] Error refreshing user profile:', error);
       }
-    } else {
+    } else if (demoAllowed) {
       const demo = AuthService.getStoredDemoSession();
       if (demo) {
         setProfile(demo.profile);
       } else {
         setProfile(null);
       }
+    } else {
+      setProfile(null);
     }
-  }, []);
+  }, [demoAllowed]);
 
   const handleSignOut = async () => {
     await AuthService.signOut();
@@ -181,7 +190,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     return result.profile;
   };
 
-  const isPrototype = !!(user && String(user.uid || '').startsWith('demo-'));
+  const isPrototype = Boolean(demoAllowed && user && String(user.uid || '').startsWith('demo-'));
 
   const value: AuthContextType = {
     user,

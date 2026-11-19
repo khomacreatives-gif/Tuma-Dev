@@ -127,7 +127,7 @@ export function UpfrontServiceFeeEstimateCard({
                   <span>Separate Item Budget:</span>
                 </div>
                 <div className="text-[10px] text-slate-400">
-                  Approved for purchases only — kept separate from service fee. No payment or reimbursement is processed in this TUMA prototype.
+                  Approved for item purchases only — kept separate from the TUMA service fee.
                 </div>
               </div>
               <span className="font-mono font-extrabold text-emerald-300 text-sm">
@@ -142,7 +142,7 @@ export function UpfrontServiceFeeEstimateCard({
       <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700/60 flex items-start space-x-2 text-[11px] text-slate-300 leading-relaxed">
         <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
         <span>
-          <strong>Note:</strong> This is a prototype estimate. It updates only if you change your task details. No payment or reimbursement is processed in this TUMA prototype.
+          <strong>Note:</strong> This upfront fare breakdown updates dynamically if you adjust your task route, distance, or urgency before submitting.
         </span>
       </div>
 

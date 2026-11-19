@@ -15,7 +15,6 @@ interface HeroSectionProps {
   onOpenHireModal: (category?: TaskCategory) => void;
   onOpenApplyModal: () => void;
   onOpenEstimatorModal?: () => void;
-  onOpenRunnerDemo?: () => void;
   onOpenTrackModal?: () => void;
   onOpenHowItWorks?: () => void;
 }

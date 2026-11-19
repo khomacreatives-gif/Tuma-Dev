@@ -1,29 +1,28 @@
 import React from 'react';
-import { 
-  X, 
-  User, 
-  Bike, 
-  ArrowRight, 
-  ShieldCheck, 
-  Info, 
-  Sparkles,
-  MapPin,
-  Clock,
-  Banknote,
+import {
+  X,
+  User,
+  Bike,
+  ArrowRight,
+  ShieldCheck,
+  Lock,
+  LogIn,
+  LogOut,
   CheckCircle2,
-  LogIn
 } from 'lucide-react';
-import { BRAND } from '../../data/tumaData';
 import { useAuth } from '../../context/AuthContext';
+import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
+import { isApprovedActiveRunner } from '../../lib/workspaceAccess';
 
 interface WorkspaceChoiceModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectCustomer: () => void;
   onSelectRunner: () => void;
+  onOpenAdminPortal?: () => void;
   onOpenHireModal?: () => void;
   onOpenApplyModal?: () => void;
-  onOpenAuthModal?: (mode?: 'login' | 'register') => void;
+  onOpenAuthModal?: (mode?: 'login' | 'register', role?: 'customer' | 'runner') => void;
 }
 
 export function WorkspaceChoiceModal({
@@ -31,217 +30,223 @@ export function WorkspaceChoiceModal({
   onClose,
   onSelectCustomer,
   onSelectRunner,
+  onOpenAdminPortal,
   onOpenHireModal,
   onOpenApplyModal,
   onOpenAuthModal,
 }: WorkspaceChoiceModalProps) {
-  const { user, profile, isAuthenticated } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, signOut } = useAuth();
 
   if (!isOpen) return null;
 
+  const isRealAccount = isAuthenticated && !isPrototypeSession && Boolean(profile);
+  const isAdmin = isRealAccount && isActiveOpsAdminProfile(profile);
+  const isCustomer = isRealAccount && profile?.role === 'customer';
+  const isRunner = isRealAccount && profile?.role === 'runner';
+  const runnerApproved = isRunner && isApprovedActiveRunner(profile);
+
   return (
-    <div 
+    <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="workspace-choice-title"
     >
-      <div className="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
-        {/* Header */}
+      <div className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-150">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
           <div className="flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs">
-              <Sparkles className="w-4 h-4 text-emerald-700" />
+            <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center">
+              <ShieldCheck className="w-4 h-4 text-emerald-700" />
             </div>
             <div>
               <div className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider">
-                My TUMA • Account Experience Preview
+                My TUMA Account
               </div>
               <h3 id="workspace-choice-title" className="text-lg font-extrabold text-slate-900 font-heading">
-                Choose your TUMA workspace
+                {isRealAccount ? 'Your Dedicated TUMA Workspace' : 'Sign In Required'}
               </h3>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            aria-label="Close choice modal"
+            aria-label="Close workspace dialog"
             className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-200 rounded-full transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Prototype / Auth Status Notice */}
-        <div className={`px-6 py-2.5 border-b text-xs flex items-center justify-between ${
-          isAuthenticated 
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-900' 
-            : 'bg-amber-500/10 border-amber-500/20 text-amber-900'
-        }`}>
-          <div className="flex items-center space-x-2">
-            {isAuthenticated ? (
-              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <Info className="w-4 h-4 text-amber-600 shrink-0" />
-            )}
-            <span className="font-medium">
-              {isAuthenticated ? (
-                <span>Signed in as <strong>{user?.email}</strong> ({profile?.role || 'user'}). Workspace selections are bound to your account.</span>
-              ) : (
-                <span>Profile information is simulated for the prototype session. Sign in to link your real TUMA account.</span>
-              )}
-            </span>
-          </div>
-          {!isAuthenticated && onOpenAuthModal && (
-            <button
-              onClick={() => {
-                onClose();
-                onOpenAuthModal('login');
-              }}
-              className="text-emerald-700 font-bold hover:underline shrink-0 text-xs flex items-center space-x-1"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Sign In</span>
-            </button>
-          )}
-        </div>
-
-        {/* Modal Body */}
         <div className="p-6 space-y-5">
-          <div className="p-3.5 bg-emerald-50/80 border border-emerald-100 rounded-2xl text-xs text-emerald-900 leading-relaxed">
-            <p className="font-semibold text-emerald-950">
-              This is a preview of future account features. Use the existing Hire a Runner and Become a Runner flows to explore the current prototype.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Option 1: Customer Workspace */}
-            <button
-              onClick={() => {
-                onClose();
-                onSelectCustomer();
-              }}
-              className="group text-left p-5 rounded-2xl border-2 border-slate-200 hover:border-emerald-600 bg-white hover:bg-emerald-50/40 transition-all duration-200 shadow-xs hover:shadow-md flex flex-col justify-between cursor-pointer space-y-4"
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 group-hover:bg-emerald-600 group-hover:text-white text-emerald-800 flex items-center justify-center transition-colors">
-                    <User className="w-5 h-5" />
-                  </div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 group-hover:bg-emerald-100 group-hover:text-emerald-800">
-                    Customer
-                  </span>
-                </div>
-
-                <div>
-                  <h4 className="text-base font-extrabold text-slate-900 group-hover:text-emerald-950">
-                    Customer workspace
-                  </h4>
-                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    Explore errand requests, simulated task tracking in this prototype session, saved location preferences, and feedback history.
-                  </p>
-                </div>
-
-                <div className="space-y-1.5 pt-1 text-[11px] text-slate-600">
-                  <div className="flex items-center space-x-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Greeting: Thandiwe</span>
-                  </div>
-                  <div className="flex items-center space-x-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Lilongwe & Blantyre hubs</span>
-                  </div>
-                  <div className="flex items-center space-x-1.5">
-                    <Banknote className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Mobile Money preferences</span>
-                  </div>
-                </div>
+          {!isRealAccount ? (
+            <div className="space-y-4 text-center py-2">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
               </div>
-
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs font-bold text-emerald-700 group-hover:text-emerald-800">
-                <span>Enter Customer Workspace</span>
-                <ArrowRight className="w-4 h-4 transform group-hover:translate-x-1 transition-transform" />
+              <div className="space-y-1">
+                <h4 className="text-base font-extrabold text-slate-900">
+                  Access your Customer or Runner account
+                </h4>
+                <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                  Workspaces are separated by account role. Sign in to view your tasks, errands, or runner application progress.
+                </p>
               </div>
-            </button>
-
-            {/* Option 2: Runner Workspace */}
-            <button
-              onClick={() => {
-                onClose();
-                onSelectRunner();
-              }}
-              className="group text-left p-5 rounded-2xl border-2 border-slate-200 hover:border-slate-800 bg-white hover:bg-slate-50 transition-all duration-200 shadow-xs hover:shadow-md flex flex-col justify-between cursor-pointer space-y-4"
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="w-11 h-11 rounded-2xl bg-slate-900 group-hover:bg-emerald-600 text-emerald-400 group-hover:text-white flex items-center justify-center transition-colors">
-                    <Bike className="w-5 h-5" />
-                  </div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 group-hover:bg-slate-900 group-hover:text-emerald-300">
-                    Runner
-                  </span>
+              {onOpenAuthModal && (
+                <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAuthModal('login', 'customer');
+                    }}
+                    className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-2 cursor-pointer shadow-xs"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>Sign In</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAuthModal('register', 'customer');
+                    }}
+                    className="px-6 py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Create Customer Account
+                  </button>
                 </div>
-
-                <div>
-                  <h4 className="text-base font-extrabold text-slate-900 group-hover:text-slate-950">
-                    Runner workspace
-                  </h4>
-                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    View runner availability status, accepted tasks, completed errands, and estimated demo earnings.
-                  </p>
-                </div>
-
-                <div className="space-y-1.5 pt-1 text-[11px] text-slate-600">
-                  <div className="flex items-center space-x-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Greeting: Kondwani</span>
-                  </div>
-                  <div className="flex items-center space-x-1.5">
-                    <Clock className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Available / On break / Offline</span>
-                  </div>
-                  <div className="flex items-center space-x-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Estimated MWK earnings</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs font-bold text-slate-800 group-hover:text-emerald-700">
-                <span>Enter Runner Workspace</span>
-                <ArrowRight className="w-4 h-4 transform group-hover:translate-x-1 transition-transform" />
-              </div>
-            </button>
-          </div>
-
-          {/* Direct Actions Footer Note */}
-          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-            <span>Looking for immediate task flows?</span>
-            <div className="flex items-center space-x-2">
-              {onOpenHireModal && (
-                <button
-                  onClick={() => {
-                    onClose();
-                    onOpenHireModal();
-                  }}
-                  className="font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
-                >
-                  Hire a Runner
-                </button>
-              )}
-              {onOpenHireModal && onOpenApplyModal && <span>•</span>}
-              {onOpenApplyModal && (
-                <button
-                  onClick={() => {
-                    onClose();
-                    onOpenApplyModal();
-                  }}
-                  className="font-bold text-slate-700 hover:text-slate-900 hover:underline cursor-pointer"
-                >
-                  Become a Runner
-                </button>
               )}
             </div>
-          </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-extrabold">{profile?.fullName || user?.displayName || 'TUMA User'}</div>
+                  <div className="text-[11px] text-emerald-800">{profile?.email || user?.email}</div>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-white text-emerald-800 font-bold text-[10px] uppercase border border-emerald-200">
+                  {profile?.role?.replace(/_/g, ' ')}
+                </span>
+              </div>
+
+              {isCustomer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSelectCustomer();
+                  }}
+                  className="w-full text-left p-5 rounded-2xl border-2 border-emerald-600 bg-emerald-50/40 hover:bg-emerald-50 transition-all flex items-center justify-between cursor-pointer"
+                >
+                  <div className="flex items-start space-x-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                      <User className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-base font-extrabold text-slate-900">Customer Workspace</h4>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Manage your errand requests, track active deliveries, and browse verified TUMA runners.
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-5 h-5 text-emerald-700 shrink-0" />
+                </button>
+              )}
+
+              {isRunner && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onSelectRunner();
+                  }}
+                  className="w-full text-left p-5 rounded-2xl border-2 border-slate-900 bg-slate-50 hover:bg-slate-100 transition-all flex items-center justify-between cursor-pointer"
+                >
+                  <div className="flex items-start space-x-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0">
+                      <Bike className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center space-x-2">
+                        <h4 className="text-base font-extrabold text-slate-900">Runner Workspace</h4>
+                        {runnerApproved && (
+                          <span className="inline-flex items-center space-x-1 text-[10px] font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Approved</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        {runnerApproved
+                          ? 'View assigned tasks, manage availability preferences, and track MWK earnings.'
+                          : 'Track your application & Didit identity verification progress.'}
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-5 h-5 text-slate-800 shrink-0" />
+                </button>
+              )}
+
+              {isAdmin && onOpenAdminPortal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAdminPortal();
+                  }}
+                  className="w-full text-left p-5 rounded-2xl border-2 border-slate-900 bg-slate-900 text-white hover:bg-slate-800 transition-all flex items-center justify-between cursor-pointer"
+                >
+                  <div>
+                    <h4 className="text-base font-extrabold">Operations &amp; Admin Console</h4>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      Open TUMA Operations, runner approvals, and online provider review tools.
+                    </p>
+                  </div>
+                  <ArrowRight className="w-5 h-5 text-emerald-400 shrink-0" />
+                </button>
+              )}
+
+              <div className="pt-2 flex items-center justify-between border-t border-slate-100 text-xs">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await signOut();
+                    onClose();
+                  }}
+                  className="text-rose-700 hover:underline font-bold flex items-center space-x-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+                <div className="flex items-center space-x-3">
+                  {isCustomer && onOpenHireModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenHireModal();
+                      }}
+                      className="font-bold text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      New Errand Request
+                    </button>
+                  )}
+                  {isRunner && !runnerApproved && onOpenApplyModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenApplyModal();
+                      }}
+                      className="font-bold text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      Open Runner Application
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -134,7 +134,7 @@ export function UpdatesCentreView({
               {role === 'customer'
                 ? 'Session activity feed for your errand requests'
                 : role === 'runner'
-                ? 'Simulated order dispatch & preferences notices for current prototype session'
+                ? 'Order dispatch & preferences notices for your current session'
                 : 'Internal activity log for customer requests, runners, and support'}
             </p>
           </div>
@@ -235,7 +235,7 @@ export function UpdatesCentreView({
             <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
               <Bell className="w-5 h-5" />
             </div>
-            <h5 className="text-sm font-bold text-slate-700">No new demo updates</h5>
+            <h5 className="text-sm font-bold text-slate-700">No new updates</h5>
             <p className="text-xs text-slate-500 max-w-sm mx-auto">
               {filterTaskRef
                 ? `No updates recorded for task ${filterTaskRef}. New status changes will appear here.`
@@ -355,10 +355,10 @@ export function UpdatesCentreView({
 
             <div className="text-center space-y-1.5">
               <h4 className="text-base font-bold text-slate-900 font-heading">
-                Clear demo notifications?
+                Clear notifications?
               </h4>
               <p className="text-xs text-slate-600 leading-relaxed">
-                This will only clear the simulated notification list for your current session. All related tasks, runner profiles, and support tickets will remain completely intact.
+                This will only clear the notification list for your current session. All related tasks, runner profiles, and support tickets will remain completely intact.
               </p>
             </div>
 

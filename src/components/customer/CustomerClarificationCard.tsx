@@ -12,8 +12,7 @@ import {
   MessageSquare,
   Check
 } from 'lucide-react';
-import { CustomerTrackingTask, TaskClarification } from '../../types';
-import { TrackingRegistry } from '../../data/demoTrackingTasks';
+import { CustomerTrackingTask } from '../../types';
 import { TumaDraftStorage } from '../../data/tumaDraftStorage';
 import { useConnectionStatus } from '../common/ConnectionStatusBanner';
 import { useAuth } from '../../context/AuthContext';
@@ -201,53 +200,29 @@ export function CustomerClarificationCard({ task, onResponded }: CustomerClarifi
 
     setIsSubmitting(true);
 
-    const isDemoTask =
-      task.id.startsWith('demo-') ||
-      task.id.startsWith('TUMA-DEMO') ||
-      task.id.toLowerCase().includes('demo');
-
     const isProductionTask =
       isAuthenticated &&
       !isPrototypeSession &&
       Boolean(user?.uid) &&
-      !user?.uid?.startsWith('demo-') &&
-      !isDemoTask;
+      !user?.uid?.startsWith('demo-');
 
-    if (isProductionTask) {
-      try {
-        await TaskFirestoreService.respondClarification(task.id, finalContent, user!.uid);
-        TumaDraftStorage.clearCustomerClarificationDraft(task.id);
-        setHasDraft(false);
-        setDraftSavedAt(null);
-        setSuccessNotice('Clarification response sent in real-time to your runner.');
-        if (onResponded) {
-          onResponded();
-        }
-      } catch (err: any) {
-        // Explicitly surface error - NO silent fallback to TrackingRegistry
-        setErrorNotice(err?.message || 'Failed to submit clarification response to server. Please try again.');
-      } finally {
-        setIsSubmitting(false);
-      }
+    if (!isProductionTask) {
+      setErrorNotice('Please sign in with your customer account to submit a clarification response.');
+      setIsSubmitting(false);
       return;
     }
 
-    // Prototype / Demo preview session
     try {
-      const result = TrackingRegistry.respondClarification(task.id, finalContent, selectedChoice, false);
-      if (result) {
-        TumaDraftStorage.clearCustomerClarificationDraft(task.id);
-        setHasDraft(false);
-        setDraftSavedAt(null);
-        setSuccessNotice('Clarification response sent — updated in this demo session.');
-        if (onResponded) {
-          onResponded();
-        }
-      } else {
-        setErrorNotice('Unable to record your response. Please try again.');
+      await TaskFirestoreService.respondClarification(task.id, finalContent, user!.uid);
+      TumaDraftStorage.clearCustomerClarificationDraft(task.id);
+      setHasDraft(false);
+      setDraftSavedAt(null);
+      setSuccessNotice('Clarification response sent in real-time to your runner.');
+      if (onResponded) {
+        onResponded();
       }
-    } catch {
-      setErrorNotice('An error occurred submitting clarification. Please try again.');
+    } catch (err: any) {
+      setErrorNotice(err?.message || 'Failed to submit clarification response to server. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -409,19 +384,11 @@ export function CustomerClarificationCard({ task, onResponded }: CustomerClarifi
           </div>
         )}
 
-        {/* Privacy Guideline Notice (Prompt requirement 2) */}
+        {/* Privacy Guideline Notice */}
         <p className="text-[11px] text-amber-950/80 italic flex items-start space-x-1.5 bg-amber-500/15 p-2.5 rounded-xl border border-amber-400/40 leading-snug">
           <Info className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
           <span>“Do not include phone numbers, financial details, or sensitive personal information.”</span>
         </p>
-
-        {/* Prototype Session Notice */}
-        <div className="p-2.5 bg-white/80 rounded-xl border border-amber-200/90 text-[11px] text-slate-600 space-y-0.5">
-          <span className="font-semibold text-slate-800 block">Prototype Notice:</span>
-          <p>
-            This response is simulated for the current prototype session.
-          </p>
-        </div>
 
         {/* Offline Warning if disconnected */}
         {!isOnline && (

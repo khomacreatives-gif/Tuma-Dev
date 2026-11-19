@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Sparkles, CheckCircle2, ShieldCheck, Zap, CreditCard, AlertCircle } from 'lucide-react';
+import { X, Sparkles, CheckCircle2, Zap, CreditCard, AlertCircle } from 'lucide-react';
 import { PaymentService } from '../../services/payment.service';
 
 interface RunnerPromoteModalProps {
@@ -15,7 +15,6 @@ export function RunnerPromoteModal({
   onClose,
   runnerName,
   runnerEmail,
-  runnerPhone,
 }: RunnerPromoteModalProps) {
   const [selectedPlan, setSelectedPlan] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -36,12 +35,10 @@ export function RunnerPromoteModal({
     setErrorMessage('');
 
     try {
-      const promoteId = `PROMOTE-${Date.now()}`;
-      await PaymentService.openPayChanguCheckout({
-        taskId: promoteId,
-        taskReference: promoteId,
-        customerName: runnerName,
-        customerEmail: runnerEmail || 'runner@tumamw.com',
+      await PaymentService.startRunnerPromotionCheckout({
+        planKey: selectedPlan,
+        runnerName,
+        runnerEmail,
       });
 
       onClose();
@@ -91,15 +88,15 @@ export function RunnerPromoteModal({
           <div className="space-y-2 rounded-2xl bg-emerald-50/60 p-4 border border-emerald-100 text-xs text-slate-700">
             <div className="flex items-center gap-2 font-bold text-emerald-900">
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-              <span>SPONSORED badge on Option D TUMA Runner ID Card</span>
+              <span>SPONSORED badge on your TUMA Runner Directory profile</span>
             </div>
             <div className="flex items-center gap-2 font-bold text-emerald-900">
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-              <span>Featured placement on Home Hero Banner (Option C)</span>
+              <span>Featured placement in Customer Runner Search &amp; Directory</span>
             </div>
             <div className="flex items-center gap-2 font-bold text-emerald-900">
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-              <span>Top position in Customer Runner Search & Directory</span>
+              <span>Priority visibility for local errands in your verified city hub</span>
             </div>
           </div>
 
@@ -171,7 +168,7 @@ export function RunnerPromoteModal({
               </span>
             </button>
             <p className="text-[10px] text-center text-slate-400 mt-2 font-medium">
-              Instant activation upon successful PayChangu payment confirmation.
+              Instant activation upon verified PayChangu payment confirmation.
             </p>
           </div>
         </div>

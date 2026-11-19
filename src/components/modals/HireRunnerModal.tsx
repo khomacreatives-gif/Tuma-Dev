@@ -45,17 +45,13 @@ import {
 } from '../../types';
 import { 
   formatMWK, 
-  calculateTransparentDemoFare, 
   TRAVEL_DISTANCE_OPTIONS, 
   getTravelDistanceOption 
 } from '../../lib/utils';
 import { TaskService } from '../../services/task.service';
-import { TrackingRegistry } from '../../data/demoTrackingTasks';
 import { 
   PilotRegistry, 
-  PILOT_CITY_AREAS, 
   mapTaskCategoryToPilotName,
-  LILONGWE_PLANNED_EXPANSION_AREAS 
 } from '../../data/demoPilotRegistry';
 import { TumaDraftStorage } from '../../data/tumaDraftStorage';
 import { useConnectionStatus } from '../common/ConnectionStatusBanner';
@@ -71,6 +67,7 @@ interface HireRunnerModalProps {
   initialCategory?: TaskCategory;
   onTaskCreated?: (task: Task) => void;
   onOpenTracking?: (reference: string, pin: string) => void;
+  onRequestCustomerSignIn?: (mode?: 'login' | 'register') => void;
 }
 
 // Categories that typically involve purchasing goods from shops/pharmacies
@@ -84,6 +81,7 @@ export function HireRunnerModal({
   initialCategory = 'grocery_market',
   onTaskCreated,
   onOpenTracking,
+  onRequestCustomerSignIn,
 }: HireRunnerModalProps) {
   const [pilotSettings, setPilotSettings] = useState<PilotLaunchSettings>(() => PilotRegistry.getSettings());
 
@@ -176,6 +174,56 @@ export function HireRunnerModal({
     }
   }, [isProductionCustomer, profile]);
 
+  // Restore saved customer draft when returning to HireRunnerModal after authentication
+  useEffect(() => {
+    if (!isOpen) return;
+    const draft = TumaDraftStorage.getCustomerDraft();
+    setSavedDraft(draft);
+    if (!draft) return;
+
+    const isFormBlank = !description.trim() && !pickupArea.trim() && !dropoffArea.trim();
+    if (!isFormBlank) return;
+
+    setCategory(draft.category || initialCategory);
+    setCity(draft.city || pilotSettings.cityHub || 'Lilongwe');
+    setTitle(draft.title || '');
+    setDescription(draft.description || '');
+    setPickupArea(draft.pickupArea || '');
+    setPickupLandmark(draft.pickupLandmark || '');
+    setPickupNote(draft.pickupNote || '');
+    if (draft.pickupNote) setShowPickupNote(true);
+    setDropoffArea(draft.dropoffArea || '');
+    setDropoffLandmark(draft.dropoffLandmark || '');
+    setDropoffNote(draft.dropoffNote || '');
+    if (draft.dropoffNote) setShowDropoffNote(true);
+    setTravelDistance(draft.travelDistance || 'short_trip');
+    setPreferredDate(draft.preferredDate || new Date().toISOString().split('T')[0]);
+    setPreferredTime(draft.preferredTime || 'As soon as possible');
+    if (draft.preferredTime && draft.preferredTime !== 'As soon as possible') {
+      setIsScheduled(true);
+    }
+    setUrgency(draft.urgency || 'standard');
+    setAdditionalInstructions(draft.additionalInstructions || '');
+    if (draft.customerName) setCustomerName(draft.customerName);
+    if (draft.customerPhone) setCustomerPhone(draft.customerPhone);
+    setItemBudgetAmount(draft.itemBudgetAmount || '15000');
+    setItemBudgetNote(draft.itemBudgetNote || '');
+    setNoPurchaseNeeded(!!draft.noPurchaseNeeded);
+    setRequiresRunnerToPay(!!draft.requiresRunnerToPay);
+    setPaymentPreference(draft.paymentPreference || 'mobile_money');
+
+    if (
+      draft.description?.trim() &&
+      draft.pickupArea?.trim() &&
+      draft.pickupLandmark?.trim() &&
+      draft.dropoffArea?.trim() &&
+      draft.dropoffLandmark?.trim()
+    ) {
+      setStep(3);
+      setDraftMessage('Your saved errand details have been restored for final confirmation.');
+    }
+  }, [isOpen, isProductionCustomer]);
+
   useEffect(() => {
     const taskId = createdCanonicalTask?.id;
     if (!isProductionTask || !taskId) return;
@@ -234,9 +282,7 @@ export function HireRunnerModal({
     urgency,
     categoryBasePriceMWK: selectedCategoryDef.basePriceMWK,
   };
-  const transparentFare = isProductionCustomer
-    ? PricingEngine.calculateTransparentFare(fareInput)
-    : calculateTransparentDemoFare(fareInput);
+  const transparentFare = PricingEngine.calculateTransparentFare(fareInput);
   const serviceFeeTotal = transparentFare.serviceFeeTotal;
   const currentDistanceOpt = getTravelDistanceOption(travelDistance);
 
@@ -522,121 +568,25 @@ export function HireRunnerModal({
       return;
     }
 
-    // =========================================================================
-    // PATH 2: DEMO / PROTOTYPE SESSION (Local In-Memory / TrackingRegistry)
-    // =========================================================================
-    const securityPin = Math.floor(1000 + Math.random() * 9000).toString();
-    const newTask = TaskService.buildTask({
-      title: title.trim() || `${selectedCategoryDef.title} (${pickupArea} to ${dropoffArea})`,
-      category,
-      description: `${description}\n\nAdditional Instructions: ${additionalInstructions}`,
-      pickupLocation: {
-        city,
-        area: pickupArea,
-        landmark: pickupLandmark,
-      },
-      dropoffLocation: {
-        city,
-        area: dropoffArea,
-        landmark: dropoffLandmark,
-      },
-      urgency,
-      customerName: customerName || 'Valued Customer',
-      customerPhone: customerPhone || '+265 999 123 456',
-      estimatedDistanceKm: travelDistance === 'same_area' ? 2 : travelDistance === 'short_trip' ? 4 : travelDistance === 'medium_trip' ? 8 : travelDistance === 'longer_trip' ? 15 : 4.5,
-    });
-    newTask.securityPin = securityPin;
+    // Require authenticated customer account (save draft and route to customer sign-in if needed)
+    handleSaveDraft();
 
-    const taskRef = `TUMA-DEMO-${newTask.id.slice(-4)}`;
-    const trackingItem: CustomerTrackingTask = {
-      id: taskRef,
-      pin: securityPin,
-      category: selectedCategoryDef.title,
-      title: newTask.title,
-      description: newTask.description,
-      cityHub: city,
-      travelDistanceRange: travelDistance,
-      travelDistanceLabel: currentDistanceOpt.fullTitle,
-      pickupArea: `${pickupArea} (${city})`,
-      pickupLandmark: pickupLandmark.trim(),
-      pickupNote: pickupNote.trim() || undefined,
-      destinationArea: `${dropoffArea} (${city})`,
-      destinationLandmark: dropoffLandmark.trim(),
-      destinationNote: dropoffNote.trim() || undefined,
-      preferredTime: isScheduled && preferredDate ? `${preferredDate} (${preferredTime})` : preferredTime || 'Today, ASAP',
-      estimatedFareMWK: serviceFeeTotal,
-      transparentFareBreakdown: transparentFare,
-      hasItemBudget: hasEffectiveItemBudget,
-      itemBudgetMWK: effectiveItemBudget,
-      itemBudgetNote: hasEffectiveItemBudget ? (itemBudgetNote.trim() || undefined) : undefined,
-      paymentPreference,
-      paymentStatus: 'Demo — not collected',
-      status: 'request_received',
-      statusLabel: 'Request received',
-      submittedAt: 'Just now',
-      timeline: [
-        {
-          stage: 'request_received',
-          label: 'Request received',
-          time: 'Just now',
-          description: 'Your errand request was received by the TUMA dispatcher network.',
-          completed: true,
-          current: true,
-        },
-        {
-          stage: 'runner_assigned',
-          label: 'Runner assigned',
-          time: 'Pending',
-          description: 'Searching for vetted runners in proximity.',
-          completed: false,
-          current: false,
-        },
-        {
-          stage: 'heading_to_pickup',
-          label: 'Runner heading to pickup',
-          time: 'Pending',
-          description: 'Runner will depart for pickup upon assignment.',
-          completed: false,
-          current: false,
-        },
-        {
-          stage: 'in_progress',
-          label: 'Task in progress',
-          time: 'Pending',
-          description: 'Runner purchasing items or collecting documents.',
-          completed: false,
-          current: false,
-        },
-        {
-          stage: 'completed',
-          label: 'Completed',
-          time: 'Pending handover',
-          description: 'Customer verifies items and releases handover PIN.',
-          completed: false,
-          current: false,
-        },
-      ],
-    };
+    if (profile && profile.role !== 'customer') {
+      setValidationError(
+        `Errand creation requires a Customer account. You are currently signed in with a "${profile.role}" account. Please sign out and use a Customer account.`
+      );
+      return;
+    }
 
-    TrackingRegistry.saveTask(trackingItem);
-    TumaDraftStorage.clearCustomerDraft();
-    setSavedDraft(null);
-    setCreatedTrackingTask(trackingItem);
-    setCreatedTask(newTask);
-    setCreatedDisplayPin(securityPin);
-    setIsProductionTask(false);
-    setStep(4);
-    if (onTaskCreated) {
-      onTaskCreated(newTask);
+    setValidationError('Please sign in or create a Customer account to submit your errand. Your request details have been saved.');
+    if (onRequestCustomerSignIn) {
+      onClose();
+      onRequestCustomerSignIn('login');
     }
   };
 
   const handleTrackCurrentTask = () => {
-    const taskRef = isProductionTask && createdCanonicalTask
-      ? createdCanonicalTask.referenceCode
-      : createdTask
-      ? `TUMA-DEMO-${createdTask.id.slice(-4)}`
-      : '';
+    const taskRef = createdCanonicalTask?.referenceCode || '';
     const pin = createdDisplayPin || createdTask?.securityPin || '';
     handleResetAndClose();
     if (onOpenTracking && taskRef) {
@@ -669,15 +619,10 @@ export function HireRunnerModal({
   };
 
   const handleCopyCodeAndPin = () => {
-    const taskRef = isProductionTask && createdCanonicalTask
-      ? createdCanonicalTask.referenceCode
-      : createdTask
-      ? `TUMA-DEMO-${createdTask.id.slice(-4)}`
-      : '';
+    const taskRef = createdCanonicalTask?.referenceCode || '';
     const pin = createdDisplayPin || createdTask?.securityPin || '';
-    const text = isProductionTask && createdCanonicalTask
-      ? `TUMA Errand: ${taskRef} (ID: ${createdCanonicalTask.id}) | Handover PIN: ${pin}`
-      : `TUMA Task: ${taskRef} | Handover PIN: ${pin}`;
+    if (!taskRef) return;
+    const text = `TUMA Errand: ${taskRef} (ID: ${createdCanonicalTask?.id || ''}) | Handover PIN: ${pin}`;
     navigator.clipboard.writeText(text);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2000);
@@ -1458,26 +1403,47 @@ export function HireRunnerModal({
             <div className="space-y-5 animate-in fade-in">
               {/* Context Notice */}
               {isProductionCustomer ? (
-                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>
-                      Signed in as <strong>{profile?.fullName || user?.displayName || user?.email}</strong>
+                profile?.role === 'customer' ? (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        Signed in as <strong>{profile?.fullName || user?.displayName || user?.email}</strong>
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-200 text-emerald-800 rounded-full">
+                      Live Dispatch
                     </span>
                   </div>
-                  <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-200 text-emerald-800 rounded-full">
-                    Live Dispatch
-                  </span>
-                </div>
-              ) : (
-                <div className="p-3 bg-slate-100 border border-slate-200 rounded-2xl text-xs text-slate-700 flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <Info className="w-4 h-4 text-slate-500 shrink-0" />
-                    <span>Prototype preview session</span>
+                ) : (
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        Signed in as <strong>{profile?.role || 'non-customer'}</strong>. A Customer account is required to submit errands.
+                      </span>
+                    </div>
                   </div>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 bg-slate-200 text-slate-700 rounded-full">
-                    Demo Mode
-                  </span>
+                )
+              ) : (
+                <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2">
+                    <Info className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>Sign in or create a Customer account to submit your errand. Your details are saved automatically.</span>
+                  </div>
+                  {onRequestCustomerSignIn && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleSaveDraft();
+                        onClose();
+                        onRequestCustomerSignIn('login');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+                    >
+                      Sign In / Register
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1731,11 +1697,7 @@ export function HireRunnerModal({
                   <span>Task Reference & Handover PIN</span>
                 </div>
                 <div className="text-2xl font-extrabold font-mono tracking-widest text-emerald-300">
-                  {isProductionTask && createdCanonicalTask
-                    ? createdCanonicalTask.referenceCode
-                    : createdTask
-                    ? `TUMA-DEMO-${createdTask.id.slice(-4)}`
-                    : ''}
+                  {createdCanonicalTask?.referenceCode || ''}
                 </div>
 
                 <div className="text-xs text-slate-300 pt-2 border-t border-slate-800 flex items-center justify-center space-x-2">

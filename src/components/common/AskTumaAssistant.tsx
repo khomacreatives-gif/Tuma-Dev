@@ -8,7 +8,7 @@ import { MessageSquare, X, Send, Bot, User, ShieldAlert, CheckCircle2, ArrowRigh
 import { useAuth } from '../../context/AuthContext';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { EmailService } from '../../services/email.service';
+import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
 
 interface Message {
   id: string;
@@ -19,7 +19,7 @@ interface Message {
 }
 
 export function AskTumaAssistant() {
-  const { user, profile, isAuthenticated } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -35,7 +35,8 @@ export function AskTumaAssistant() {
 
   const userRole = profile?.role || (isAuthenticated ? 'customer' : 'visitor');
   const roleBadgeLabel = userRole === 'runner' ? 'Runner' : userRole === 'customer' ? 'Customer' : 'Visitor';
-  const isAdminUser = userRole === 'admin' || userRole === 'super_admin' || userRole === 'operations_admin' || user?.email?.includes('admin');
+  const isAdminUser =
+    isAuthenticated && !isPrototypeSession && isActiveOpsAdminProfile(profile);
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,48 +80,51 @@ export function AskTumaAssistant() {
   };
 
   const handleEscalateToAdmin = async () => {
+    if (!isAuthenticated || isPrototypeSession || !user?.uid) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-${Date.now()}`,
+          sender: 'ai',
+          text: 'Please sign in to your TUMA account to log a support ticket, or email support@tumamw.com directly.',
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+      return;
+    }
+
     setIsEscalated(true);
     try {
-      const chatTranscript = messages.map(m => `${m.sender.toUpperCase()}: ${m.text}`).join('\n');
+      const chatTranscript = messages.map((m) => `${m.sender.toUpperCase()}: ${m.text}`).join('\n');
 
       await addDoc(collection(db, 'support_tickets'), {
-        userId: user?.uid || 'anonymous-visitor',
+        createdBy: user.uid,
+        userId: user.uid,
         userRole,
-        userEmail: user?.email || 'visitor@tumamw.com',
+        userEmail: user.email || '',
         chatHistory: chatTranscript,
         status: 'pending_admin_review',
         createdAt: serverTimestamp(),
       });
 
-      await EmailService.sendTransactionalEmail({
-        recipientName: 'TUMA Operations',
-        recipientEmail: 'support@tumamw.com',
-        subject: `New Bot Escalation from [${roleBadgeLabel}]`,
-        title: 'Ask Tuma Bot Escalation',
-        message: `An inquiry was escalated from the Ask Tuma AI assistant by a ${roleBadgeLabel} (${user?.email || 'Guest'}).\n\nChat Transcript:\n${chatTranscript}`,
-      });
-
       const escalationReply: Message = {
         id: `msg-${Date.now()}`,
         sender: 'ai',
-        text: '✅ Your request has been successfully escalated to TUMA Operations Admin. An administrator will review your transcript and reply via support@tumamw.com.',
+        text: 'Your support ticket has been logged for TUMA Operations review. You can also reach support@tumamw.com directly.',
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        actionLink: {
-          label: isAdminUser ? 'Open Admin Command Center' : 'Go to Admin Login Portal (/login_admin)',
-          url: '/login_admin',
-        },
+        ...(isAdminUser
+          ? {
+              actionLink: {
+                label: 'Open Admin Command Center',
+                url: '/admin',
+              },
+            }
+          : {}),
       };
 
-      setMessages(prev => [...prev, escalationReply]);
+      setMessages((prev) => [...prev, escalationReply]);
       setEscalationSuccess(true);
       setTimeout(() => setEscalationSuccess(false), 5000);
-
-      // Instantly redirect if admin
-      if (isAdminUser) {
-        setTimeout(() => {
-          window.location.href = '/login_admin';
-        }, 1200);
-      }
     } catch (err) {
       console.error('[AskTumaAssistant] Escalation error:', err);
     }

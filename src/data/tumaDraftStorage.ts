@@ -1,12 +1,122 @@
-import { CustomerRequestDraft, RunnerTaskNoteDraft } from '../types';
+import {
+  CustomerRequestDraft,
+  MalawiCity,
+  RunnerAvailabilityOption,
+  RunnerLanguageOption,
+  RunnerTaskNoteDraft,
+  RunnerTransportOption,
+} from '../types';
+import { isDemoModeAllowed } from '../lib/workspaceAccess';
+
+export interface RunnerApplicationDraft {
+  step: 0 | 1 | 2 | 3 | 4;
+  fullName: string;
+  phone: string;
+  email: string;
+  city: MalawiCity;
+  homeArea: string;
+  preferredLanguage: RunnerLanguageOption;
+  selectedTaskTypes: string[];
+  transportMethod: RunnerTransportOption;
+  availability: RunnerAvailabilityOption;
+  experienceMotivation: string;
+  confirmedAccurate: boolean;
+  understandsNoGuarantee: boolean;
+  identityVerificationConsent: boolean;
+  savedAt: string;
+}
+
+export interface OnlineProviderApplicationDraft {
+  fullName: string;
+  professionalDisplayName: string;
+  bio: string;
+  city: MalawiCity;
+  country: string;
+  expertiseAreas: string;
+  servicesOffered: string;
+  experienceSummary: string;
+  portfolioTitle: string;
+  portfolioUrl: string;
+  preferredLanguage: 'English' | 'Chichewa' | 'Both';
+  availability: string;
+  contactEmail: string;
+  contactPhone: string;
+  savedAt: string;
+}
 
 const CUSTOMER_DRAFT_KEY = 'tuma_customer_request_draft_v1';
+const RUNNER_APP_DRAFT_KEY = 'tuma_runner_application_draft_v1';
+const ONLINE_PROVIDER_DRAFT_KEY = 'tuma_online_provider_draft_v1';
 const RUNNER_DRAFT_PREFIX = 'tuma_runner_task_draft_';
 const RUNNER_CLARIF_DRAFT_PREFIX = 'tuma_runner_clarif_draft_';
 const CUSTOMER_CLARIF_DRAFT_PREFIX = 'tuma_customer_clarif_draft_';
 const OFFLINE_SIMULATION_KEY = 'tuma_demo_offline_simulated';
 
 export const TumaDraftStorage = {
+  // Runner Application Draft
+  saveRunnerApplicationDraft(draftData: Omit<RunnerApplicationDraft, 'savedAt'>): RunnerApplicationDraft {
+    const draft: RunnerApplicationDraft = {
+      ...draftData,
+      savedAt: new Date().toISOString(),
+    };
+    try {
+      localStorage.setItem(RUNNER_APP_DRAFT_KEY, JSON.stringify(draft));
+    } catch {
+      // Storage error safeguard
+    }
+    return draft;
+  },
+
+  getRunnerApplicationDraft(): RunnerApplicationDraft | null {
+    try {
+      const raw = localStorage.getItem(RUNNER_APP_DRAFT_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw) as RunnerApplicationDraft;
+    } catch {
+      return null;
+    }
+  },
+
+  clearRunnerApplicationDraft(): void {
+    try {
+      localStorage.removeItem(RUNNER_APP_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+  },
+
+  // Online Provider Application Draft
+  saveOnlineProviderDraft(draftData: Omit<OnlineProviderApplicationDraft, 'savedAt'>): OnlineProviderApplicationDraft {
+    const draft: OnlineProviderApplicationDraft = {
+      ...draftData,
+      savedAt: new Date().toISOString(),
+    };
+    try {
+      localStorage.setItem(ONLINE_PROVIDER_DRAFT_KEY, JSON.stringify(draft));
+    } catch {
+      // Storage error safeguard
+    }
+    return draft;
+  },
+
+  getOnlineProviderDraft(): OnlineProviderApplicationDraft | null {
+    try {
+      const raw = localStorage.getItem(ONLINE_PROVIDER_DRAFT_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw) as OnlineProviderApplicationDraft;
+    } catch {
+      return null;
+    }
+  },
+
+  clearOnlineProviderDraft(): void {
+    try {
+      localStorage.removeItem(ONLINE_PROVIDER_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+  },
+
   // Customer Request Draft
   saveCustomerDraft(draftData: Omit<CustomerRequestDraft, 'savedAt' | 'isDraft'>): CustomerRequestDraft {
     const draft: CustomerRequestDraft = {
@@ -145,8 +255,9 @@ export const TumaDraftStorage = {
     }
   },
 
-  // Offline Simulation for Demo/Testing
+  // Offline Simulation (Dev / Test only)
   isSimulatedOffline(): boolean {
+    if (!isDemoModeAllowed()) return false;
     try {
       return localStorage.getItem(OFFLINE_SIMULATION_KEY) === 'true';
     } catch {
@@ -155,6 +266,7 @@ export const TumaDraftStorage = {
   },
 
   setSimulatedOffline(simulated: boolean): void {
+    if (!isDemoModeAllowed()) return;
     try {
       localStorage.setItem(OFFLINE_SIMULATION_KEY, simulated ? 'true' : 'false');
       window.dispatchEvent(new CustomEvent('tuma_connection_state_changed', { detail: { simulated } }));

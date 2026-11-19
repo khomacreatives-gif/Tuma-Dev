@@ -22,7 +22,7 @@ import {
 import { TumaLogo } from '../brand/TumaLogo';
 import { BRAND } from '../../data/tumaData';
 
-export type TrustCentreTab = 'how_it_works' | 'safety_trust' | 'service_guidelines' | 'prototype_notice';
+export type TrustCentreTab = 'how_it_works' | 'safety_trust' | 'service_guidelines';
 
 interface TrustCentreModalProps {
   isOpen: boolean;
@@ -121,18 +121,6 @@ export function TrustCentreModal({
               <FileCheck2 className="w-3.5 h-3.5" />
               <span>Service Guidelines</span>
             </button>
-
-            <button
-              onClick={() => setActiveTab('prototype_notice')}
-              className={`px-3.5 py-2.5 rounded-t-xl text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer ${
-                activeTab === 'prototype_notice'
-                  ? 'bg-white text-emerald-800 border-t-2 border-emerald-600 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-              }`}
-            >
-              <Info className="w-3.5 h-3.5" />
-              <span>Prototype Notice</span>
-            </button>
           </div>
         </div>
 
@@ -148,7 +136,7 @@ export function TrustCentreModal({
                   <span>Intended Service Operation</span>
                 </div>
                 <p className="text-emerald-800/90 leading-relaxed">
-                  This page describes the intended TUMA experience in the prototype. Live service processes will be confirmed before launch.
+                  This page describes how TUMA errands operate across our supported Malawi hubs for customers, vetted runners, and operations.
                 </p>
               </div>
 
@@ -370,7 +358,7 @@ export function TrustCentreModal({
                     <div className="w-6 h-6 rounded-lg bg-amber-200 text-amber-900 flex items-center justify-center font-bold text-xs">
                       !
                     </div>
-                    <h4>Task Safety & Prototype Scope</h4>
+                    <h4>Task Safety & Scope</h4>
                   </div>
                   
                   <ul className="space-y-2.5 text-xs text-amber-900/90">
@@ -384,7 +372,7 @@ export function TrustCentreModal({
                     </li>
                     <li className="flex items-start space-x-2">
                       <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                      <span><strong>Prototype limitations:</strong> Prototype features do not provide live monitoring, emergency response, real-time verification, or guaranteed support availability.</span>
+                      <span><strong>Structured coordination:</strong> TUMA relies on vetted runners, explicit landmark notes, itemized budgets, and 4-digit PIN handovers for clear accountability.</span>
                     </li>
                   </ul>
                 </div>
@@ -479,76 +467,7 @@ export function TrustCentreModal({
               {/* KHOMA Creatives Policy Note */}
               <div className="p-4 bg-slate-100 rounded-2xl border border-slate-200 text-slate-600 text-xs text-center">
                 <p className="italic">
-                  “Final service rules and prohibited-task policies will be reviewed and confirmed by {BRAND.parentCompany} before TUMA launches.”
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 4: PROTOTYPE NOTICE */}
-          {activeTab === 'prototype_notice' && (
-            <div className="space-y-6 animate-in fade-in duration-150">
-              <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-5 text-amber-950 space-y-2">
-                <div className="flex items-center space-x-2 font-bold text-sm text-amber-900">
-                  <Info className="w-5 h-5 text-amber-700" />
-                  <span>TUMA V0.1 Working Prototype Notice</span>
-                </div>
-                <p className="text-xs text-amber-900 leading-relaxed">
-                  TUMA V0.1 is an interactive technology prototype created to demonstrate the core user experience, fare structures, tracking mechanics, and coordination workflow for everyday errands in Malawi.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-                  <div className="font-bold text-slate-900 flex items-center space-x-1.5">
-                    <span className="w-2 h-2 rounded-full bg-slate-500" />
-                    <span>No Real Payments</span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    No real payments, mobile money transfers, or bank cards are processed, collected, or held by this prototype.
-                  </p>
-                </div>
-
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-                  <div className="font-bold text-slate-900 flex items-center space-x-1.5">
-                    <span className="w-2 h-2 rounded-full bg-slate-500" />
-                    <span>Runner Applications</span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    No runner applications are transmitted to a live review team or background check agency at this prototype stage.
-                  </p>
-                </div>
-
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-                  <div className="font-bold text-slate-900 flex items-center space-x-1.5">
-                    <span className="w-2 h-2 rounded-full bg-slate-500" />
-                    <span>Simulated Activities</span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    Demo task references, handover PINs, tracking updates, runner activity, earnings, pricing, and support interactions are simulated.
-                  </p>
-                </div>
-
-                <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-                  <div className="font-bold text-slate-900 flex items-center space-x-1.5">
-                    <span className="w-2 h-2 rounded-full bg-slate-500" />
-                    <span>City Coverage</span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    Service coverage shown for Lilongwe, Blantyre, Mzuzu, and Zomba represents prototype coverage planning only.
-                  </p>
-                </div>
-
-              </div>
-
-              <div className="p-4 bg-slate-900 text-white rounded-2xl space-y-2 text-xs">
-                <div className="font-bold text-emerald-400 flex items-center space-x-1.5">
-                  <Building2 className="w-4 h-4" />
-                  <span>Road to Launch by {BRAND.parentCompany}</span>
-                </div>
-                <p className="text-slate-300 leading-relaxed text-xs">
-                  The product will require further operational, legal, safety, and payment preparation before a public launch in Malawi. TUMA is conceptualized and built with pride by {BRAND.parentCompany}.
+                  “Service rules and prohibited-task policies are maintained and enforced by {BRAND.parentCompany} Operations.”
                 </p>
               </div>
             </div>

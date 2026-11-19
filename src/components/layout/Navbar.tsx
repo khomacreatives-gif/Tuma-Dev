@@ -23,13 +23,15 @@ import { BRAND } from '../../data/tumaData';
 import { TrustCentreTab } from '../modals/TrustCentreModal';
 import { RestrictedAccessModal } from '../modals/RestrictedAccessModal';
 import { useAuth } from '../../context/AuthContext';
+import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
+import { isApprovedActiveRunner } from '../../lib/workspaceAccess';
 
 interface NavbarProps {
   onOpenHireModal: () => void;
   onOpenApplyModal: () => void;
   onOpenEstimatorModal: () => void;
   onOpenPortalModal: (portal: 'customer' | 'runner' | 'admin') => void;
-  onOpenRunnerDemo?: () => void;
+  onOpenRunnerWorkspace?: () => void;
   onOpenTrackModal?: () => void;
   onOpenTrustCentre?: (tab?: TrustCentreTab) => void;
   onOpenMyTuma?: () => void;
@@ -43,7 +45,7 @@ export function Navbar({
   onOpenApplyModal,
   onOpenEstimatorModal,
   onOpenPortalModal,
-  onOpenRunnerDemo,
+  onOpenRunnerWorkspace,
   onOpenTrackModal,
   onOpenTrustCentre,
   onOpenMyTuma,
@@ -51,7 +53,7 @@ export function Navbar({
   onOpenHowItWorks,
   onOpenOnlineServices,
 }: NavbarProps) {
-  const { user, profile, isAuthenticated, signOut } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, signOut } = useAuth();
   const [isScrolled, setIsScrolled] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isExploreDropdownOpen, setIsExploreDropdownOpen] = useState(false);
@@ -178,50 +180,42 @@ export function Navbar({
                       <span>Trust Centre</span>
                     </button>
                   )}
-                  <div className="my-1 border-t border-slate-100" />
-                  <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Operations & Portals
-                  </div>
-                  <button
-                    onClick={() => {
-                      setIsExploreDropdownOpen(false);
-                      const isAdminAuthorized = isAuthenticated && (
-                        profile?.role === 'admin' ||
-                        profile?.role === 'super_admin' ||
-                        profile?.role === 'operations_admin' ||
-                        user?.email?.includes('admin') ||
-                        user?.email?.includes('super')
-                      );
-                      if (isAdminAuthorized) {
-                        onOpenPortalModal('admin');
-                      } else {
-                        setRestrictedModalTarget('admin');
-                      }
-                    }}
-                    className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 rounded-lg flex items-center justify-between cursor-pointer"
-                  >
-                    <span>Operations Console</span>
-                    <span className="text-[10px] bg-slate-100 text-slate-600 px-1 py-0.5 rounded font-mono">Admin</span>
-                  </button>
-                  {onOpenRunnerDemo && (
-                    <button
-                      onClick={() => {
-                        setIsExploreDropdownOpen(false);
-                        const isRunnerAuthorized = isAuthenticated && (
-                          profile?.role === 'runner' ||
-                          user?.email?.includes('runner')
-                        );
-                        if (isRunnerAuthorized) {
-                          onOpenRunnerDemo();
-                        } else {
-                          setRestrictedModalTarget('runner');
-                        }
-                      }}
-                      className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 rounded-lg flex items-center justify-between cursor-pointer"
-                    >
-                      <span>Runner Workspace</span>
-                      <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1 py-0.5 rounded font-mono">Runner</span>
-                    </button>
+                  {isAuthenticated && !isPrototypeSession && isActiveOpsAdminProfile(profile) && (
+                    <>
+                      <div className="my-1 border-t border-slate-100" />
+                      <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Operations
+                      </div>
+                      <button
+                        onClick={() => {
+                          setIsExploreDropdownOpen(false);
+                          onOpenPortalModal('admin');
+                        }}
+                        className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 rounded-lg flex items-center justify-between cursor-pointer"
+                      >
+                        <span>Operations Console</span>
+                        <span className="text-[10px] bg-slate-100 text-slate-600 px-1 py-0.5 rounded font-mono">Admin</span>
+                      </button>
+                    </>
+                  )}
+                  {isAuthenticated && !isPrototypeSession && profile?.role === 'runner' && onOpenRunnerWorkspace && (
+                    <>
+                      <div className="my-1 border-t border-slate-100" />
+                      <button
+                        onClick={() => {
+                          setIsExploreDropdownOpen(false);
+                          if (isApprovedActiveRunner(profile)) {
+                            onOpenRunnerWorkspace();
+                          } else {
+                            setRestrictedModalTarget('runner');
+                          }
+                        }}
+                        className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 rounded-lg flex items-center justify-between cursor-pointer"
+                      >
+                        <span>Runner Workspace</span>
+                        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1 py-0.5 rounded font-mono">Runner</span>
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -230,7 +224,7 @@ export function Navbar({
 
           {/* Right Action Controls (Auth Button + Hire a Runner CTA) */}
           <div className="hidden md:flex items-center space-x-3">
-            {isAuthenticated ? (
+            {isAuthenticated && !isPrototypeSession ? (
               <button
                 onClick={() => onOpenMyTuma ? onOpenMyTuma() : onOpenPortalModal(profile?.role === 'runner' ? 'runner' : 'customer')}
                 className="px-3.5 py-2 min-h-[44px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200/80 active:bg-slate-200 rounded-xl transition-all flex items-center space-x-2 cursor-pointer border border-slate-200"
@@ -244,7 +238,7 @@ export function Navbar({
                 </span>
                 {profile?.role && (
                   <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-mono font-bold capitalize">
-                    {profile.role}
+                    {profile.role.replace(/_/g, ' ')}
                   </span>
                 )}
               </button>
@@ -352,7 +346,7 @@ export function Navbar({
 
           {/* Account / Workspaces Section */}
           <div className="pt-3 border-t border-slate-100 space-y-2">
-            {isAuthenticated ? (
+            {isAuthenticated && !isPrototypeSession ? (
               <>
                 <button
                   onClick={() => {
@@ -374,7 +368,7 @@ export function Navbar({
                         {profile?.fullName || user?.displayName || 'My Account'}
                       </div>
                       <div className="text-[10px] text-slate-500 font-medium">
-                        {profile?.role ? `${profile.role.toUpperCase()} Workspace` : 'Authenticated'}
+                        {profile?.role ? `${profile.role.replace(/_/g, ' ').toUpperCase()} Workspace` : 'Authenticated'}
                       </div>
                     </div>
                   </div>
@@ -421,29 +415,22 @@ export function Navbar({
               <span>Request a Runner</span>
             </button>
 
-            {/* Discreet Secondary Portal Links for Mobile */}
+            {/* Discreet Secondary Links for Mobile */}
             <div className="pt-2 flex items-center justify-center space-x-3 text-[11px] text-slate-500">
-              <button
-                onClick={() => {
-                  setIsMobileMenuOpen(false);
-                  const isAdminAuthorized = isAuthenticated && (
-                    profile?.role === 'admin' ||
-                    profile?.role === 'super_admin' ||
-                    profile?.role === 'operations_admin' ||
-                    user?.email?.includes('admin') ||
-                    user?.email?.includes('super')
-                  );
-                  if (isAdminAuthorized) {
-                    onOpenPortalModal('admin');
-                  } else {
-                    setRestrictedModalTarget('admin');
-                  }
-                }}
-                className="hover:text-emerald-700 underline cursor-pointer"
-              >
-                Operations Portal
-              </button>
-              <span>•</span>
+              {isAuthenticated && !isPrototypeSession && isActiveOpsAdminProfile(profile) && (
+                <>
+                  <button
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      onOpenPortalModal('admin');
+                    }}
+                    className="hover:text-emerald-700 underline cursor-pointer"
+                  >
+                    Operations Console
+                  </button>
+                  <span>•</span>
+                </>
+              )}
               <button
                 onClick={() => {
                   setIsMobileMenuOpen(false);

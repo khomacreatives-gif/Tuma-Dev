@@ -9,6 +9,7 @@
     "lint": "tsc --noEmit",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "firebase:check": "tsx scripts/firebaseHealthCheck.ts",
+    "bootstrap:super-admin": "tsx scripts/bootstrapSuperAdmin.ts",
     "test": "firebase emulators:exec --project demo-tumaapp --only firestore \"vitest run\""
   },
   "dependencies": {

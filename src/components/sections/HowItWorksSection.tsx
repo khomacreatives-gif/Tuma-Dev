@@ -15,13 +15,11 @@ import {
 interface HowItWorksSectionProps {
   onOpenHireModal: () => void;
   onOpenApplyModal: () => void;
-  onOpenRunnerDemo?: () => void;
 }
 
 export function HowItWorksSection({
   onOpenHireModal,
   onOpenApplyModal,
-  onOpenRunnerDemo,
 }: HowItWorksSectionProps) {
   const [activeTab, setActiveTab] = useState<'customer' | 'runner'>('customer');
 
@@ -43,7 +41,7 @@ export function HowItWorksSection({
     {
       step: '03',
       title: 'Milestone tracking & direct communication',
-      desc: 'Follow simulated runner progress in this prototype. In future releases, receive photo receipts from stores and call or chat directly via phone or WhatsApp.',
+      desc: 'Follow live runner progress from acceptance through handover, review item spend, and communicate directly with your assigned runner.',
       icon: <Smartphone className="w-5 h-5 text-emerald-600" />,
       badge: 'Direct Updates',
     },
@@ -206,15 +204,6 @@ export function HowItWorksSection({
                   <span>Apply as a Runner</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
-                {onOpenRunnerDemo && (
-                  <button
-                    onClick={onOpenRunnerDemo}
-                    className="px-4 py-2.5 bg-emerald-950/80 hover:bg-emerald-950 text-emerald-200 border border-emerald-700/60 rounded-xl text-xs font-semibold transition-all inline-flex items-center space-x-1.5 cursor-pointer"
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    <span>Runner Demo</span>
-                  </button>
-                )}
               </div>
             )}
           </div>

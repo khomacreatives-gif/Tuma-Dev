@@ -41,7 +41,7 @@ export const RUNNER_TRANSPORT_OPTIONS: RunnerTransportOption[] = [
 ];
 
 export const DEFAULT_RUNNER_PREFERENCES: RunnerPreferences = {
-  runnerName: 'Blessings K. (Demo Runner)',
+  runnerName: 'TUMA Runner',
   workingStatus: 'available',
   taskTypes: [
     'Pickups & Deliveries',
@@ -55,7 +55,7 @@ export const DEFAULT_RUNNER_PREFERENCES: RunnerPreferences = {
   maxTravelRange: 'up_to_10km',
   workingTimes: ['Morning', 'Afternoon'],
   transportType: 'Motorbike',
-  lastUpdated: 'Current demo session',
+  lastUpdated: 'Recently',
 };
 
 const RUNNER_PREFS_STORAGE_KEY = 'tuma_demo_runner_preferences_v13b';
@@ -81,7 +81,7 @@ export const RunnerPreferencesRegistry = {
     try {
       const updated: RunnerPreferences = {
         ...prefs,
-        lastUpdated: 'Just now (Demo session)',
+        lastUpdated: 'Just now',
       };
       localStorage.setItem(RUNNER_PREFS_STORAGE_KEY, JSON.stringify(updated));
       listeners.forEach((fn) => fn(updated));
@@ -95,7 +95,7 @@ export const RunnerPreferencesRegistry = {
     const updated: RunnerPreferences = {
       ...current,
       workingStatus: status,
-      lastUpdated: 'Just now (Demo session)',
+      lastUpdated: 'Just now',
     };
     this.savePreferences(updated);
     return updated;

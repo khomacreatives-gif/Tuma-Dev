@@ -4,13 +4,11 @@ import { PlusCircle, UserCheck, ArrowRight, ShieldCheck, Banknote } from 'lucide
 interface CtaSectionProps {
   onOpenHireModal: () => void;
   onOpenApplyModal: () => void;
-  onOpenRunnerDemo?: () => void;
 }
 
 export function CtaSection({
   onOpenHireModal,
   onOpenApplyModal,
-  onOpenRunnerDemo,
 }: CtaSectionProps) {
   return (
     <section className="py-20 bg-white">
@@ -73,17 +71,6 @@ export function CtaSection({
                 <span>Apply to Become a Runner</span>
                 <ArrowRight className="w-4 h-4 text-slate-900" />
               </button>
-
-              {onOpenRunnerDemo && (
-                <button
-                  id="cta-runner-demo-btn"
-                  onClick={onOpenRunnerDemo}
-                  className="px-4 py-3 bg-slate-850 hover:bg-slate-800 border border-slate-700 hover:border-emerald-500/50 text-slate-300 hover:text-emerald-300 rounded-2xl text-xs font-semibold transition-all flex flex-col items-start sm:items-center justify-center cursor-pointer text-left sm:text-center"
-                >
-                  <span className="font-bold text-emerald-400">Runner Demo</span>
-                  <span className="text-[10px] text-slate-400">Preview the runner task experience.</span>
-                </button>
-              )}
             </div>
           </div>
         </div>

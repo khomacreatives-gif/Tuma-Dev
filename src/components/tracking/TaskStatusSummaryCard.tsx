@@ -46,7 +46,7 @@ export function TaskStatusSummaryCard({ task }: TaskStatusSummaryCardProps) {
         return {
           badge: 'Request received',
           badgeStyle: 'bg-blue-100 text-blue-800 border-blue-200',
-          happeningNow: `Request received — TUMA is reviewing this demo task. Available runners in ${task.cityHub || 'Lilongwe'} are checking route feasibility.`,
+          happeningNow: `Request received — TUMA is reviewing this errand request. Available runners in ${task.cityHub || 'Lilongwe'} are checking route feasibility.`,
           expectNext: 'A vetted local runner will accept your errand and prepare for pickup.',
         };
       case 'runner_assigned':
@@ -81,7 +81,7 @@ export function TaskStatusSummaryCard({ task }: TaskStatusSummaryCardProps) {
         return {
           badge: 'Completed',
           badgeStyle: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-          happeningNow: 'Completed — you can now leave demo feedback.',
+          happeningNow: 'Completed — you can now leave feedback.',
           expectNext: 'Thank you for using TUMA. You can review the item spend breakdown below or hire another runner anytime.',
         };
       case 'cancellation_requested':
@@ -125,7 +125,7 @@ export function TaskStatusSummaryCard({ task }: TaskStatusSummaryCardProps) {
 
         <div className="flex items-center space-x-1.5 text-[11px] text-slate-500 bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200/80">
           <Clock className="w-3 h-3 text-slate-400" />
-          <span>Last update: <strong className="text-slate-700">Current prototype session</strong></span>
+          <span>Last update: <strong className="text-slate-700">Synced with TUMA</strong></span>
         </div>
       </div>
 
@@ -158,7 +158,7 @@ export function TaskStatusSummaryCard({ task }: TaskStatusSummaryCardProps) {
           <MapPin className="w-3 h-3 text-slate-400" />
           <span>Landmarks: {task.pickupLandmark || task.pickupArea} → {task.destinationLandmark || task.destinationArea}</span>
         </span>
-        <span className="text-slate-400 hidden sm:inline">Prototype tracking • No GPS required</span>
+        <span className="text-slate-400 hidden sm:inline">Milestone tracking • Landmark based</span>
       </div>
     </div>
   );

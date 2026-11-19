@@ -56,7 +56,7 @@ export function RunnerQuickActionsCard({
 
   return (
     <div className="bg-slate-900 text-white rounded-3xl p-5 border-2 border-slate-700 shadow-xl space-y-4">
-      {/* 1. SAFETY NOTICE BANNER (Strict prototype tester requirement) */}
+      {/* 1. SAFETY NOTICE BANNER */}
       <div className="bg-amber-400 text-slate-950 px-3.5 py-2.5 rounded-2xl flex items-center space-x-2.5 shadow-sm">
         <ShieldAlert className="w-5 h-5 text-slate-950 shrink-0" />
         <p className="text-xs font-bold leading-snug">
@@ -279,7 +279,7 @@ export function RunnerQuickActionsCard({
               <span>Errand Handover Completed!</span>
             </div>
             <p className="text-xs text-emerald-200/90">
-              No payment or reimbursement is processed in this TUMA prototype. (Handover verified in demo session)
+              Delivery completed and verified with the customer 4-digit handover PIN.
             </p>
           </div>
         )}

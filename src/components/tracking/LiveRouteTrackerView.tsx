@@ -1,5 +1,5 @@
 /**
- * TUMA Live Route Map Tracking Simulator
+ * TUMA Live Route Tracker
  * Visualizes runner transit along Lilongwe, Blantyre, Zomba, & Mzuzu routes.
  */
 
@@ -19,7 +19,7 @@ export function LiveRouteTrackerView({
   destinationArea,
   cityHub,
   status,
-  runnerName = 'Ellen Kylie',
+  runnerName = 'TUMA Runner',
 }: LiveRouteTrackerViewProps) {
   const isCompleted = status === 'completed';
   const isInProgress = status === 'in_progress' || status === 'heading_to_pickup' || status === 'assigned';

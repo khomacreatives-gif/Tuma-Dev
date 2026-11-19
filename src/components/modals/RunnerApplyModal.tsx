@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, 
   UserCheck, 
@@ -16,12 +16,13 @@ import {
   Package,
   HeartPulse,
   Clock,
-  Sparkles,
   Phone,
   Mail,
   Check,
   AlertCircle,
-  Award
+  Award,
+  LogOut,
+  Loader2
 } from 'lucide-react';
 import { MALAWI_CITIES } from '../../data/tumaData';
 import { 
@@ -32,7 +33,9 @@ import {
   RunnerApplication,
   DiditSession
 } from '../../types';
-import { VerificationService } from '../../services/verification.service';
+import { VerificationService, RunnerVerificationStatus } from '../../services/verification.service';
+import { RunnerVerificationStatusCard } from '../runner/RunnerVerificationStatusCard';
+import { TumaDraftStorage } from '../../data/tumaDraftStorage';
 import { useAuth } from '../../context/AuthContext';
 
 interface RunnerApplyModalProps {
@@ -96,7 +99,7 @@ const AVAILABILITY_OPTIONS: RunnerAvailabilityOption[] = [
 ];
 
 export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: RunnerApplyModalProps) {
-  const { profile, isAuthenticated, isPrototypeSession } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, signOut } = useAuth();
   // Flow State: 0 = Intro, 1 = Personal Details, 2 = Runner Profile, 3 = Safety & Verification, 4 = Review, 5 = Success
   const [currentStep, setCurrentStep] = useState<0 | 1 | 2 | 3 | 4 | 5>(0);
   const [validationError, setValidationError] = useState<string>('');
@@ -104,6 +107,8 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
   const [verificationError, setVerificationError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isStartingVerification, setIsStartingVerification] = useState(false);
+  const [isCheckingExistingStatus, setIsCheckingExistingStatus] = useState(false);
+  const [existingVerificationStatus, setExistingVerificationStatus] = useState<RunnerVerificationStatus | null>(null);
 
   // Step 1: Personal details
   const [fullName, setFullName] = useState('');
@@ -130,7 +135,129 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
   // Success state
   const [submittedApp, setSubmittedApp] = useState<RunnerApplication | null>(null);
   const [diditSession, setDiditSession] = useState<DiditSession | null>(null);
+  const awaitingRunnerAuthRef = useRef(false);
+  const draftHydratedRef = useRef(false);
+
   const canSubmitApplication = isAuthenticated && !isPrototypeSession && profile?.role === 'runner';
+  const hasRoleMismatch = isAuthenticated && !isPrototypeSession && Boolean(profile?.role) && profile?.role !== 'runner';
+
+  // Restore saved draft when modal opens
+  useEffect(() => {
+    if (!isOpen) {
+      draftHydratedRef.current = false;
+      return;
+    }
+    if (draftHydratedRef.current) return;
+    draftHydratedRef.current = true;
+
+    const draft = TumaDraftStorage.getRunnerApplicationDraft();
+    if (draft) {
+      if (draft.fullName) setFullName(draft.fullName);
+      if (draft.phone) setPhone(draft.phone);
+      if (draft.email) setEmail(draft.email);
+      if (draft.city) setCity(draft.city);
+      if (draft.homeArea) setHomeArea(draft.homeArea);
+      if (draft.preferredLanguage) setPreferredLanguage(draft.preferredLanguage);
+      if (Array.isArray(draft.selectedTaskTypes) && draft.selectedTaskTypes.length > 0) {
+        setSelectedTaskTypes(draft.selectedTaskTypes);
+      }
+      if (draft.transportMethod) setTransportMethod(draft.transportMethod);
+      if (draft.availability) setAvailability(draft.availability);
+      if (draft.experienceMotivation) setExperienceMotivation(draft.experienceMotivation);
+      setConfirmedAccurate(Boolean(draft.confirmedAccurate));
+      setUnderstandsNoGuarantee(Boolean(draft.understandsNoGuarantee));
+      setIdentityVerificationConsent(Boolean(draft.identityVerificationConsent));
+      if (canSubmitApplication && draft.step >= 1 && draft.step <= 4) {
+        setCurrentStep(draft.step);
+      }
+    }
+  }, [isOpen, canSubmitApplication]);
+
+  // Persist draft across auth switches while editing Steps 1..4
+  useEffect(() => {
+    if (!isOpen || currentStep === 5 || !draftHydratedRef.current) return;
+    TumaDraftStorage.saveRunnerApplicationDraft({
+      step: currentStep,
+      fullName,
+      phone,
+      email,
+      city,
+      homeArea,
+      preferredLanguage,
+      selectedTaskTypes,
+      transportMethod,
+      availability,
+      experienceMotivation,
+      confirmedAccurate,
+      understandsNoGuarantee,
+      identityVerificationConsent,
+    });
+  }, [
+    isOpen,
+    currentStep,
+    fullName,
+    phone,
+    email,
+    city,
+    homeArea,
+    preferredLanguage,
+    selectedTaskTypes,
+    transportMethod,
+    availability,
+    experienceMotivation,
+    confirmedAccurate,
+    understandsNoGuarantee,
+    identityVerificationConsent,
+  ]);
+
+  // Auto-prefill profile details and auto-advance from Step 0 once authenticated as a Runner
+  useEffect(() => {
+    if (!isOpen || !canSubmitApplication) return;
+
+    if (!fullName && (profile?.fullName || user?.displayName)) {
+      setFullName(profile?.fullName || user?.displayName || '');
+    }
+    if (!phone && profile?.phoneNumber) {
+      setPhone(profile.phoneNumber);
+    }
+    if (!email && (profile?.email || user?.email)) {
+      setEmail(profile?.email || user?.email || '');
+    }
+    if (!homeArea && profile?.preferredArea) {
+      setHomeArea(profile.preferredArea);
+    }
+
+    let cancelled = false;
+    setIsCheckingExistingStatus(true);
+    VerificationService.getRunnerVerificationStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setExistingVerificationStatus(status);
+        const hasSubmittedApp = Boolean(status.applicationStatus);
+        if (!hasSubmittedApp && currentStep === 0 && awaitingRunnerAuthRef.current) {
+          awaitingRunnerAuthRef.current = false;
+          const draft = TumaDraftStorage.getRunnerApplicationDraft();
+          setCurrentStep(draft && draft.step >= 1 && draft.step <= 4 ? draft.step : 1);
+        } else if (hasSubmittedApp) {
+          awaitingRunnerAuthRef.current = false;
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setExistingVerificationStatus(null);
+        if (currentStep === 0 && awaitingRunnerAuthRef.current) {
+          awaitingRunnerAuthRef.current = false;
+          setCurrentStep(1);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsCheckingExistingStatus(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, canSubmitApplication, profile?.uid]);
 
   const toggleTaskType = (typeTitle: string) => {
     if (selectedTaskTypes.includes(typeTitle)) {
@@ -212,6 +339,7 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
         identityVerificationConsent,
       });
 
+      TumaDraftStorage.clearRunnerApplicationDraft();
       setSubmittedApp({
         id: result.applicationId,
         fullName,
@@ -251,7 +379,19 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
     }
   };
 
+  const handleRequestRunnerAuth = () => {
+    awaitingRunnerAuthRef.current = true;
+    onRequestRunnerSignIn();
+  };
+
+  const handleSwitchAccountToRunner = async () => {
+    awaitingRunnerAuthRef.current = true;
+    await signOut();
+    onRequestRunnerSignIn();
+  };
+
   const handleResetAndClose = () => {
+    awaitingRunnerAuthRef.current = false;
     setCurrentStep(0);
     setValidationError('');
     setSubmissionError('');
@@ -371,18 +511,80 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
               {/* CTA & Reassurance */}
               <div className="space-y-3 pt-2">
                 {canSubmitApplication ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setValidationError('');
-                      setCurrentStep(1);
-                    }}
-                    id="start-runner-application-btn"
-                    className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center space-x-2 cursor-pointer"
-                  >
-                    <span>Start your application</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                  isCheckingExistingStatus ? (
+                    <div className="flex items-center justify-center space-x-2 py-4 text-xs text-slate-600 bg-slate-50 rounded-xl border border-slate-200">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                      <span>Checking your runner application status…</span>
+                    </div>
+                  ) : existingVerificationStatus?.applicationStatus ? (
+                    <div className="space-y-3">
+                      <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 font-medium">
+                        You already have a runner application on file for <strong>{profile?.email || user?.email}</strong>. Review your application and identity verification progress below.
+                      </div>
+                      <RunnerVerificationStatusCard
+                        profile={profile}
+                        isPrototypeSession={isPrototypeSession}
+                      />
+                      {existingVerificationStatus.identityStatus !== 'approved' && (
+                        diditSession ? (
+                          <a
+                            href={diditSession.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center space-x-2"
+                          >
+                            <span>Continue Didit Identity Verification</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleStartIdentityVerification}
+                            disabled={isStartingVerification}
+                            className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center space-x-2 cursor-pointer"
+                          >
+                            <span>{isStartingVerification ? 'Preparing Didit session…' : 'Continue / Start Identity Verification'}</span>
+                            {!isStartingVerification && <ArrowRight className="w-4 h-4" />}
+                          </button>
+                        )
+                      )}
+                      {verificationError && (
+                        <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl" role="alert">
+                          {verificationError}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setValidationError('');
+                        setCurrentStep(1);
+                      }}
+                      id="start-runner-application-btn"
+                      className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center space-x-2 cursor-pointer"
+                    >
+                      <span>Continue your application</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )
+                ) : hasRoleMismatch ? (
+                  <div className="space-y-3">
+                    <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3.5 space-y-1">
+                      <div className="font-bold">Signed in as a {profile?.role?.replace(/_/g, ' ')} account</div>
+                      <p className="text-amber-800 leading-relaxed">
+                        You are currently signed in as <strong>{profile?.email || user?.email}</strong>. Runner applications must be submitted from a dedicated Runner account.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSwitchAccountToRunner}
+                      className="w-full py-3.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center space-x-2 cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Sign Out &amp; Continue with a Runner Account</span>
+                    </button>
+                  </div>
                 ) : (
                   <div className="space-y-2">
                     <p className="text-center text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
@@ -390,10 +592,10 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
                     </p>
                     <button
                       type="button"
-                      onClick={onRequestRunnerSignIn}
+                      onClick={handleRequestRunnerAuth}
                       className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center space-x-2 cursor-pointer"
                     >
-                      <span>{isAuthenticated ? 'Open Runner account access' : 'Sign in or create Runner account'}</span>
+                      <span>Sign in or create Runner account</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -427,7 +629,7 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="e.g. Kondwani Phiri"
+                  placeholder="Enter your full legal name"
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-emerald-600 focus:bg-white transition-colors"
                 />
               </div>
@@ -461,7 +663,7 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="kondwani@example.com"
+                      placeholder="name@example.com"
                       className="w-full pl-9 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-emerald-600 focus:bg-white"
                     />
                     <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
@@ -482,7 +684,7 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
                   >
                     {MALAWI_CITIES.map((c) => (
                       <option key={c.city} value={c.city}>
-                        {c.city} (Prototype coverage)
+                        {c.city}
                       </option>
                     ))}
                     <option value="Other">Other Region in Malawi</option>

@@ -248,3 +248,25 @@ Firestore Security Rules are **not filters**. If a query could potentially retur
    - If valid, the backend marks the task `completed` and transitions the escrow hold.
 2. **Escrow Release & Wallet Crediting:**
    - Runner wallet credits and mobile money disbursement (Airtel Money / TNM Mpamba) will execute exclusively via server-side webhooks and backend services, completely isolated from client write privileges.
+
+---
+
+## 10. Super Administrator Governance & Server-Side Role Assignment
+
+1. **Client-Side Role/Status Immutability (`/users/{userId}`):**
+   - `firestore.rules` permits account creation strictly for `'customer'` (active) and `'runner'` (pending approval). Any client attempt to create `'admin'`, `'operations_admin'`, or `'super_admin'` profiles is rejected.
+   - Client `update` calls on `/users/{userId}` strictly prohibit changing `role`, `accountStatus`, `contactVerificationStatus`, `identityVerificationStatus`, or `operationalApprovalStatus`. Even an active `super_admin` cannot mutate another user's role or status from the browser Firestore SDK.
+
+2. **Server-Side Administrator Management (`super_admin` Only):**
+   - Only verified, non-demo users with `/users/{uid}.role == 'super_admin'` and `accountStatus == 'active'` may invoke `listAdminAccounts`, `assignAdminRole`, or `updateAdminAccountStatus` (via Firebase Cloud Functions or `/api/admin-management`).
+   - Allowed admin roles are strictly `'admin'`, `'operations_admin'`, and `'super_admin'`.
+   - Only pre-existing registered Firebase Authentication accounts can be promoted by email (`authAdmin.getUserByEmail`).
+   - **Self-Protection & Last-Admin Invariants:**
+     - A `super_admin` cannot modify their own role or deactivate/suspend their own account.
+     - Atomic Firestore transactions forbid demoting or deactivating the last remaining active `super_admin`.
+     - Deactivating or suspending an admin triggers `authAdmin.revokeRefreshTokens(targetUid)` and immediately blocks console access on next check.
+
+3. **Immutable Audit Trail (`/admin_audit_logs/{logId}`):**
+   - Every bootstrap, role assignment, role change, deactivation, and reactivation writes an append-only audit entry from Admin SDK.
+   - `firestore.rules` permits `read` access **only** to active `super_admin` accounts and sets `allow write: if false` for all clients.
+

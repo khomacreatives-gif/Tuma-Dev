@@ -1,21 +1,19 @@
-import { 
-  collection, 
-  doc, 
-  getDoc, 
-  getDocs, 
-  setDoc, 
-  updateDoc, 
-  query, 
-  where, 
-  orderBy, 
-  serverTimestamp 
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  query,
+  where,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
-import { 
-  OnlineServiceCategory, 
-  OnlineServiceListing, 
-  OnlineServiceProviderProfile, 
-  OnlineProviderApplicationStatus 
+import {
+  OnlineServiceCategory,
+  OnlineServiceListing,
+  OnlineServiceProviderProfile,
+  OnlineProviderApplicationStatus,
 } from '../types';
 
 enum OperationType {
@@ -27,7 +25,7 @@ enum OperationType {
   WRITE = 'write',
 }
 
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
   const errInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -37,10 +35,10 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
       isAnonymous: auth.currentUser?.isAnonymous,
     },
     operationType,
-    path
+    path,
   };
   console.error('Firestore Error in OnlineServiceService: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  throw new Error(errInfo.error || 'Firestore operation failed.');
 }
 
 export const ONLINE_SERVICE_CATEGORIES: OnlineServiceCategory[] = [
@@ -51,7 +49,7 @@ export const ONLINE_SERVICE_CATEGORIES: OnlineServiceCategory[] = [
     fullDescription: 'Expert business documentation and corporate advisory services tailored for Malawian enterprises, SMEs, and startups seeking funding or formal incorporation.',
     iconName: 'Briefcase',
     basePriceMWK: 15000,
-    popularExamples: ['Business Plans', 'Company Profiles', 'Tender & Bid Documents', 'Feasibility Studies']
+    popularExamples: ['Business Plans', 'Company Profiles', 'Tender & Bid Documents', 'Feasibility Studies'],
   },
   {
     id: 'career_services',
@@ -60,7 +58,7 @@ export const ONLINE_SERVICE_CATEGORIES: OnlineServiceCategory[] = [
     fullDescription: 'Stand out to top employers and international organizations with polished, recruiter-approved career documents and interview coaching.',
     iconName: 'FileText',
     basePriceMWK: 8000,
-    popularExamples: ['Executive Résumé', 'Cover Letters', 'LinkedIn Profile Polish', 'Interview Preparation']
+    popularExamples: ['Executive Résumé', 'Cover Letters', 'LinkedIn Profile Polish', 'Interview Preparation'],
   },
   {
     id: 'design_creative',
@@ -69,7 +67,7 @@ export const ONLINE_SERVICE_CATEGORIES: OnlineServiceCategory[] = [
     fullDescription: 'Eye-catching visual designs and professional brand assets created by top Malawian creative professionals.',
     iconName: 'Palette',
     basePriceMWK: 12000,
-    popularExamples: ['Logo & Brand Identity', 'Pitch Deck Presentations', 'Social Media Graphics', 'Flyers & Brochures']
+    popularExamples: ['Logo & Brand Identity', 'Pitch Deck Presentations', 'Social Media Graphics', 'Flyers & Brochures'],
   },
   {
     id: 'admin_data',
@@ -78,7 +76,7 @@ export const ONLINE_SERVICE_CATEGORIES: OnlineServiceCategory[] = [
     fullDescription: 'Reliable back-office support, accurate data entry, financial spreadsheet modeling, and transcription services.',
     iconName: 'Database',
     basePriceMWK: 7000,
-    popularExamples: ['Data Cleaning & Entry', 'Audio Transcription', 'Advanced Excel Modeling', 'Document Proofreading']
+    popularExamples: ['Data Cleaning & Entry', 'Audio Transcription', 'Advanced Excel Modeling', 'Document Proofreading'],
   },
   {
     id: 'research_learning',
@@ -87,112 +85,14 @@ export const ONLINE_SERVICE_CATEGORIES: OnlineServiceCategory[] = [
     fullDescription: 'Ethical academic tutoring, literature research guidance, and structured learning support. Compliant with strict academic integrity standards.',
     iconName: 'GraduationCap',
     basePriceMWK: 10000,
-    popularExamples: ['Research Guidance', 'Subject Tutoring', 'Study Notes & Summaries', 'Presentation Feedback']
-  }
+    popularExamples: ['Research Guidance', 'Subject Tutoring', 'Study Notes & Summaries', 'Presentation Feedback'],
+  },
 ];
 
-export const DEMO_ONLINE_LISTINGS: OnlineServiceListing[] = [
-  {
-    id: 'ols-101',
-    providerId: 'prov-malawi-01',
-    providerName: 'Chikondi Phiri',
-    providerAvatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-    providerRating: 4.9,
-    categoryId: 'business_corporate',
-    categoryTitle: 'Business and Corporate Services',
-    title: 'Comprehensive Business Plan & Financial Projections for Malawian SMEs',
-    description: 'Get a bank-ready business plan complete with 3-year cash flow projections, market analysis, and executive summary tailored for National Bank, FDH, or investor pitching.',
-    scopeOfWork: 'Detailed review of business concept, financial modeling in Excel, and 25-page comprehensive PDF business plan document.',
-    deliverables: ['Full Business Plan PDF', 'Excel Financial Model', 'Pitch Deck Outline'],
-    turnaroundTime: '5 Business Days',
-    startingPriceMWK: 45000,
-    revisionsIncluded: 3,
-    customerRequirements: 'Brief description of your business idea, target market, and initial capital requirements.',
-    status: 'active',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  },
-  {
-    id: 'ols-102',
-    providerId: 'prov-malawi-02',
-    providerName: 'Tadala Banda',
-    providerAvatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
-    providerRating: 4.8,
-    categoryId: 'career_services',
-    categoryTitle: 'Career Services',
-    title: 'Executive CV, Cover Letter & LinkedIn Overhaul',
-    description: 'Transform your CV into an engaging, achievement-oriented professional document that passes ATS scanners and impresses hiring managers.',
-    scopeOfWork: 'One-on-one consultation, complete CV rewrite, custom cover letter template, and LinkedIn profile optimization guide.',
-    deliverables: ['Optimized CV (Word & PDF)', 'Tailored Cover Letter', 'LinkedIn Optimization Checklist'],
-    turnaroundTime: '2 Business Days',
-    startingPriceMWK: 12000,
-    revisionsIncluded: 2,
-    customerRequirements: 'Current CV or work history details, target job roles, and career goals.',
-    status: 'active',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  },
-  {
-    id: 'ols-103',
-    providerId: 'prov-malawi-03',
-    providerName: 'Madalitso Moyo',
-    providerAvatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150',
-    providerRating: 5.0,
-    categoryId: 'design_creative',
-    categoryTitle: 'Design and Creative Services',
-    title: 'Modern Brand Identity & Logo Package for African Businesses',
-    description: 'Professional logo design, color palette selection, typography guidelines, and social media starter kit to establish your brand.',
-    scopeOfWork: 'Discovery call, 3 initial logo concepts, vector source files, and brand style guide.',
-    deliverables: ['Vector Logo Files (AI, EPS, PNG, SVG)', 'Brand Guidelines PDF', 'Social Media Profile Banners'],
-    turnaroundTime: '4 Business Days',
-    startingPriceMWK: 25000,
-    revisionsIncluded: 4,
-    customerRequirements: 'Brand values, preferred colors, and examples of logos you admire.',
-    status: 'active',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  },
-  {
-    id: 'ols-104',
-    providerId: 'prov-malawi-04',
-    providerName: 'Chimwemwe Nkhoma',
-    providerAvatarUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150',
-    providerRating: 4.9,
-    categoryId: 'admin_data',
-    categoryTitle: 'Administrative and Data Services',
-    title: 'Advanced Excel Spreadsheet Automation & Data Cleaning',
-    description: 'Custom spreadsheet creation with automated formulas, pivot tables, charts, and data cleaning for inventory, payroll, or sales tracking.',
-    scopeOfWork: 'Requirements analysis, custom spreadsheet development, formula validation, and user walkthrough.',
-    deliverables: ['Fully Functional Excel Workbook (.xlsx)', 'PDF User Instructions'],
-    turnaroundTime: '3 Business Days',
-    startingPriceMWK: 15000,
-    revisionsIncluded: 2,
-    customerRequirements: 'Sample data files and specific reporting needs.',
-    status: 'active',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  },
-  {
-    id: 'ols-105',
-    providerId: 'prov-malawi-05',
-    providerName: 'Dr. Kondwani Manda',
-    providerAvatarUrl: 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150',
-    providerRating: 5.0,
-    categoryId: 'research_learning',
-    categoryTitle: 'Research and Learning Support',
-    title: 'Ethical Academic Research Guidance & Literature Review Support',
-    description: 'Professional guidance on research methodology, literature review structuring, citation formatting (APA/Harvard), and constructive feedback.',
-    scopeOfWork: 'Review of research proposal, structural feedback notes, methodology suggestions, and citation check.',
-    deliverables: ['Detailed Feedback Report', 'Annotated Outline & Bibliography Suggestions'],
-    turnaroundTime: '5 Business Days',
-    startingPriceMWK: 30000,
-    revisionsIncluded: 2,
-    customerRequirements: 'Research topic, thesis statement, and university guidelines. (Strictly adheres to academic integrity policies: no ghostwriting or plagiarism).',
-    status: 'active',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  }
-];
+export type OnlineProviderApplicationInput = Omit<
+  OnlineServiceProviderProfile,
+  'id' | 'status' | 'rating' | 'completedProjectsCount' | 'createdAt' | 'updatedAt'
+>;
 
 export class OnlineServiceService {
   public static async getCategories(): Promise<OnlineServiceCategory[]> {
@@ -201,9 +101,8 @@ export class OnlineServiceService {
       if (snap.empty) {
         return ONLINE_SERVICE_CATEGORIES;
       }
-      return snap.docs.map(d => d.data() as OnlineServiceCategory);
-    } catch (error) {
-      console.warn('Using fallback categories due to Firestore fetch or offline state');
+      return snap.docs.map((d) => d.data() as OnlineServiceCategory);
+    } catch {
       return ONLINE_SERVICE_CATEGORIES;
     }
   }
@@ -211,23 +110,20 @@ export class OnlineServiceService {
   public static async getListings(categoryId?: string): Promise<OnlineServiceListing[]> {
     try {
       const ref = collection(db, 'online_service_listings');
-      let q = query(ref, where('status', '==', 'active'));
+      const q = query(
+        ref,
+        where('status', '==', 'active'),
+        where('providerStatus', '==', 'approved')
+      );
       const snap = await getDocs(q);
-      let listings = snap.empty 
-        ? DEMO_ONLINE_LISTINGS 
-        : snap.docs.map(d => d.data() as OnlineServiceListing);
+      let listings = snap.docs.map((d) => d.data() as OnlineServiceListing);
 
       if (categoryId && categoryId !== 'all') {
-        listings = listings.filter(l => l.categoryId === categoryId);
+        listings = listings.filter((l) => l.categoryId === categoryId);
       }
       return listings;
     } catch (error) {
-      console.warn('Using fallback listings due to Firestore fetch or offline state');
-      let listings = DEMO_ONLINE_LISTINGS;
-      if (categoryId && categoryId !== 'all') {
-        listings = listings.filter(l => l.categoryId === categoryId);
-      }
-      return listings;
+      handleFirestoreError(error, OperationType.LIST, 'online_service_listings');
     }
   }
 
@@ -238,70 +134,247 @@ export class OnlineServiceService {
       if (snap.exists()) {
         return snap.data() as OnlineServiceListing;
       }
-      return DEMO_ONLINE_LISTINGS.find(l => l.id === listingId) || null;
+      return null;
     } catch (error) {
-      return DEMO_ONLINE_LISTINGS.find(l => l.id === listingId) || null;
+      handleFirestoreError(error, OperationType.GET, `online_service_listings/${listingId}`);
     }
   }
 
-  public static async submitProviderApplication(applicationData: Omit<OnlineServiceProviderProfile, 'id' | 'status' | 'rating' | 'completedProjectsCount' | 'createdAt' | 'updatedAt'>): Promise<string> {
+  public static async getMyProviderApplication(uid: string): Promise<OnlineServiceProviderProfile | null> {
     try {
-      const uid = auth.currentUser?.uid || applicationData.uid;
-      if (!uid) {
-        throw new Error('User must be authenticated to apply as an online service provider.');
+      const appRef = doc(db, 'online_provider_applications', `op-app-${uid}`);
+      const snap = await getDoc(appRef);
+      if (!snap.exists()) return null;
+      return snap.data() as OnlineServiceProviderProfile;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `online_provider_applications/op-app-${uid}`);
+    }
+  }
+
+  public static async listProviderApplications(): Promise<OnlineServiceProviderProfile[]> {
+    try {
+      const snap = await getDocs(collection(db, 'online_provider_applications'));
+      const apps = snap.docs.map((d) => d.data() as OnlineServiceProviderProfile);
+      return apps.sort((a, b) => {
+        const aTime = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+        const bTime = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+        return bTime - aTime;
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'online_provider_applications');
+    }
+  }
+
+  public static async submitProviderApplication(applicationData: OnlineProviderApplicationInput): Promise<string> {
+    const currentUid = auth.currentUser?.uid;
+    if (!currentUid) {
+      throw new Error('Please sign in to submit an online service provider application.');
+    }
+    if (applicationData.uid && applicationData.uid !== currentUid) {
+      throw new Error('Authenticated account does not match the applicant profile.');
+    }
+
+    const appId = `op-app-${currentUid}`;
+    const appRef = doc(db, 'online_provider_applications', appId);
+    const nowIso = new Date().toISOString();
+
+    let existingSnap;
+    try {
+      existingSnap = await getDoc(appRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `online_provider_applications/${appId}`);
+    }
+
+    if (existingSnap.exists()) {
+      const existing = existingSnap.data() as OnlineServiceProviderProfile;
+      if (
+        existing.status === 'under_review' ||
+        existing.status === 'approved' ||
+        existing.status === 'suspended'
+      ) {
+        throw new Error(
+          `Your online provider application is currently "${existing.status.replace('_', ' ')}" and cannot be overwritten.`
+        );
       }
 
-      const appId = `op-app-${uid}`;
-      const profileDoc: OnlineServiceProviderProfile = {
-        ...applicationData,
-        id: uid,
-        uid,
+      const updatePayload: Record<string, unknown> = {
+        fullName: applicationData.fullName,
+        professionalDisplayName: applicationData.professionalDisplayName,
+        bio: applicationData.bio,
+        city: applicationData.city,
+        country: applicationData.country,
+        expertiseAreas: applicationData.expertiseAreas,
+        servicesOffered: applicationData.servicesOffered,
+        experienceSummary: applicationData.experienceSummary,
+        portfolioSamples: applicationData.portfolioSamples,
+        preferredLanguage: applicationData.preferredLanguage,
+        availability: applicationData.availability,
+        contactEmail: applicationData.contactEmail,
+        contactPhone: applicationData.contactPhone,
         status: 'submitted',
-        rating: 5.0,
-        completedProjectsCount: 0,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        updatedAt: nowIso,
       };
+      if (applicationData.avatarUrl) {
+        updatePayload.avatarUrl = applicationData.avatarUrl;
+      }
 
-      await setDoc(doc(db, 'online_provider_applications', appId), profileDoc);
-      await setDoc(doc(db, 'online_provider_profiles', uid), profileDoc, { merge: true });
+      try {
+        await updateDoc(appRef, updatePayload);
+        return appId;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `online_provider_applications/${appId}`);
+      }
+    }
+
+    const profileDoc: OnlineServiceProviderProfile = {
+      ...applicationData,
+      id: currentUid,
+      uid: currentUid,
+      status: 'submitted',
+      rating: 5.0,
+      completedProjectsCount: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    delete profileDoc.adminNotes;
+    delete profileDoc.rejectionReason;
+    if (!profileDoc.avatarUrl) {
+      delete profileDoc.avatarUrl;
+    }
+
+    try {
+      await setDoc(appRef, profileDoc);
       return appId;
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'online_provider_applications');
-      return '';
+      handleFirestoreError(error, OperationType.CREATE, `online_provider_applications/${appId}`);
     }
   }
 
-  public static async createServiceListing(listingData: Omit<OnlineServiceListing, 'id' | 'createdAt' | 'updatedAt'>): Promise<string> {
+  public static async createServiceListing(
+    listingData: Omit<OnlineServiceListing, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<string> {
+    const currentUid = auth.currentUser?.uid;
+    if (!currentUid || listingData.providerId !== currentUid) {
+      throw new Error('Only the authenticated approved provider can create a service listing.');
+    }
     try {
       const listingId = `ols-${Date.now()}`;
-      // Enforce minimum K5,000 service fee rule
       const validatedPrice = Math.max(5000, listingData.startingPriceMWK || 5000);
 
-      const listingDoc: OnlineServiceListing = {
+      const listingDoc: OnlineServiceListing & { providerStatus?: string } = {
         ...listingData,
         id: listingId,
+        providerId: currentUid,
         startingPriceMWK: validatedPrice,
-        status: 'active', // Approved provider listings go live or pending approval
+        status: 'active',
+        providerStatus: 'approved',
         createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
       };
 
       await setDoc(doc(db, 'online_service_listings', listingId), listingDoc);
       return listingId;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'online_service_listings');
-      return '';
     }
   }
 
-  public static async updateApplicationStatus(providerUid: string, status: OnlineProviderApplicationStatus, adminNotes?: string): Promise<void> {
+  public static async updateApplicationStatus(
+    providerUid: string,
+    status: OnlineProviderApplicationStatus,
+    adminNotes?: string
+  ): Promise<void> {
+    const appRef = doc(db, 'online_provider_applications', `op-app-${providerUid}`);
+    let appSnap;
     try {
-      const appRef = doc(db, 'online_provider_applications', `op-app-${providerUid}`);
-      const profRef = doc(db, 'online_provider_profiles', providerUid);
+      appSnap = await getDoc(appRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `online_provider_applications/op-app-${providerUid}`);
+    }
 
-      await updateDoc(appRef, { status, adminNotes: adminNotes || '', updatedAt: new Date().toISOString() });
-      await updateDoc(profRef, { status, adminNotes: adminNotes || '', updatedAt: new Date().toISOString() });
+    if (!appSnap.exists()) {
+      throw new Error('Online provider application not found.');
+    }
+
+    const appData = appSnap.data() as OnlineServiceProviderProfile;
+    const nowIso = new Date().toISOString();
+    const cleanedNotes = adminNotes || '';
+
+    try {
+      await updateDoc(appRef, {
+        status,
+        adminNotes: cleanedNotes,
+        updatedAt: nowIso,
+      });
+
+      const profRef = doc(db, 'online_provider_profiles', providerUid);
+      if (status === 'approved') {
+        const existingProfSnap = await getDoc(profRef);
+        const preservedCreatedAt = existingProfSnap.exists()
+          ? existingProfSnap.data()?.createdAt || appData.createdAt || nowIso
+          : appData.createdAt || nowIso;
+        const publicProfile: Record<string, unknown> = {
+          id: providerUid,
+          uid: providerUid,
+          professionalDisplayName: appData.professionalDisplayName,
+          bio: appData.bio || '',
+          city: appData.city,
+          country: appData.country || 'Malawi',
+          expertiseAreas: Array.isArray(appData.expertiseAreas) ? appData.expertiseAreas : [],
+          servicesOffered: Array.isArray(appData.servicesOffered) ? appData.servicesOffered : [],
+          experienceSummary: appData.experienceSummary || '',
+          portfolioSamples: Array.isArray(appData.portfolioSamples) ? appData.portfolioSamples : [],
+          preferredLanguage: appData.preferredLanguage || 'English',
+          availability: appData.availability || '',
+          rating: typeof appData.rating === 'number' ? appData.rating : 5.0,
+          completedProjectsCount:
+            typeof appData.completedProjectsCount === 'number' ? appData.completedProjectsCount : 0,
+          status: 'approved',
+          createdAt: preservedCreatedAt,
+          updatedAt: nowIso,
+        };
+        if (appData.avatarUrl) {
+          publicProfile.avatarUrl = appData.avatarUrl;
+        }
+        // Full overwrite (without merge: true) strips any legacy PII or adminNotes fields
+        await setDoc(profRef, publicProfile);
+
+        // Propagate approved providerStatus to all listings of this provider
+        const listingsSnap = await getDocs(
+          query(collection(db, 'online_service_listings'), where('providerId', '==', providerUid))
+        );
+        await Promise.all(
+          listingsSnap.docs.map((listingDoc) =>
+            updateDoc(doc(db, 'online_service_listings', listingDoc.id), {
+              providerStatus: 'approved',
+              updatedAt: nowIso,
+            })
+          )
+        );
+      } else {
+        const profSnap = await getDoc(profRef);
+        if (profSnap.exists()) {
+          await updateDoc(profRef, {
+            status,
+            updatedAt: nowIso,
+          });
+        }
+
+        if (status === 'suspended' || status === 'rejected' || status === 'under_review' || status === 'submitted') {
+          const listingsSnap = await getDocs(
+            query(collection(db, 'online_service_listings'), where('providerId', '==', providerUid))
+          );
+          await Promise.all(
+            listingsSnap.docs.map((listingDoc) =>
+              updateDoc(doc(db, 'online_service_listings', listingDoc.id), {
+                status: 'suspended',
+                providerStatus: status,
+                updatedAt: nowIso,
+              })
+            )
+          );
+        }
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `online_provider_applications/op-app-${providerUid}`);
     }

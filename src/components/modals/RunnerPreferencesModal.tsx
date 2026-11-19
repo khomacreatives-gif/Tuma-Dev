@@ -205,9 +205,6 @@ export function RunnerPreferencesModal({
                 <h2 className="text-base sm:text-lg font-extrabold text-white font-heading tracking-tight">
                   Your runner availability
                 </h2>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800">
-                  Settings Prototype
-                </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
                 Set working status, preferred task categories, transport mode, and city coverage
@@ -227,14 +224,14 @@ export function RunnerPreferencesModal({
         {/* Scrollable Content */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6 text-slate-800 text-xs sm:text-sm">
           
-          {/* Prototype disclaimer banner */}
+          {/* Runner Coverage Banner */}
           <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-4 text-xs text-emerald-900 space-y-1">
             <div className="font-bold flex items-center space-x-1.5 text-emerald-950">
               <Info className="w-4 h-4 text-emerald-700 shrink-0" />
-              <span>Simulated Prototype Settings</span>
+              <span>Runner Coverage & Dispatch Preferences</span>
             </div>
             <p className="text-emerald-800/90 leading-relaxed">
-              Your availability is simulated in this prototype. In the production version, it would help TUMA show suitable tasks.
+              Your availability, city hub, and transport mode help TUMA match you with suitable errands in your area.
             </p>
           </div>
 
@@ -296,7 +293,7 @@ export function RunnerPreferencesModal({
                 <div>
                   <div className="font-bold text-xs sm:text-sm">Taking a break</div>
                   <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                    Temporarily resting — no new demo tasks suggested
+                    Temporarily resting — new task dispatch paused
                   </p>
                 </div>
               </button>
@@ -399,7 +396,7 @@ export function RunnerPreferencesModal({
               })}
             </div>
 
-            {/* Selectable demo areas in chosen city */}
+            {/* Selectable operating areas in chosen city */}
             <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
               <span className="text-[11px] font-bold text-slate-700 block">
                 Selectable local hubs in {preferences.cityHub}:

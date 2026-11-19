@@ -1,5 +1,6 @@
 import React, { useState, useEffect, Suspense, lazy } from 'react';
-import { AuthProvider } from './context/AuthContext';
+import { CheckCircle2, X } from 'lucide-react';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
 import { HeroSection } from './components/sections/HeroSection';
@@ -11,9 +12,15 @@ import { CoverageSection } from './components/sections/CoverageSection';
 import { CtaSection } from './components/sections/CtaSection';
 
 import type { TrustCentreTab } from './components/modals/TrustCentreModal';
-import { TaskCategory, TaskUrgency, Task, OnlineServiceListing } from './types';
+import { TaskCategory, TaskUrgency, Task, OnlineServiceListing, UserProfile } from './types';
 import { AdminDashboardView } from './components/views/AdminDashboardView';
 import { AskTumaAssistant } from './components/common/AskTumaAssistant';
+import { isActiveOpsAdminProfile } from './lib/opsAuthorization';
+import {
+  canAccessCustomerWorkspace,
+  canAccessRunnerDispatchPortal,
+  canAccessRunnerWorkspace,
+} from './lib/workspaceAccess';
 
 // Performance Optimization: Lazy-load modal overlays to drastically reduce initial bundle size for low-data conditions
 const HireRunnerModal = lazy(() =>
@@ -68,7 +75,18 @@ const OnlineServiceDetailModal = lazy(() =>
   import('./components/modals/OnlineServiceDetailModal').then((m) => ({ default: m.OnlineServiceDetailModal }))
 );
 
-export function App() {
+type PostAuthTarget =
+  | 'customer_workspace'
+  | 'runner_workspace'
+  | 'hire_runner'
+  | 'online_provider_apply'
+  | 'online_service_detail'
+  | 'runner_apply'
+  | null;
+
+function AppContent() {
+  const { user, profile, loading, isAuthenticated, isPrototypeSession } = useAuth();
+
   const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
   const [isHireModalOpen, setIsHireModalOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<TaskCategory>('grocery_market');
@@ -87,12 +105,15 @@ export function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [authModalRole, setAuthModalRole] = useState<'customer' | 'runner'>('customer');
+  const [postAuthTarget, setPostAuthTarget] = useState<PostAuthTarget>(null);
   const [activeDivision, setActiveDivision] = useState<'local' | 'online'>('local');
   const [isOnlineProviderApplyOpen, setIsOnlineProviderApplyOpen] = useState(false);
   const [selectedOnlineListing, setSelectedOnlineListing] = useState<OnlineServiceListing | null>(null);
   const [isOnlineDetailOpen, setIsOnlineDetailOpen] = useState(false);
   const [isAdminRoute, setIsAdminRoute] = useState(false);
   const [isKhomaModalOpen, setIsKhomaModalOpen] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [initialRouteHandled, setInitialRouteHandled] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -103,20 +124,54 @@ export function App() {
     }
   }, []);
 
+  // Reopen the appropriate role workspace when returning from PayChangu redirect (/customer or /runner)
+  useEffect(() => {
+    if (typeof window === 'undefined' || loading || initialRouteHandled) return;
+    const path = window.location.pathname;
+    if (path === '/customer') {
+      setInitialRouteHandled(true);
+      if (canAccessCustomerWorkspace({ user, profile, isAuthenticated, isPrototypeSession })) {
+        setActivePortalModal('customer');
+      } else if (!isAuthenticated) {
+        setAuthModalMode('login');
+        setAuthModalRole('customer');
+        setPostAuthTarget('customer_workspace');
+        setIsAuthModalOpen(true);
+      }
+    } else if (path === '/runner') {
+      setInitialRouteHandled(true);
+      if (canAccessRunnerWorkspace({ user, profile, isAuthenticated, isPrototypeSession })) {
+        setIsRunnerWorkspaceOpen(true);
+      } else if (!isAuthenticated) {
+        setAuthModalMode('login');
+        setAuthModalRole('runner');
+        setPostAuthTarget('runner_workspace');
+        setIsAuthModalOpen(true);
+      }
+    } else {
+      setInitialRouteHandled(true);
+    }
+  }, [loading, initialRouteHandled, user, profile, isAuthenticated, isPrototypeSession]);
+
   if (isAdminRoute) {
     return (
-      <AuthProvider>
-        <AdminDashboardView onReturnToHome={() => {
+      <AdminDashboardView
+        onReturnToHome={() => {
           setIsAdminRoute(false);
           window.history.pushState({}, '', '/');
-        }} />
-      </AuthProvider>
+        }}
+      />
     );
   }
 
-  const handleOpenAuthModal = (mode: 'login' | 'register' = 'login', defaultRole: 'customer' | 'runner' = 'customer') => {
+  const handleOpenAuthModal = (
+    mode: 'login' | 'register' = 'login',
+    defaultRole: 'customer' | 'runner' = 'customer',
+    nextTarget: PostAuthTarget = null
+  ) => {
     setAuthModalMode(mode);
     setAuthModalRole(defaultRole);
+    setPostAuthTarget(nextTarget);
     setIsAuthModalOpen(true);
   };
 
@@ -138,27 +193,78 @@ export function App() {
     setIsTrustCentreOpen(true);
   };
 
-  const handleProceedFromEstimator = (category: TaskCategory, urgency: TaskUrgency) => {
+  const handleProceedFromEstimator = (category: TaskCategory, _urgency: TaskUrgency) => {
     setSelectedCategory(category);
     setIsEstimatorModalOpen(false);
     setIsHireModalOpen(true);
   };
 
-  const handleOpenRunnerDemo = (tab: 'available' | 'my_tasks' | 'updates' | 'earnings' = 'available') => {
-    setRunnerPortalInitialTab(tab);
-    setActivePortalModal('runner');
+  const handleOpenRunnerWorkspace = () => {
+    const accessParams = { user, profile, isAuthenticated, isPrototypeSession };
+    if (!isAuthenticated || isPrototypeSession) {
+      handleOpenAuthModal('login', 'runner', 'runner_workspace');
+      return;
+    }
+    if (canAccessRunnerWorkspace(accessParams)) {
+      setIsRunnerWorkspaceOpen(true);
+    } else {
+      setIsWorkspaceChoiceOpen(true);
+    }
+  };
+
+  const handleOpenPortalModal = (portal: 'customer' | 'runner' | 'admin') => {
+    const accessParams = { user, profile, isAuthenticated, isPrototypeSession };
+
+    if (portal === 'admin') {
+      if (isActiveOpsAdminProfile(profile) && isAuthenticated && !isPrototypeSession) {
+        window.history.pushState({}, '', '/admin');
+        setIsAdminRoute(true);
+      } else {
+        setActivePortalModal('admin');
+      }
+      return;
+    }
+
+    if (portal === 'runner') {
+      if (canAccessRunnerDispatchPortal(accessParams)) {
+        setRunnerPortalInitialTab('available');
+        setActivePortalModal('runner');
+      } else if (canAccessRunnerWorkspace(accessParams)) {
+        // Pending or not-yet-approved runners land in their workspace / onboarding card, never live dispatch
+        setIsRunnerWorkspaceOpen(true);
+      } else {
+        handleOpenAuthModal('login', 'runner', 'runner_workspace');
+      }
+      return;
+    }
+
+    // Customer portal
+    if (!isAuthenticated || isPrototypeSession) {
+      handleOpenAuthModal('login', 'customer', 'customer_workspace');
+      return;
+    }
+    setActivePortalModal('customer');
+  };
+
+  const handleOpenRunnerPortalFromWorkspace = (tab: 'available' | 'my_tasks' | 'updates' | 'earnings' = 'available') => {
+    const accessParams = { user, profile, isAuthenticated, isPrototypeSession };
+    if (canAccessRunnerDispatchPortal(accessParams)) {
+      setRunnerPortalInitialTab(tab);
+      setActivePortalModal('runner');
+    } else {
+      setIsRunnerWorkspaceOpen(true);
+    }
   };
 
   return (
-    <AuthProvider>
-      <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-900 selection:bg-emerald-500 selection:text-slate-950">
-        {/* Primary Navigation */}
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans text-slate-900 selection:bg-emerald-500 selection:text-slate-950">
+      {/* Primary Navigation */}
       <Navbar
         onOpenHireModal={() => handleOpenHireModal()}
         onOpenApplyModal={() => setIsApplyModalOpen(true)}
         onOpenEstimatorModal={() => setIsEstimatorModalOpen(true)}
-        onOpenPortalModal={(portal) => setActivePortalModal(portal)}
-        onOpenRunnerDemo={() => handleOpenRunnerDemo('available')}
+        onOpenPortalModal={handleOpenPortalModal}
+        onOpenRunnerWorkspace={handleOpenRunnerWorkspace}
         onOpenTrackModal={() => handleOpenTracking()}
         onOpenTrustCentre={(tab) => handleOpenTrustCentre(tab)}
         onOpenMyTuma={() => setIsWorkspaceChoiceOpen(true)}
@@ -166,6 +272,25 @@ export function App() {
         onOpenHowItWorks={() => setIsHowItWorksOpen(true)}
         onOpenOnlineServices={() => setActiveDivision('online')}
       />
+
+      {statusBanner && (
+        <div role="status" className="bg-emerald-700 text-white px-4 py-3 text-xs font-bold">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{statusBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStatusBanner(null)}
+              aria-label="Dismiss notification"
+              className="p-1 hover:bg-white/10 rounded-lg cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Division Switcher Banner if in Online Mode */}
       {activeDivision === 'online' && (
@@ -204,7 +329,6 @@ export function App() {
               onOpenHireModal={handleOpenHireModal}
               onOpenApplyModal={() => setIsApplyModalOpen(true)}
               onOpenEstimatorModal={() => setIsEstimatorModalOpen(true)}
-              onOpenRunnerDemo={() => setActivePortalModal('runner')}
               onOpenTrackModal={() => handleOpenTracking()}
               onOpenHowItWorks={() => setIsHowItWorksOpen(true)}
             />
@@ -213,7 +337,6 @@ export function App() {
             <HowItWorksSection
               onOpenHireModal={() => handleOpenHireModal()}
               onOpenApplyModal={() => setIsApplyModalOpen(true)}
-              onOpenRunnerDemo={() => setActivePortalModal('runner')}
             />
 
             {/* 3. Errand Categories & Services Section */}
@@ -225,7 +348,7 @@ export function App() {
             <WhyTumaSection />
 
             {/* 5. Safety & 4-Step Verification Protocol */}
-            <SafetyVerificationSection 
+            <SafetyVerificationSection
               onOpenTrustCentre={(tab) => handleOpenTrustCentre(tab)}
             />
 
@@ -236,7 +359,6 @@ export function App() {
             <CtaSection
               onOpenHireModal={() => handleOpenHireModal()}
               onOpenApplyModal={() => setIsApplyModalOpen(true)}
-              onOpenRunnerDemo={() => setActivePortalModal('runner')}
             />
           </>
         )}
@@ -247,8 +369,7 @@ export function App() {
         onOpenHireModal={() => handleOpenHireModal()}
         onOpenApplyModal={() => setIsApplyModalOpen(true)}
         onOpenEstimatorModal={() => setIsEstimatorModalOpen(true)}
-        onOpenPortalModal={(portal) => setActivePortalModal(portal)}
-        onOpenRunnerDemo={() => setActivePortalModal('runner')}
+        onOpenPortalModal={handleOpenPortalModal}
         onOpenTrackModal={() => handleOpenTracking()}
         onOpenTrustCentre={(tab) => handleOpenTrustCentre(tab)}
         onOpenKhomaModal={() => setIsKhomaModalOpen(true)}
@@ -271,6 +392,7 @@ export function App() {
             onClose={() => setIsHireModalOpen(false)}
             initialCategory={selectedCategory}
             onOpenTracking={(refCode, pin) => handleOpenTracking(refCode, pin)}
+            onRequestCustomerSignIn={(mode = 'login') => handleOpenAuthModal(mode, 'customer', 'hire_runner')}
           />
         )}
 
@@ -288,6 +410,7 @@ export function App() {
               setIsTrackingModalOpen(false);
               setIsHireModalOpen(true);
             }}
+            onOpenAuthModal={(mode = 'login') => handleOpenAuthModal(mode, 'customer')}
           />
         )}
 
@@ -295,7 +418,7 @@ export function App() {
           <RunnerApplyModal
             isOpen={isApplyModalOpen}
             onClose={() => setIsApplyModalOpen(false)}
-            onRequestRunnerSignIn={() => handleOpenAuthModal('register', 'runner')}
+            onRequestRunnerSignIn={() => handleOpenAuthModal('register', 'runner', 'runner_apply')}
           />
         )}
 
@@ -317,7 +440,6 @@ export function App() {
           />
         )}
 
-        {/* Future Architectural Portal Previews & Workspace Prototypes */}
         {activePortalModal === 'customer' && (
           <CustomerPortalModal
             isOpen={activePortalModal === 'customer'}
@@ -330,11 +452,7 @@ export function App() {
               setActivePortalModal(null);
               handleOpenTracking(ref);
             }}
-            onSwitchToRunnerWorkspace={() => {
-              setActivePortalModal(null);
-              setIsRunnerWorkspaceOpen(true);
-            }}
-            onOpenAuthModal={(mode) => handleOpenAuthModal(mode, 'customer')}
+            onOpenAuthModal={(mode) => handleOpenAuthModal(mode, 'customer', 'customer_workspace')}
           />
         )}
 
@@ -342,16 +460,13 @@ export function App() {
           <RunnerWorkspaceModal
             isOpen={isRunnerWorkspaceOpen}
             onClose={() => setIsRunnerWorkspaceOpen(false)}
-            onOpenRunnerDemo={(tab) => {
-              setIsRunnerWorkspaceOpen(false);
-              handleOpenRunnerDemo(tab);
-            }}
+            onOpenRunnerPortal={handleOpenRunnerPortalFromWorkspace}
             onOpenPreferencesModal={() => setIsRunnerPreferencesOpen(true)}
-            onSwitchToCustomerWorkspace={() => {
+            onOpenApplyModal={() => {
               setIsRunnerWorkspaceOpen(false);
-              setActivePortalModal('customer');
+              setIsApplyModalOpen(true);
             }}
-            onOpenAuthModal={(mode, role) => handleOpenAuthModal(mode, role || 'runner')}
+            onOpenAuthModal={(mode, role) => handleOpenAuthModal(mode, role || 'runner', 'runner_workspace')}
           />
         )}
 
@@ -396,11 +511,42 @@ export function App() {
         {isAuthModalOpen && (
           <AuthModal
             isOpen={isAuthModalOpen}
-            onClose={() => setIsAuthModalOpen(false)}
+            onClose={() => {
+              setIsAuthModalOpen(false);
+              setPostAuthTarget(null);
+            }}
             initialMode={authModalMode}
             defaultRole={authModalRole}
-            onSuccess={() => {
+            onSuccess={(signedInProfile?: UserProfile) => {
               setIsAuthModalOpen(false);
+              const next = postAuthTarget;
+              setPostAuthTarget(null);
+
+              if (
+                isActiveOpsAdminProfile(signedInProfile) &&
+                !isApplyModalOpen &&
+                !isHireModalOpen &&
+                !isOnlineProviderApplyOpen &&
+                activePortalModal === null
+              ) {
+                window.history.pushState({}, '', '/admin');
+                setIsAdminRoute(true);
+                return;
+              }
+
+              if (next === 'hire_runner') {
+                setIsHireModalOpen(true);
+              } else if (next === 'online_provider_apply') {
+                setIsOnlineProviderApplyOpen(true);
+              } else if (next === 'online_service_detail') {
+                setIsOnlineDetailOpen(true);
+              } else if (next === 'runner_apply') {
+                setIsApplyModalOpen(true);
+              } else if (next === 'runner_workspace' && signedInProfile?.role === 'runner') {
+                setIsRunnerWorkspaceOpen(true);
+              } else if (next === 'customer_workspace' && signedInProfile?.role === 'customer') {
+                setActivePortalModal('customer');
+              }
             }}
           />
         )}
@@ -418,8 +564,11 @@ export function App() {
           <OnlineProviderApplyModal
             isOpen={isOnlineProviderApplyOpen}
             onClose={() => setIsOnlineProviderApplyOpen(false)}
+            onRequestSignIn={(mode = 'login') =>
+              handleOpenAuthModal(mode, 'customer', 'online_provider_apply')
+            }
             onSuccess={() => {
-              alert('Online provider application submitted successfully!');
+              setStatusBanner('Online service provider application submitted for TUMA review.');
             }}
           />
         )}
@@ -432,10 +581,23 @@ export function App() {
               setIsOnlineDetailOpen(false);
               setSelectedOnlineListing(null);
             }}
+            onRequestSignIn={(mode = 'login') =>
+              handleOpenAuthModal(mode, 'customer', 'online_service_detail')
+            }
+            onProjectSubmitted={(title) => {
+              setStatusBanner(`Project request submitted for "${title}". Our operations team and provider will follow up.`);
+            }}
           />
         )}
       </Suspense>
-      </div>
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <AuthProvider>
+      <AppContent />
     </AuthProvider>
   );
 }

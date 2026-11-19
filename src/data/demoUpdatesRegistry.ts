@@ -1,7 +1,7 @@
 import { DemoUpdate, DemoUpdateRole, DemoUpdateCategory } from '../types';
 
 export const UPDATES_DISCLAIMER_TEXT = 
-  'Updates shown here are simulated for the TUMA prototype. Real notification channels will be introduced before launch.';
+  'Updates reflect task activity and preferences for your current session.';
 
 export const INITIAL_DEMO_UPDATES: DemoUpdate[] = [
   // Customer Updates

@@ -1,23 +1,392 @@
 /**
  * TUMA Netlify Serverless Function: PayChangu Webhook Listener (/api/paychangu-webhook)
- * Enforces fail-closed HMAC-SHA256 signature verification, server-side API re-verification,
- * and atomic Firestore transaction updates.
+ * Enforces fail-closed HMAC-SHA256 signature verification, strict event_type validation,
+ * server-side API re-verification, post-verification reversal/audit lifecycle,
+ * and atomic Firestore transaction updates for task fees and runner profile promotions.
  */
 import crypto from 'node:crypto';
 import { getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 
+const RUNNER_PROMOTION_DURATIONS = {
+  daily: 1,
+  weekly: 7,
+  monthly: 30,
+};
+
+const REVERSAL_STATUSES = ['reversed', 'refunded', 'chargeback', 'disputed'];
+const NEGATIVE_SETTLEMENT_STATUSES = [
+  'failed',
+  'cancelled',
+  'canceled',
+  'declined',
+  'reversed',
+  'refunded',
+  'chargeback',
+  'disputed',
+];
+
 function matchesVerifiedPayment(verification, txRef, expectedAmount) {
   const payment = verification?.data;
-  if (!payment || verification?.status !== 'success') return false;
-  if (payment.tx_ref !== txRef) return false;
-  const paidAmount = Number(payment.amount || payment.charged_amount || 0);
-  const currency = String(payment.currency || 'MWK').toUpperCase();
-  if (currency !== 'MWK') return false;
-  return paidAmount >= expectedAmount;
+  return verification?.status === 'success' &&
+    payment !== null &&
+    typeof payment === 'object' &&
+    payment.tx_ref === txRef &&
+    String(payment.currency || '').toUpperCase() === 'MWK' &&
+    String(payment.status || '').toLowerCase() === 'success' &&
+    Number.isSafeInteger(Number(payment.amount)) &&
+    Number(payment.amount) === expectedAmount &&
+    payment.event_type === 'checkout.payment';
 }
 
-export async function defaultHandler(req, context) {
+function normalizeWebhookMetadata(body) {
+  const txRef = typeof body?.tx_ref === 'string'
+    ? body.tx_ref.trim()
+    : typeof body?.data?.tx_ref === 'string'
+      ? body.data.tx_ref.trim()
+      : '';
+
+  const rawEventType = typeof body?.event_type === 'string'
+    ? body.event_type
+    : typeof body?.data?.event_type === 'string'
+      ? body.data.event_type
+      : typeof body?.event === 'string'
+        ? body.event
+        : '';
+
+  const rawStatus = typeof body?.status === 'string'
+    ? body.status
+    : typeof body?.data?.status === 'string'
+      ? body.data.status
+      : '';
+
+  const rawEventId = typeof body?.event_id === 'string'
+    ? body.event_id
+    : typeof body?.id === 'string'
+      ? body.id
+      : typeof body?.data?.event_id === 'string'
+        ? body.data.event_id
+        : typeof body?.data?.id === 'string'
+          ? body.data.id
+          : '';
+
+  const rawRef = typeof body?.reference === 'string'
+    ? body.reference
+    : typeof body?.data?.reference === 'string'
+      ? body.data.reference
+      : '';
+
+  const eventId = rawEventId.trim();
+  const webhookReference = rawRef.trim();
+
+  return {
+    txRef,
+    webhookEventType: rawEventType.trim().toLowerCase(),
+    webhookStatus: rawStatus.trim().toLowerCase(),
+    webhookReference,
+    eventId,
+    hasReliableEventId: Boolean(eventId),
+  };
+}
+
+function mapNegativeSettlementStatus(providerStatus) {
+  const normalized = String(providerStatus || '').toLowerCase();
+  if (normalized === 'refunded') return 'refunded';
+  if (normalized === 'chargeback') return 'chargeback';
+  if (normalized === 'disputed') return 'disputed';
+  return 'reversed';
+}
+
+function classifyPostVerificationEvent({ currentIntentStatus, verification, webhookMeta }) {
+  const payment = verification?.data;
+  const verifiedStatus = String(payment?.status || '').toLowerCase();
+  const verifiedEventType = String(payment?.event_type || '').toLowerCase();
+  const webhookEventType = String(webhookMeta?.webhookEventType || '').toLowerCase();
+  const webhookStatus = String(webhookMeta?.webhookStatus || '').toLowerCase();
+
+  if (NEGATIVE_SETTLEMENT_STATUSES.includes(verifiedStatus)) {
+    if (!webhookMeta?.hasReliableEventId) {
+      return {
+        action: 'flag_review',
+        reason: 'missing_unique_event_id_for_reversal',
+        verifiedStatus,
+        verifiedEventType,
+      };
+    }
+    return {
+      action: 'apply_reversal',
+      targetStatus: mapNegativeSettlementStatus(verifiedStatus),
+      verifiedStatus,
+      verifiedEventType,
+    };
+  }
+
+  if (verifiedStatus === 'success' && verifiedEventType === 'checkout.payment') {
+    const hasConflictingWebhookEvent = Boolean(webhookEventType && webhookEventType !== 'checkout.payment');
+    const hasConflictingWebhookStatus = Boolean(webhookStatus && webhookStatus !== 'success');
+    if (hasConflictingWebhookEvent || hasConflictingWebhookStatus) {
+      return {
+        action: 'flag_review',
+        reason: 'unconfirmed_post_payment_webhook',
+        verifiedStatus,
+        verifiedEventType,
+      };
+    }
+
+    if (REVERSAL_STATUSES.includes(currentIntentStatus)) {
+      return {
+        action: 'ignore_stale_success',
+        verifiedStatus,
+        verifiedEventType,
+      };
+    }
+
+    return {
+      action: 'duplicate_success',
+      verifiedStatus,
+      verifiedEventType,
+    };
+  }
+
+  return {
+    action: 'flag_review',
+    reason: 'unexpected_post_verification_state',
+    verifiedStatus,
+    verifiedEventType,
+  };
+}
+
+function buildSettlementEventKey({ txRef, actionStatus, providerReference, webhookMeta, verifiedStatus }) {
+  const eventId = webhookMeta?.eventId || webhookMeta?.webhookReference || 'fallback-id';
+  const raw = [
+    txRef,
+    actionStatus,
+    providerReference || '',
+    eventId,
+    verifiedStatus || 'none',
+  ].join('|');
+  return crypto.createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 40);
+}
+
+function isApprovedActiveRunnerData(runnerData) {
+  return runnerData &&
+    runnerData.role === 'runner' &&
+    runnerData.accountStatus === 'active' &&
+    runnerData.contactVerificationStatus === 'verified' &&
+    runnerData.identityVerificationStatus === 'approved' &&
+    runnerData.operationalApprovalStatus === 'approved';
+}
+
+async function handlePostVerificationSettlement({
+  db,
+  intentRef,
+  txRef,
+  intentType,
+  providerReference,
+  verification,
+  webhookMeta,
+  currentIntentStatus,
+}) {
+  const classification = classifyPostVerificationEvent({
+    currentIntentStatus,
+    verification,
+    webhookMeta,
+  });
+
+  if (classification.action === 'duplicate_success') {
+    return jsonResponse(200, { success: true, duplicate: true, paymentStatus: 'verified', txRef });
+  }
+
+  if (classification.action === 'ignore_stale_success') {
+    return jsonResponse(200, {
+      success: true,
+      duplicate: true,
+      ignored: true,
+      paymentStatus: currentIntentStatus,
+      txRef,
+    });
+  }
+
+  const isReversal = classification.action === 'apply_reversal';
+  const targetStatus = isReversal ? classification.targetStatus : currentIntentStatus;
+  const eventKey = buildSettlementEventKey({
+    txRef,
+    actionStatus: isReversal ? targetStatus : classification.reason,
+    providerReference,
+    webhookMeta,
+    verifiedStatus: classification.verifiedStatus,
+  });
+
+  const auditRef = db.collection('payment_audit_events').doc(eventKey);
+
+  const txOutcome = await db.runTransaction(async (transaction) => {
+    const currentIntent = await transaction.get(intentRef);
+    if (!currentIntent.exists) {
+      return { outcome: 'missing' };
+    }
+
+    const latestStatus = currentIntent.get('status');
+    const priorKeys = Array.isArray(currentIntent.get('processedSettlementEventKeys'))
+      ? currentIntent.get('processedSettlementEventKeys')
+      : [];
+    const priorHistory = Array.isArray(currentIntent.get('reversalHistory'))
+      ? currentIntent.get('reversalHistory')
+      : [];
+
+    if (priorKeys.includes(eventKey) || (isReversal && REVERSAL_STATUSES.includes(latestStatus) && latestStatus === targetStatus)) {
+      return { outcome: 'duplicate_event', status: latestStatus, isReversal };
+    }
+
+    const runnerUid = currentIntent.get('runnerUid');
+    const taskId = currentIntent.get('taskId');
+    const runnerRef = intentType === 'runner_promotion' && runnerUid ? db.collection('users').doc(runnerUid) : null;
+    const taskRef = intentType !== 'runner_promotion' && taskId ? db.collection('tasks').doc(taskId) : null;
+    const lockRef = intentType !== 'runner_promotion' && taskId ? db.collection('payment_locks').doc(taskId) : null;
+
+    const [runnerSnap, taskSnap, lockSnap] = await Promise.all([
+      runnerRef ? transaction.get(runnerRef) : Promise.resolve(null),
+      taskRef ? transaction.get(taskRef) : Promise.resolve(null),
+      lockRef ? transaction.get(lockRef) : Promise.resolve(null),
+    ]);
+
+    const recordedAtIso = new Date().toISOString();
+    const auditEntry = {
+      eventKey,
+      action: isReversal ? 'settlement_reversal' : 'settlement_review_required',
+      previousIntentStatus: latestStatus,
+      newIntentStatus: isReversal ? targetStatus : latestStatus,
+      providerStatus: classification.verifiedStatus || null,
+      providerEventType: classification.verifiedEventType || null,
+      webhookEventType: webhookMeta.webhookEventType || null,
+      webhookStatus: webhookMeta.webhookStatus || null,
+      webhookReference: webhookMeta.webhookReference || null,
+      providerReference,
+      reason: isReversal ? targetStatus : classification.reason,
+      recordedAt: recordedAtIso,
+    };
+
+    const intentPatch = {
+      lastProviderStatus: classification.verifiedStatus || null,
+      lastWebhookEventType: webhookMeta.webhookEventType || null,
+      reversalHistory: [...priorHistory, auditEntry],
+      processedSettlementEventKeys: [...priorKeys, eventKey],
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    if (isReversal) {
+      intentPatch.status = targetStatus;
+      intentPatch.reversedAt = currentIntent.get('reversedAt') || FieldValue.serverTimestamp();
+    } else {
+      intentPatch.settlementReviewRequired = true;
+      intentPatch.settlementReviewReason = classification.reason;
+    }
+
+    transaction.update(intentRef, intentPatch);
+    transaction.set(auditRef, {
+      eventKey,
+      txRef,
+      intentType,
+      ...(taskId ? { taskId } : {}),
+      ...(runnerUid ? { runnerUid } : {}),
+      ...auditEntry,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    if (isReversal) {
+      if (intentType === 'runner_promotion' && runnerSnap?.exists) {
+        const runnerPatch = {
+          promotionRevocationReason: targetStatus,
+          promotionRevokedTxRef: txRef,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        if (runnerSnap.get('lastPromotionTxRef') === txRef) {
+          runnerPatch.isPromoted = false;
+          runnerPatch.promotedUntil = null;
+          runnerPatch.promotionPlan = null;
+        }
+        transaction.update(runnerRef, runnerPatch);
+      }
+
+      if (intentType !== 'runner_promotion') {
+        if (lockSnap?.exists && lockSnap.get('txRef') === txRef) {
+          transaction.update(lockRef, {
+            status: targetStatus,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        if (taskSnap?.exists) {
+          const priorHandoverEvents = Array.isArray(taskSnap.get('handoverEvents'))
+            ? taskSnap.get('handoverEvents')
+            : [];
+          const taskPatch = {
+            paymentStatus: targetStatus,
+            paymentReversedAt: taskSnap.get('paymentReversedAt') || FieldValue.serverTimestamp(),
+            settlementIssueFlag: true,
+            supportRequested: true,
+            handoverEvents: [
+              ...priorHandoverEvents,
+              {
+                time: recordedAtIso,
+                label: `Payment ${targetStatus}`,
+                actor: 'System',
+                detail: `PayChangu reported "${classification.verifiedStatus || targetStatus}" for ${txRef}.`,
+              },
+            ],
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+          if (taskSnap.get('status') === 'request_received' && !taskSnap.get('assignedRunnerId')) {
+            taskPatch.status = 'cancelled';
+            taskPatch.statusLabel = 'Cancelled (Payment Reversed)';
+            taskPatch.cancellationReason = `Payment ${targetStatus}`;
+            taskPatch.cancelledAt = taskSnap.get('cancelledAt') || FieldValue.serverTimestamp();
+          }
+          transaction.update(taskRef, taskPatch);
+        }
+      }
+    } else if (taskSnap?.exists) {
+      transaction.update(taskRef, {
+        settlementReviewRequired: true,
+        supportRequested: true,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    return { outcome: isReversal ? 'reversed' : 'review_required', status: isReversal ? targetStatus : latestStatus };
+  });
+
+  if (txOutcome.outcome === 'missing') {
+    return jsonResponse(404, { success: false, message: 'Payment attempt not found.' });
+  }
+  if (txOutcome.outcome === 'duplicate_event' || txOutcome.outcome === 'duplicate_reversal') {
+    return jsonResponse(200, {
+      success: true,
+      duplicate: true,
+      quarantined: !txOutcome.isReversal,
+      reviewRequired: !txOutcome.isReversal,
+      reversal: Boolean(txOutcome.isReversal),
+      paymentStatus: txOutcome.status,
+      txRef,
+    });
+  }
+  if (txOutcome.outcome === 'review_required') {
+    return jsonResponse(200, {
+      success: true,
+      quarantined: true,
+      reviewRequired: true,
+      paymentStatus: txOutcome.status,
+      txRef,
+    });
+  }
+
+  return jsonResponse(200, {
+    success: true,
+    reversal: true,
+    paymentStatus: txOutcome.status,
+    txRef,
+  });
+}
+
+export async function defaultHandler(req) {
   if (req.method !== 'POST') {
     return jsonResponse(405, { success: false, message: 'Method Not Allowed' });
   }
@@ -28,9 +397,33 @@ export async function defaultHandler(req, context) {
   }
 
   const webhookSecret = process.env.PAYCHANGU_WEBHOOK_SECRET?.trim();
-  const signature = req.headers.get('Signature') || req.headers.get('x-paychangu-signature') || '';
+  if (!webhookSecret) {
+    return jsonResponse(500, { success: false, message: 'PAYCHANGU_WEBHOOK_SECRET is not configured.' });
+  }
+
+  const signature = (req.headers.get('Signature') || req.headers.get('x-paychangu-signature') || '').trim();
+  if (!signature) {
+    return jsonResponse(401, { success: false, message: 'Missing webhook signature.' });
+  }
 
   const rawBody = await req.text();
+
+  try {
+    const computedSignature = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(rawBody, 'utf8')
+      .digest('hex');
+
+    const sigBuf = Buffer.from(signature.toLowerCase(), 'utf8');
+    const compBuf = Buffer.from(computedSignature, 'utf8');
+    if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
+      return jsonResponse(401, { success: false, message: 'Invalid webhook signature.' });
+    }
+  } catch (err) {
+    console.error('[PayChanguWebhook] Signature verification error:', err);
+    return jsonResponse(401, { success: false, message: 'Webhook signature verification failed.' });
+  }
+
   let body = {};
   try {
     body = JSON.parse(rawBody || '{}');
@@ -38,33 +431,8 @@ export async function defaultHandler(req, context) {
     return jsonResponse(400, { success: false, message: 'Invalid JSON body.' });
   }
 
-  // Fail-closed signature verification when webhook secret is configured
-  if (webhookSecret) {
-    if (!signature) {
-      return jsonResponse(401, { success: false, message: 'Missing webhook signature.' });
-    }
-    try {
-      const computedSignature = crypto
-        .createHmac('sha256', webhookSecret)
-        .update(rawBody, 'utf8')
-        .digest('hex');
-
-      const sigBuf = Buffer.from(signature);
-      const compBuf = Buffer.from(computedSignature);
-      if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
-        return jsonResponse(401, { success: false, message: 'Invalid webhook signature.' });
-      }
-    } catch (err) {
-      console.error('[PayChanguWebhook] Signature verification error:', err);
-      return jsonResponse(401, { success: false, message: 'Webhook signature verification failed.' });
-    }
-  }
-
-  const txRef = typeof body.tx_ref === 'string'
-    ? body.tx_ref.trim()
-    : typeof body.data?.tx_ref === 'string'
-      ? body.data.tx_ref.trim()
-      : '';
+  const webhookMeta = normalizeWebhookMetadata(body);
+  const { txRef, webhookEventType } = webhookMeta;
 
   if (!txRef || txRef.length > 200) {
     return jsonResponse(400, { success: false, message: 'A valid tx_ref is required.' });
@@ -77,11 +445,14 @@ export async function defaultHandler(req, context) {
   if (!intentSnap.exists) {
     return jsonResponse(404, { success: false, message: 'Payment attempt not found.' });
   }
-  if (intentSnap.get('status') === 'verified') {
-    return jsonResponse(200, { success: true, duplicate: true });
+
+  const currentIntentStatus = intentSnap.get('status');
+  const expectedAmount = intentSnap.get('amountMWK');
+  if (!Number.isSafeInteger(expectedAmount) || expectedAmount <= 0) {
+    return jsonResponse(500, { success: false, message: 'Payment attempt has an invalid expected amount.' });
   }
 
-  // Re-verify payment with PayChangu API
+  // Re-verify payment with PayChangu API (also invoked for verified/reversed intents so post-payment reversals are checked)
   let providerResponse;
   try {
     providerResponse = await fetch(
@@ -116,24 +487,144 @@ export async function defaultHandler(req, context) {
     return jsonResponse(502, { success: false, message: 'Payment verification response was incomplete.' });
   }
 
-  const expectedAmount = intentSnap.get('amountMWK') || 5000;
-  if (!matchesVerifiedPayment(verification, txRef, expectedAmount)) {
-    await intentRef.update({
-      status: 'rejected',
-      rejectionReason: 'provider_details_mismatch',
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    return jsonResponse(200, { success: false, message: 'Payment details did not match expected task amount.' });
-  }
-
   const paymentStatus = String(payment.status || '').toLowerCase();
-  const taskId = intentSnap.get('taskId');
-  const taskRef = db.collection('tasks').doc(taskId);
-  const lockRef = db.collection('payment_locks').doc(taskId);
+  const intentType = intentSnap.get('intentType') || 'task_service_fee';
   const providerReference = String(payment.reference || txRef);
 
+  if (currentIntentStatus === 'verified' || REVERSAL_STATUSES.includes(currentIntentStatus)) {
+    return handlePostVerificationSettlement({
+      db,
+      intentRef,
+      txRef,
+      intentType,
+      providerReference,
+      verification,
+      webhookMeta,
+      currentIntentStatus,
+    });
+  }
+
+  const isTerminalFailure = NEGATIVE_SETTLEMENT_STATUSES.includes(paymentStatus);
+
+  if (intentType === 'runner_promotion') {
+    const runnerUid = intentSnap.get('runnerUid');
+    if (!runnerUid) {
+      return jsonResponse(400, { success: false, message: 'Runner promotion intent is missing runnerUid.' });
+    }
+    const runnerRef = db.collection('users').doc(runnerUid);
+
+    if (paymentStatus !== 'success') {
+      if (isTerminalFailure) {
+        await db.runTransaction(async (transaction) => {
+          const currentIntent = await transaction.get(intentRef);
+          if (currentIntent.exists && ['pending', 'superseded'].includes(currentIntent.get('status'))) {
+            transaction.update(intentRef, {
+              status: 'failed',
+              providerStatus: paymentStatus,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+        });
+        return jsonResponse(200, { success: true, paymentStatus: 'failed' });
+      }
+      return jsonResponse(200, { success: true, acknowledged: true, paymentStatus: paymentStatus || 'pending' });
+    }
+
+    if ((webhookEventType && webhookEventType !== 'checkout.payment') || !matchesVerifiedPayment(verification, txRef, expectedAmount)) {
+      await intentRef.update({
+        status: 'rejected',
+        rejectionReason: 'provider_details_mismatch',
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return jsonResponse(200, { success: false, message: 'Payment details or event type did not match expected checkout payment.' });
+    }
+
+    try {
+      const outcome = await db.runTransaction(async (transaction) => {
+        const [currentIntent, runnerSnap] = await Promise.all([
+          transaction.get(intentRef),
+          transaction.get(runnerRef),
+        ]);
+        if (!currentIntent.exists || !runnerSnap.exists) {
+          return 'missing';
+        }
+        if (currentIntent.get('status') === 'verified') {
+          return 'duplicate';
+        }
+        if (!isApprovedActiveRunnerData(runnerSnap.data())) {
+          transaction.update(intentRef, {
+            status: 'rejected',
+            rejectionReason: 'runner_not_eligible',
+            providerReference,
+            providerStatus: paymentStatus,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return 'ineligible';
+        }
+
+        const planKey = String(currentIntent.get('planKey') || '');
+        const durationDays = RUNNER_PROMOTION_DURATIONS[planKey];
+        if (!durationDays) {
+          transaction.update(intentRef, {
+            status: 'rejected',
+            rejectionReason: 'invalid_promotion_plan',
+            providerReference,
+            providerStatus: paymentStatus,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return 'invalid_plan';
+        }
+
+        const existingUntilMs = Date.parse(runnerSnap.get('promotedUntil') || '') || 0;
+        const baseMs = Math.max(Date.now(), existingUntilMs);
+        const newPromotedUntil = new Date(baseMs + durationDays * 86400000).toISOString();
+
+        transaction.update(intentRef, {
+          status: 'verified',
+          providerReference,
+          providerStatus: paymentStatus,
+          providerEventType: payment.event_type,
+          verifiedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        transaction.update(runnerRef, {
+          isPromoted: true,
+          promotionPlan: planKey,
+          promotedUntil: newPromotedUntil,
+          lastPromotionTxRef: txRef,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return 'verified';
+      });
+
+      if (outcome === 'missing') {
+        return jsonResponse(404, { success: false, message: 'Runner profile or promotion payment intent not found.' });
+      }
+      if (outcome === 'ineligible' || outcome === 'invalid_plan') {
+        return jsonResponse(200, { success: false, paymentStatus: 'rejected', reason: outcome });
+      }
+      return jsonResponse(200, {
+        success: true,
+        paymentStatus: 'verified',
+        ...(outcome === 'duplicate' ? { duplicate: true } : {}),
+        txRef,
+      });
+    } catch (err) {
+      console.error('[PayChanguWebhook] Runner promotion transaction error:', err);
+      return jsonResponse(500, { success: false, message: 'Internal transaction error activating runner promotion.' });
+    }
+  }
+
+  // Task service fee webhook branch
+  const taskId = intentSnap.get('taskId');
+  if (!taskId || typeof taskId !== 'string') {
+    return jsonResponse(400, { success: false, message: 'Task payment intent is missing taskId.' });
+  }
+  const taskRef = db.collection('tasks').doc(taskId);
+  const lockRef = db.collection('payment_locks').doc(taskId);
+
   if (paymentStatus !== 'success') {
-    if (['failed', 'cancelled', 'canceled', 'declined'].includes(paymentStatus)) {
+    if (isTerminalFailure) {
       await db.runTransaction(async (transaction) => {
         const [currentIntent, lockSnap] = await Promise.all([
           transaction.get(intentRef),
@@ -155,47 +646,80 @@ export async function defaultHandler(req, context) {
       });
       return jsonResponse(200, { success: true, paymentStatus: 'failed' });
     }
-    return jsonResponse(202, { success: true, paymentStatus: paymentStatus || 'pending' });
+    return jsonResponse(200, { success: true, acknowledged: true, paymentStatus: paymentStatus || 'pending' });
+  }
+
+  if ((webhookEventType && webhookEventType !== 'checkout.payment') || !matchesVerifiedPayment(verification, txRef, expectedAmount)) {
+    await intentRef.update({
+      status: 'rejected',
+      rejectionReason: 'provider_details_mismatch',
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return jsonResponse(200, { success: false, message: 'Payment details or event type did not match expected checkout payment.' });
   }
 
   // Atomic transaction update on successful verification
   try {
-    await db.runTransaction(async (transaction) => {
+    const outcome = await db.runTransaction(async (transaction) => {
       const [currentIntent, taskSnap, lockSnap] = await Promise.all([
         transaction.get(intentRef),
         transaction.get(taskRef),
         transaction.get(lockRef),
       ]);
       if (!currentIntent.exists || !taskSnap.exists) {
-        throw new Error('Task or payment intent not found during transaction.');
+        return 'missing';
       }
       if (currentIntent.get('status') === 'verified') {
-        return; // already verified (idempotent)
+        return 'duplicate';
+      }
+
+      if (taskSnap.get('paymentStatus') === 'verified' &&
+        taskSnap.get('paymentReference') !== providerReference) {
+        transaction.update(intentRef, {
+          status: 'duplicate_payment',
+          providerReference,
+          providerStatus: paymentStatus,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return 'duplicate_payment';
       }
 
       transaction.update(intentRef, {
         status: 'verified',
         providerReference,
         providerStatus: paymentStatus,
+        providerEventType: payment.event_type,
         verifiedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       });
+      // Preserve task.status (e.g. 'request_received') so available paid tasks remain claimable by runners
       transaction.update(taskRef, {
         paymentStatus: 'verified',
         paymentReference: providerReference,
         paymentVerifiedAt: FieldValue.serverTimestamp(),
-        status: taskSnap.get('status') === 'request_received' ? 'payment_confirmed' : taskSnap.get('status'),
         updatedAt: FieldValue.serverTimestamp(),
       });
-      if (lockSnap.exists) {
+      if (lockSnap.exists && lockSnap.get('txRef') === txRef) {
         transaction.update(lockRef, {
           status: 'verified',
           updatedAt: FieldValue.serverTimestamp(),
         });
       }
+      return 'verified';
     });
 
-    return jsonResponse(200, { success: true, paymentStatus: 'verified', txRef });
+    if (outcome === 'missing') {
+      return jsonResponse(404, { success: false, message: 'Task or payment intent not found.' });
+    }
+    if (outcome === 'duplicate_payment') {
+      return jsonResponse(200, { success: true, paymentStatus: 'duplicate_payment' });
+    }
+    return jsonResponse(200, {
+      success: true,
+      paymentStatus: 'verified',
+      ...(outcome === 'duplicate' ? { duplicate: true } : {}),
+      txRef,
+    });
   } catch (err) {
     console.error('[PayChanguWebhook] Transaction error:', err);
     return jsonResponse(500, { success: false, message: 'Internal transaction error processing payment.' });

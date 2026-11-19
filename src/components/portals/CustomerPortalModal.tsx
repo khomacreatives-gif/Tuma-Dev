@@ -1,48 +1,49 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  X, 
-  User, 
-  PlusCircle, 
-  Search, 
-  Clock, 
-  CheckCircle2, 
-  ShieldCheck, 
-  ChevronRight, 
-  Info, 
-  Sparkles, 
-  Bike, 
-  AlertCircle, 
-  MessageSquare, 
-  Check, 
-  MapPin, 
-  Wallet, 
-  Globe, 
+import {
+  X,
+  User,
+  PlusCircle,
+  Search,
+  Clock,
+  CheckCircle2,
+  ShieldCheck,
+  ChevronRight,
+  AlertCircle,
+  MessageSquare,
+  Check,
+  MapPin,
+  Wallet,
   RotateCcw,
-  Tag,
-  ArrowRight
+  Repeat,
+  LogOut,
+  ShieldAlert,
 } from 'lucide-react';
 import { RunnerDirectory } from '../customer/RunnerDirectory';
 import { HeroErrandProBanner } from '../customer/HeroErrandProBanner';
 import { RecurringErrandsModal } from '../modals/RecurringErrandsModal';
 import { CustomerWalletModal } from '../modals/CustomerWalletModal';
-import { Repeat } from 'lucide-react';
 import { formatMWK } from '../../lib/utils';
 import { MalawiCity, CustomerPaymentPreference, CustomerTrackingTask } from '../../types';
-import { CustomerTrackingRegistry } from '../../data/demoTrackingTasks';
-import { AccountRegistry, CustomerDemoProfile } from '../../data/demoAccountRegistry';
-import { BRAND } from '../../data/tumaData';
 import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/auth.service';
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
 import { toCustomerTrackingTask } from '../../services/taskAdapters';
+import { canAccessCustomerWorkspace } from '../../lib/workspaceAccess';
 
 export interface CustomerPortalModalProps {
   isOpen: boolean;
   onClose: () => void;
   onOpenHireModal: () => void;
   onOpenTrackModal?: (taskRef?: string) => void;
-  onSwitchToRunnerWorkspace?: () => void;
   onOpenAuthModal?: (mode?: 'login' | 'register') => void;
+}
+
+interface EditableCustomerProfile {
+  fullName: string;
+  cityHub: MalawiCity;
+  preferredArea: string;
+  preferredPayment: CustomerPaymentPreference;
+  language: 'English' | 'Chichewa';
 }
 
 export function CustomerPortalModal({
@@ -50,175 +51,225 @@ export function CustomerPortalModal({
   onClose,
   onOpenHireModal,
   onOpenTrackModal,
-  onSwitchToRunnerWorkspace,
   onOpenAuthModal,
 }: CustomerPortalModalProps) {
   const { user, profile: authProfile, isAuthenticated, isPrototypeSession, refreshProfile, signOut } = useAuth();
-  const isProductionCustomer = Boolean(isAuthenticated && !isPrototypeSession && user?.uid);
+  const isProductionCustomer = canAccessCustomerWorkspace({
+    user,
+    profile: authProfile,
+    isAuthenticated,
+    isPrototypeSession,
+  });
 
-  // Navigation tabs within Customer Workspace
   const [activeTab, setActiveTab] = useState<'overview' | 'active_requests' | 'recent_requests' | 'runners' | 'preferences'>('overview');
 
-  // Customer profile state synced with real AuthProfile or AccountRegistry
-  const [profile, setProfile] = useState<CustomerDemoProfile>(() => {
-    const demo = AccountRegistry.getCustomerProfile();
-    return {
-      ...demo,
-      firstName: authProfile?.fullName?.split(' ')[0] || demo.firstName,
-      cityHub: (authProfile?.cityHub as MalawiCity) || demo.cityHub,
-      preferredArea: authProfile?.preferredArea || demo.preferredArea,
-      language: authProfile?.language || demo.language,
-    };
+  const [draftProfile, setDraftProfile] = useState<EditableCustomerProfile>({
+    fullName: '',
+    cityHub: 'Lilongwe',
+    preferredArea: '',
+    preferredPayment: 'mobile_money',
+    language: 'English',
   });
-  const [draftProfile, setDraftProfile] = useState<CustomerDemoProfile>(() => profile);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+  const [saveIsError, setSaveIsError] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Stored tracking tasks
-  const [tasks, setTasks] = useState<CustomerTrackingTask[]>(() => 
-    CustomerTrackingRegistry.getAllTasks()
-  );
+  const [tasks, setTasks] = useState<CustomerTrackingTask[]>([]);
   const [tasksLoading, setTasksLoading] = useState<boolean>(false);
   const [tasksError, setTasksError] = useState<string | null>(null);
 
-  // Feedback submissions count
-  const [feedbackCount, setFeedbackCount] = useState<number>(() => 
-    AccountRegistry.getFeedbackCount()
-  );
   const [isRecurringOpen, setIsRecurringOpen] = useState(false);
   const [isWalletOpen, setIsWalletOpen] = useState(false);
 
-  // Real-time Firestore task subscription for authenticated production customers
   useEffect(() => {
-    if (!isOpen) return;
-
-    if (isProductionCustomer && user?.uid) {
-      setTasksLoading(true);
-      setTasksError(null);
-
-      const unsubscribe = TaskFirestoreService.subscribeToCustomerTasks(
-        user.uid,
-        (firestoreTasks) => {
-          const mapped = firestoreTasks.map((t) => toCustomerTrackingTask(t));
-          setTasks(mapped);
-          setTasksLoading(false);
-          setTasksError(null);
-        },
-        (error) => {
-          console.error('[CustomerPortalModal] Failed to subscribe to customer tasks in Firestore:', error);
-          setTasksError(error.message || 'Unable to load real-time errand updates.');
-          setTasksLoading(false);
-        }
-      );
-
-      return () => {
-        unsubscribe();
-      };
-    } else {
-      // Prototype session: read demo tasks from registry
-      setTasks(CustomerTrackingRegistry.getAllTasks());
+    if (!isOpen || !isProductionCustomer || !user?.uid) {
+      setTasks([]);
       setTasksLoading(false);
       setTasksError(null);
+      return;
     }
-  }, [isOpen, isProductionCustomer, user?.uid]);
 
-  // Subscribe to registry changes and sync real auth profile
-  useEffect(() => {
-    const syncData = () => {
-      const demo = AccountRegistry.getCustomerProfile();
-      if (isAuthenticated && authProfile) {
-        setProfile({
-          ...demo,
-          firstName: authProfile.fullName?.split(' ')[0] || demo.firstName,
-          cityHub: (authProfile.cityHub as MalawiCity) || demo.cityHub,
-          preferredArea: authProfile.preferredArea || demo.preferredArea,
-          language: authProfile.language || demo.language,
-        });
-      } else {
-        setProfile(demo);
-      }
-      if (!isProductionCustomer) {
-        setTasks(CustomerTrackingRegistry.getAllTasks());
-      }
-      setFeedbackCount(AccountRegistry.getFeedbackCount());
-    };
+    setTasksLoading(true);
+    setTasksError(null);
 
-    const unsubscribeAccount = AccountRegistry.subscribe(syncData);
-    window.addEventListener('storage', syncData);
-    window.addEventListener('tuma_account_profile_updated', syncData);
+    const unsubscribe = TaskFirestoreService.subscribeToCustomerTasks(
+      user.uid,
+      (firestoreTasks) => {
+        const mapped = firestoreTasks.map((t) => toCustomerTrackingTask(t));
+        setTasks(mapped);
+        setTasksLoading(false);
+        setTasksError(null);
+      },
+      (error) => {
+        console.error('[CustomerPortalModal] Failed to subscribe to customer tasks in Firestore:', error);
+        setTasksError(error.message || 'Unable to load real-time errand updates.');
+        setTasksLoading(false);
+      }
+    );
 
     return () => {
-      unsubscribeAccount();
-      window.removeEventListener('storage', syncData);
-      window.removeEventListener('tuma_account_profile_updated', syncData);
+      unsubscribe();
     };
-  }, [isAuthenticated, authProfile, isProductionCustomer]);
+  }, [isOpen, isProductionCustomer, user?.uid]);
 
-  // Sync draft when opened or when authProfile changes
   useEffect(() => {
-    if (isOpen) {
-      const demo = AccountRegistry.getCustomerProfile();
-      const current: CustomerDemoProfile = (isAuthenticated && authProfile) ? {
-        ...demo,
-        firstName: authProfile.fullName?.split(' ')[0] || demo.firstName,
-        cityHub: (authProfile.cityHub as MalawiCity) || demo.cityHub,
-        preferredArea: authProfile.preferredArea || demo.preferredArea,
-        language: authProfile.language || demo.language,
-      } : demo;
-
-      setProfile(current);
-      setDraftProfile(current);
-      if (!isProductionCustomer) {
-        setTasks(CustomerTrackingRegistry.getAllTasks());
-      }
-      setFeedbackCount(AccountRegistry.getFeedbackCount());
+    if (isOpen && authProfile) {
+      setDraftProfile({
+        fullName: authProfile.fullName || user?.displayName || '',
+        cityHub: (authProfile.cityHub as MalawiCity) || 'Lilongwe',
+        preferredArea: authProfile.preferredArea || '',
+        preferredPayment: 'mobile_money',
+        language: authProfile.language === 'Chichewa' ? 'Chichewa' : 'English',
+      });
       setSaveSuccessMessage(null);
+      setSaveIsError(false);
     }
-  }, [isOpen, isAuthenticated, authProfile, isProductionCustomer]);
+  }, [isOpen, authProfile, user?.displayName]);
 
   if (!isOpen) return null;
 
-  // Derive active vs recent requests
-  const activeRequests = tasks.filter(t => t.status !== 'completed' && t.status !== 'cancelled');
-  const recentRequests = tasks.filter(t => t.status === 'completed' || t.status === 'cancelled');
+  if (!isAuthenticated || isPrototypeSession) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="customer-workspace-title"
+      >
+        <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-5 text-center relative">
+          <button
+            onClick={onClose}
+            aria-label="Close Customer Workspace"
+            className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
+            <User className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h3 id="customer-workspace-title" className="text-lg font-extrabold text-slate-900 font-heading">
+              Customer Sign In Required
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Sign in with your TUMA customer account to manage errands, track deliveries, and browse verified local runners.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            {onOpenAuthModal && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAuthModal('login');
+                  }}
+                  className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  Customer Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAuthModal('register');
+                  }}
+                  className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  Create Account
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isProductionCustomer) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="customer-workspace-title"
+      >
+        <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-8 shadow-2xl border border-slate-200 space-y-5 text-center relative">
+          <button
+            onClick={onClose}
+            aria-label="Close Customer Workspace"
+            className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h3 id="customer-workspace-title" className="text-lg font-extrabold text-slate-900 font-heading">
+              Customer Account Required
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              You are currently signed in with a <strong className="uppercase">{authProfile?.role || 'non-customer'}</strong> account ({user?.email}). Customer Workspace is strictly separated for Customer accounts.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              onClick={async () => {
+                await signOut();
+                if (onOpenAuthModal) {
+                  onClose();
+                  onOpenAuthModal('login');
+                }
+              }}
+              className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out &amp; Use Customer Account</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const activeRequests = tasks.filter((t) => t.status !== 'completed' && t.status !== 'cancelled');
+  const recentRequests = tasks.filter((t) => t.status === 'completed' || t.status === 'cancelled');
+  const ratedSubmissionsCount = tasks.filter((t) => t.feedbackSubmitted || Boolean(t.rating)).length;
+  const displayName = authProfile?.fullName || user?.displayName || 'Customer';
+  const displayFirstName = displayName.split(' ')[0] || 'Customer';
+  const displayCity = (authProfile?.cityHub as MalawiCity) || 'Lilongwe';
+  const displayArea = authProfile?.preferredArea || 'Not set yet';
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user?.uid) return;
     setIsSaving(true);
+    setSaveSuccessMessage(null);
+    setSaveIsError(false);
 
     try {
-      const trimmedName = draftProfile.firstName.trim() || 'Thandiwe';
-      
-      // If user is authenticated with Firebase, save directly to their Firestore users/{uid} profile
-      if (isAuthenticated && user) {
-        await AuthService.updateUserProfile(user.uid, {
-          fullName: trimmedName,
-          cityHub: draftProfile.cityHub,
-          preferredArea: draftProfile.preferredArea.trim(),
-          language: draftProfile.language,
-        });
-        await refreshProfile();
-        setSaveSuccessMessage('Your profile and preferences were updated in your TUMA account.');
-      } else {
-        // Fallback demo registry for unauthenticated exploration
-        const updated = AccountRegistry.saveCustomerProfile({
-          firstName: trimmedName,
-          cityHub: draftProfile.cityHub,
-          preferredArea: draftProfile.preferredArea.trim() || 'Area 10',
-          preferredPayment: draftProfile.preferredPayment,
-          language: draftProfile.language,
-        });
-        setProfile(updated);
-        setSaveSuccessMessage('Your preferences were saved for this prototype session only.');
+      const trimmedName = draftProfile.fullName.trim();
+      if (!trimmedName) {
+        throw new Error('Please enter your name.');
       }
-    } catch (err: any) {
-      console.error('Failed to save profile:', err);
-      setSaveSuccessMessage('Could not save profile changes. Please try again.');
+      await AuthService.updateUserProfile(user.uid, {
+        fullName: trimmedName,
+        cityHub: draftProfile.cityHub,
+        preferredArea: draftProfile.preferredArea.trim(),
+        language: draftProfile.language,
+      });
+      await refreshProfile();
+      setSaveSuccessMessage('Your profile and preferences were saved to your TUMA account.');
+    } catch (err: unknown) {
+      console.error('Failed to save customer profile:', err);
+      setSaveIsError(true);
+      setSaveSuccessMessage(
+        err instanceof Error ? err.message : 'Could not save profile changes. Please try again.'
+      );
     } finally {
       setIsSaving(false);
-      setTimeout(() => {
-        setSaveSuccessMessage(null);
-      }, 4000);
     }
   };
 
@@ -262,7 +313,7 @@ export function CustomerPortalModal({
   };
 
   return (
-    <div 
+    <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto"
       role="dialog"
       aria-modal="true"
@@ -279,50 +330,31 @@ export function CustomerPortalModal({
               <div className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider flex items-center space-x-1.5">
                 <span>My TUMA • Customer Workspace</span>
                 <span className="w-1 h-1 rounded-full bg-emerald-400" />
-                <span className={`font-mono text-[9px] px-1.5 py-0.5 rounded-sm ${isAuthenticated ? 'bg-emerald-100 text-emerald-800 font-bold' : 'text-slate-400'}`}>
-                  {isAuthenticated ? 'FIREBASE AUTHENTICATED' : 'DEMO PREVIEW'}
+                <span className="font-mono text-[9px] px-1.5 py-0.5 rounded-sm bg-emerald-100 text-emerald-800 font-bold">
+                  VERIFIED ACCOUNT
                 </span>
               </div>
               <h3 id="customer-workspace-title" className="text-lg sm:text-xl font-extrabold text-slate-900 font-heading">
-                Welcome back, {isAuthenticated ? (authProfile?.fullName || user?.displayName || profile.firstName) : (profile.firstName || 'Thandiwe')}
+                Welcome back, {displayFirstName}
               </h3>
             </div>
           </div>
 
           <div className="flex items-center space-x-2">
-            {!isAuthenticated && onOpenAuthModal && (
-              <button
-                onClick={() => onOpenAuthModal('login')}
-                className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shadow-xs"
-              >
-                <span>Sign In to Sync</span>
-              </button>
-            )}
-            {isAuthenticated && (
-              <button
-                onClick={async () => {
-                  try {
-                    await signOut();
-                  } catch (e) {
-                    console.error('Sign out error:', e);
-                  }
-                }}
-                className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
-                title="Sign out of TUMA"
-              >
-                <span>Sign Out</span>
-              </button>
-            )}
-            {onSwitchToRunnerWorkspace && (
-              <button
-                onClick={onSwitchToRunnerWorkspace}
-                className="hidden sm:inline-flex items-center space-x-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                title="Switch to Runner Workspace preview"
-              >
-                <Bike className="w-3.5 h-3.5 text-slate-500" />
-                <span>Runner Workspace</span>
-              </button>
-            )}
+            <button
+              onClick={async () => {
+                try {
+                  await signOut();
+                  onClose();
+                } catch (e) {
+                  console.error('Sign out error:', e);
+                }
+              }}
+              className="inline-flex items-center space-x-1.5 px-2.5 py-1.5 bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              title="Sign out of TUMA"
+            >
+              <span>Sign Out</span>
+            </button>
             <button
               onClick={onClose}
               aria-label="Close Customer Workspace"
@@ -334,27 +366,15 @@ export function CustomerPortalModal({
         </div>
 
         {/* Status Notice Banner */}
-        <div className={`px-5 sm:px-6 py-2.5 border-b text-xs flex items-center justify-between ${
-          isAuthenticated 
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-900' 
-            : 'bg-amber-500/10 border-amber-500/20 text-amber-900'
-        }`}>
+        <div className="px-5 sm:px-6 py-2.5 border-b text-xs flex items-center justify-between bg-emerald-50 border-emerald-200 text-emerald-900">
           <div className="flex items-center space-x-2">
-            {isAuthenticated ? (
-              <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <Info className="w-4 h-4 text-amber-600 shrink-0" />
-            )}
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
             <span className="font-medium">
-              {isAuthenticated ? (
-                <span>Connected as <strong>{user?.email}</strong>. Profile changes sync to your Firestore user account.</span>
-              ) : (
-                <strong>Profile and account information shown here is simulated for the TUMA prototype. Sign in to save across devices.</strong>
-              )}
+              Connected as <strong>{user?.email}</strong>. Errands and preferences sync to your TUMA customer account.
             </span>
           </div>
           <span className="text-[11px] font-mono hidden md:inline shrink-0">
-            {isAuthenticated ? 'Cloud Synced' : 'Session Only'}
+            Live Account
           </span>
         </div>
 
@@ -368,8 +388,8 @@ export function CustomerPortalModal({
                 : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Overview & Quick Actions</span>
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Overview &amp; Quick Actions</span>
           </button>
           <button
             onClick={() => setActiveTab('active_requests')}
@@ -435,7 +455,7 @@ export function CustomerPortalModal({
                 Ready to dispatch an errand or track a delivery?
               </h4>
               <p className="text-xs text-emerald-100/90 mt-0.5">
-                Use TUMA’s verified Malawian runner network across {profile.cityHub}.
+                Use TUMA’s verified Malawian runner network across {displayCity}.
               </p>
             </div>
 
@@ -479,12 +499,6 @@ export function CustomerPortalModal({
                 </button>
               )}
               <button
-                onClick={() => setActiveTab('recent_requests')}
-                className="px-3.5 py-2.5 min-h-[42px] bg-emerald-800 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold transition-all flex items-center justify-center space-x-1 cursor-pointer"
-              >
-                <span>View Recent</span>
-              </button>
-              <button
                 onClick={() => setActiveTab('runners')}
                 className="px-3.5 py-2.5 min-h-[42px] bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-xl text-xs font-semibold transition-all flex items-center justify-center space-x-1.5 cursor-pointer"
               >
@@ -497,12 +511,11 @@ export function CustomerPortalModal({
           {/* Tab 1: Overview */}
           {activeTab === 'overview' && (
             <div className="space-y-6">
-              {/* Compact Profile Card */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="md:col-span-2 p-5 rounded-2xl border border-slate-200 bg-white space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      Demo Profile Card
+                      Customer Profile
                     </span>
                     <button
                       onClick={() => setActiveTab('preferences')}
@@ -514,18 +527,18 @@ export function CustomerPortalModal({
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-                      <div className="text-[10px] text-slate-500 font-medium">First Name:</div>
-                      <div className="font-bold text-slate-900 text-sm mt-0.5">
-                        {profile.firstName || 'Thandiwe'}
+                      <div className="text-[10px] text-slate-500 font-medium">Account Name:</div>
+                      <div className="font-bold text-slate-900 text-sm mt-0.5 truncate">
+                        {displayName}
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-1">Fictional profile</div>
+                      <div className="text-[10px] text-slate-400 mt-1">Customer account</div>
                     </div>
 
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
                       <div className="text-[10px] text-slate-500 font-medium">Selected City Hub:</div>
                       <div className="font-bold text-slate-900 text-sm mt-0.5 flex items-center space-x-1">
                         <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>{profile.cityHub}</span>
+                        <span>{displayCity}</span>
                       </div>
                       <div className="text-[10px] text-slate-400 mt-1">Operational hub</div>
                     </div>
@@ -533,18 +546,17 @@ export function CustomerPortalModal({
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
                       <div className="text-[10px] text-slate-500 font-medium">Preferred Area:</div>
                       <div className="font-bold text-slate-900 text-sm mt-0.5 truncate">
-                        {profile.preferredArea}
+                        {displayArea}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-1">Primary neighbourhood</div>
                     </div>
                   </div>
 
-                  {/* Privacy-safe demo notice */}
                   <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 text-[11px] text-slate-600 flex items-start space-x-2">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     <div>
                       <span className="font-bold text-slate-800">Privacy Safeguard: </span>
-                      Full home addresses, phone numbers, payment PINs, and sensitive credentials are never stored or displayed on this customer profile.
+                      Your contact details and handover PINs are protected and shared only when required for active errand delivery.
                     </div>
                   </div>
                 </div>
@@ -554,40 +566,39 @@ export function CustomerPortalModal({
                   <div className="space-y-1">
                     <div className="flex items-center space-x-1.5 text-emerald-700">
                       <MessageSquare className="w-4 h-4" />
-                      <span className="text-xs font-bold uppercase tracking-wider">Demo Feedback</span>
+                      <span className="text-xs font-bold uppercase tracking-wider">Submitted Ratings</span>
                     </div>
                     <div className="text-2xl font-extrabold text-slate-900 font-heading">
-                      {feedbackCount} {feedbackCount === 1 ? 'Submission' : 'Submissions'}
+                      {ratedSubmissionsCount} {ratedSubmissionsCount === 1 ? 'Review' : 'Reviews'}
                     </div>
                     <p className="text-[11px] text-slate-500 leading-relaxed">
-                      Feedback submissions recorded during tracking reviews. Feedback is saved for this prototype session only.
+                      Completed runner ratings recorded on your errands.
                     </p>
                   </div>
 
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-                    <span>Quality feedback system</span>
+                    <span>Quality feedback</span>
                     <span className="font-mono text-emerald-600 font-bold">TUMA 5★</span>
                   </div>
                 </div>
               </div>
 
-              {/* Live sync / error banner for production customer */}
               {tasksError && (
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between text-xs text-amber-800">
                   <div className="flex items-center space-x-2">
                     <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
                     <span>{tasksError}</span>
                   </div>
-                  <button 
+                  <button
                     onClick={() => {
                       if (user?.uid) {
                         setTasksLoading(true);
                         TaskFirestoreService.getCustomerTasks(user.uid)
-                          .then(t => {
-                            setTasks(t.map(task => toCustomerTrackingTask(task)));
+                          .then((t) => {
+                            setTasks(t.map((task) => toCustomerTrackingTask(task)));
                             setTasksError(null);
                           })
-                          .catch(e => setTasksError(e.message))
+                          .catch((e) => setTasksError(e.message))
                           .finally(() => setTasksLoading(false));
                       }
                     }}
@@ -625,9 +636,7 @@ export function CustomerPortalModal({
                     <Clock className="w-8 h-8 text-slate-300 mx-auto" />
                     <div className="text-xs font-bold text-slate-700">No active errand requests</div>
                     <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
-                      {isProductionCustomer
-                        ? 'When you request an errand using Hire a Runner, your live errand will appear here with real-time status and runner dispatch updates.'
-                        : 'Submit a new errand using Hire a Runner to see simulated progress and runner dispatch in this prototype session.'}
+                      When you request an errand using Hire a Runner, your live errand will appear here with real-time status and runner dispatch updates.
                     </p>
                     <button
                       onClick={() => {
@@ -685,7 +694,7 @@ export function CustomerPortalModal({
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center space-x-1.5">
                     <RotateCcw className="w-4 h-4 text-emerald-600" />
-                    <span>Recent Completed & Past Tasks</span>
+                    <span>Recent Completed &amp; Past Tasks</span>
                   </h4>
                   <button
                     onClick={() => setActiveTab('recent_requests')}
@@ -745,17 +754,34 @@ export function CustomerPortalModal({
           )}
 
           {activeTab === 'runners' && (
-            <RunnerDirectory
-              isProductionCustomer={isProductionCustomer}
-              onOpenAuthModal={onOpenAuthModal}
-            />
+            <div className="space-y-6">
+              <HeroErrandProBanner
+                onHireRunner={() => {
+                  onClose();
+                  onOpenHireModal();
+                }}
+                onSelectCategory={() => {
+                  onClose();
+                  onOpenHireModal();
+                }}
+              />
+
+              <RunnerDirectory
+                isProductionCustomer={isProductionCustomer}
+                onOpenAuthModal={onOpenAuthModal}
+                onOpenHireModal={() => {
+                  onClose();
+                  onOpenHireModal();
+                }}
+              />
+            </div>
           )}
 
           {/* Tab 2: Active Requests Full View */}
           {activeTab === 'active_requests' && (
             <div className="space-y-4">
               <div className="text-xs text-slate-500 flex items-center justify-between">
-                <span>{isProductionCustomer ? 'All active errands requested on your account.' : 'All currently active errands linked to this session.'}</span>
+                <span>All active errands requested on your account.</span>
                 <span className="font-bold text-slate-700">{activeRequests.length} active</span>
               </div>
 
@@ -764,9 +790,7 @@ export function CustomerPortalModal({
                   <Clock className="w-10 h-10 text-slate-300 mx-auto" />
                   <div className="text-sm font-bold text-slate-800">No active requests in progress</div>
                   <p className="text-xs text-slate-500 max-w-md mx-auto">
-                    {isProductionCustomer
-                      ? 'When you request an errand using Hire a Runner, your live task will appear here with real-time runner updates and status progression.'
-                      : 'When you request an errand using Hire a Runner, your task will appear here with simulated progress milestones and runner tracking in this prototype session.'}
+                    When you request an errand using Hire a Runner, your live task will appear here with real-time runner updates and status progression.
                   </p>
                   <button
                     onClick={() => {
@@ -839,13 +863,13 @@ export function CustomerPortalModal({
           {activeTab === 'recent_requests' && (
             <div className="space-y-4">
               <div className="text-xs text-slate-500 flex items-center justify-between">
-                <span>{isProductionCustomer ? 'Past and completed errands on your account.' : 'Completed and past demo errands from this session.'}</span>
+                <span>Past and completed errands on your account.</span>
                 <span className="font-bold text-slate-700">{recentRequests.length} recorded</span>
               </div>
 
               {recentRequests.length === 0 ? (
                 <div className="p-8 text-center rounded-2xl border border-dashed border-slate-300 bg-slate-50/50 text-xs text-slate-500">
-                  {isProductionCustomer ? 'No completed errands yet.' : 'No completed errands yet in this session.'}
+                  No completed errands yet.
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden bg-white">
@@ -888,9 +912,7 @@ export function CustomerPortalModal({
                             View details
                           </button>
                         ) : (
-                          <span className="text-[11px] text-slate-400">
-                            {isProductionCustomer ? 'Verified Errand' : 'Prototype demo task'}
-                          </span>
+                          <span className="text-[11px] text-slate-400">Verified Errand</span>
                         )}
                       </div>
                     </div>
@@ -900,73 +922,44 @@ export function CustomerPortalModal({
             </div>
           )}
 
-          {/* Tab: Meet Runners & Runner Directory */}
-          {activeTab === 'runners' && (
-            <div className="space-y-6">
-              <HeroErrandProBanner
-                onHireRunner={() => {
-                  onClose();
-                  onOpenHireModal();
-                }}
-                onSelectCategory={() => {
-                  onClose();
-                  onOpenHireModal();
-                }}
-              />
-
-              <RunnerDirectory
-                isProductionCustomer={isProductionCustomer}
-                onOpenAuthModal={onOpenAuthModal}
-                onOpenHireModal={() => {
-                  onClose();
-                  onOpenHireModal();
-                }}
-              />
-            </div>
-          )}
-
-          {/* Tab 4: Saved Preferences & Session Profile Editing */}
+          {/* Tab 4: Saved Preferences & Profile Editing */}
           {activeTab === 'preferences' && (
             <div className="space-y-6">
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
-                <div className="font-bold text-slate-900 flex items-center space-x-1.5">
-                  <Info className="w-4 h-4 text-emerald-600" />
-                  <span>Session-Only Customer Profile</span>
-                </div>
-                <p>
-                  Preferences set here will be remembered across the current browser session. No passwords, national identity numbers, or real banking details are requested.
-                </p>
-              </div>
-
               {saveSuccessMessage && (
-                <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-bold flex items-center space-x-2 animate-in fade-in">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <div
+                  role={saveIsError ? 'alert' : 'status'}
+                  className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center space-x-2 animate-in fade-in ${
+                    saveIsError
+                      ? 'bg-rose-50 border-rose-200 text-rose-900'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  }`}
+                >
+                  {saveIsError ? (
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  )}
                   <span>{saveSuccessMessage}</span>
                 </div>
               )}
 
               <form onSubmit={handleSaveProfile} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {/* First Name */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-700">
-                      First Name (Fictional Demo Name)
+                      Full Name
                     </label>
                     <input
                       type="text"
-                      value={draftProfile.firstName}
-                      onChange={(e) => setDraftProfile({ ...draftProfile, firstName: e.target.value })}
-                      placeholder="e.g. Thandiwe"
-                      maxLength={30}
+                      value={draftProfile.fullName}
+                      onChange={(e) => setDraftProfile({ ...draftProfile, fullName: e.target.value })}
+                      placeholder="Your full name"
+                      maxLength={80}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 bg-white"
                       required
                     />
-                    <span className="text-[10px] text-slate-400">
-                      Greeting only. No surnames or full legal identity.
-                    </span>
                   </div>
 
-                  {/* City Hub */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-700">
                       Primary Malawi City Hub
@@ -978,15 +971,11 @@ export function CustomerPortalModal({
                     >
                       <option value="Lilongwe">Lilongwe (Capital City Hub)</option>
                       <option value="Blantyre">Blantyre (Commercial Hub)</option>
-                      <option value="Zomba">Zomba (University & Heritage Hub)</option>
+                      <option value="Zomba">Zomba (University &amp; Heritage Hub)</option>
                       <option value="Mzuzu">Mzuzu (Northern Hub)</option>
                     </select>
-                    <span className="text-[10px] text-slate-400">
-                      Sets default dispatch and fare estimation radius.
-                    </span>
                   </div>
 
-                  {/* Preferred Area */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-700">
                       Preferred Area / Neighbourhood
@@ -998,33 +987,9 @@ export function CustomerPortalModal({
                       placeholder="e.g. Area 10, Area 47, Sunnyside, Nyambadwe"
                       maxLength={60}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 bg-white"
-                      required
                     />
-                    <span className="text-[10px] text-slate-400">
-                      Neighbourhood or landmark only. No full street address.
-                    </span>
                   </div>
 
-                  {/* Preferred Payment Preference */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700">
-                      Preferred Payment Method
-                    </label>
-                    <select
-                      value={draftProfile.preferredPayment}
-                      onChange={(e) => setDraftProfile({ ...draftProfile, preferredPayment: e.target.value as CustomerPaymentPreference })}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 bg-white"
-                    >
-                      <option value="mobile_money">Mobile money (e.g. Airtel Money, TNM Mpamba)</option>
-                      <option value="cash_on_completion">Cash on completion</option>
-                      <option value="payment_link">Payment link in a future version</option>
-                    </select>
-                    <span className="text-[10px] text-amber-700 font-semibold block">
-                      Demo only — TUMA cannot accept mobile-money payments yet.
-                    </span>
-                  </div>
-
-                  {/* Language Preference */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-700">
                       Preferred Language
@@ -1035,26 +1000,19 @@ export function CustomerPortalModal({
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-emerald-500 bg-white"
                     >
                       <option value="English">English</option>
-                      <option value="Chichewa">Chichewa (Chichewa & English)</option>
+                      <option value="Chichewa">Chichewa (Chichewa &amp; English)</option>
                     </select>
-                    <span className="text-[10px] text-slate-400">
-                      Used for interface wording & notification preview.
-                    </span>
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                  <div className="text-[11px] text-slate-400">
-                    {profile.lastSaved ? `Last saved at ${profile.lastSaved}` : 'Default session profile'}
-                  </div>
-
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-end">
                   <button
                     type="submit"
                     disabled={isSaving}
                     className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center space-x-1.5"
                   >
                     <Check className="w-4 h-4" />
-                    <span>{isSaving ? 'Saving...' : isAuthenticated ? 'Save Account Profile' : 'Save demo profile'}</span>
+                    <span>{isSaving ? 'Saving...' : 'Save Account Profile'}</span>
                   </button>
                 </div>
               </form>
@@ -1066,26 +1024,15 @@ export function CustomerPortalModal({
         <div className="px-5 sm:px-6 py-3 border-t border-slate-100 bg-slate-50 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <div className="flex items-center space-x-2">
             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>TUMA V0.1 — Customer Account Experience Prototype</span>
+            <span>TUMA Customer Account</span>
           </div>
 
-          <div className="flex items-center space-x-3">
-            {onSwitchToRunnerWorkspace && (
-              <button
-                onClick={onSwitchToRunnerWorkspace}
-                className="text-xs font-bold text-slate-700 hover:text-emerald-700 cursor-pointer flex items-center space-x-1"
-              >
-                <span>Switch to Runner Workspace</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-            <button
-              onClick={onClose}
-              className="px-3.5 py-1.5 bg-white hover:bg-slate-200 border border-slate-200 rounded-lg text-slate-700 font-bold transition-colors cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
+          <button
+            onClick={onClose}
+            className="px-3.5 py-1.5 bg-white hover:bg-slate-200 border border-slate-200 rounded-lg text-slate-700 font-bold transition-colors cursor-pointer"
+          >
+            Close
+          </button>
         </div>
       </div>
 

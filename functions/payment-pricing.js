@@ -69,7 +69,12 @@ function calculateAuthoritativeServiceFare(task) {
   }
 
   const urgencyFee = URGENCY_FEES_MWK[task.urgency] !== undefined ? URGENCY_FEES_MWK[task.urgency] : 0;
-  const baseServiceFee = Math.max(5000, Number(task.baseServiceFee || 5000));
+  const rawBase = task.baseServiceFee;
+  const parsedBase = rawBase === undefined || rawBase === null ? 5000 : Number(rawBase);
+  if (!Number.isSafeInteger(parsedBase) || parsedBase < 5000) {
+    throw new Error('Invalid base service fee on task.');
+  }
+  const baseServiceFee = parsedBase;
   
   // Commissionable revenue: base service fee + express fee + transport fee
   const commissionableRevenue = baseServiceFee + urgencyFee + transportFee;

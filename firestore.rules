@@ -161,6 +161,7 @@ service cloud.firestore {
         // Task must be available and unassigned
         resource.data.status == 'request_received' &&
         (!('assignedRunnerId' in resource.data) || resource.data.assignedRunnerId == null) &&
+        (!('paymentStatus' in resource.data) || !(resource.data.paymentStatus in ['refunded', 'reversed', 'chargeback', 'disputed'])) &&
         // Runner can only assign their own authenticated UID
         request.resource.data.assignedRunnerId == request.auth.uid &&
         // Target status must be runner_assigned
@@ -607,48 +608,140 @@ service cloud.firestore {
 
     // Online Service Provider Applications
     match /online_provider_applications/{appId} {
-      allow read: if isAuthenticated() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.uid == request.auth.uid;
-      allow update: if isAuthenticated() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow get: if isAuthenticated() && (
+        appId == ('op-app-' + request.auth.uid) ||
+        (resource != null && resource.data.uid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if isAuthenticated() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() &&
+        appId == ('op-app-' + request.auth.uid) &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.id == request.auth.uid &&
+        request.resource.data.status == 'submitted' &&
+        request.resource.data.completedProjectsCount == 0 &&
+        !('adminNotes' in request.resource.data) &&
+        !('rejectionReason' in request.resource.data);
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        (resource.data.uid == request.auth.uid &&
+          resource.data.status in ['submitted', 'rejected'] &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.status == 'submitted' &&
+          request.resource.data.completedProjectsCount == resource.data.completedProjectsCount &&
+          request.resource.data.rating == resource.data.rating &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'fullName', 'professionalDisplayName', 'avatarUrl', 'bio', 'city', 'country',
+            'expertiseAreas', 'servicesOffered', 'experienceSummary', 'portfolioSamples',
+            'preferredLanguage', 'availability', 'contactEmail', 'contactPhone',
+            'status', 'updatedAt'
+          ]))
+      );
       allow delete: if isAdmin();
     }
 
     // Online Service Provider Public Profiles
     match /online_provider_profiles/{providerId} {
-      allow read: if true;
-      allow create, update: if isAuthenticated() && (request.auth.uid == providerId || isAdmin());
-      allow delete: if isAdmin();
+      allow read: if resource.data.status == 'approved' || isOwner(providerId) || isAdmin();
+      allow create, update, delete: if isAdmin();
     }
 
     // Online Service Listings
     match /online_service_listings/{listingId} {
-      allow read: if true;
-      allow create: if isAuthenticated() && request.resource.data.startingPriceMWK >= 5000;
-      allow update: if isAuthenticated() && (resource.data.providerId == request.auth.uid || isAdmin());
+      allow list: if resource.data.status == 'active' || isOwner(resource.data.providerId) || isAdmin();
+      allow get: if (
+        resource.data.status == 'active' &&
+        exists(/databases/$(database)/documents/online_provider_profiles/$(resource.data.providerId)) &&
+        get(/databases/$(database)/documents/online_provider_profiles/$(resource.data.providerId)).data.status == 'approved'
+      ) || isOwner(resource.data.providerId) || isAdmin();
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        (request.resource.data.providerId == request.auth.uid &&
+          exists(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)).data.status == 'approved')
+      ) && request.resource.data.startingPriceMWK >= 5000;
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        (resource.data.providerId == request.auth.uid &&
+          request.resource.data.providerId == resource.data.providerId &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.startingPriceMWK >= 5000 &&
+          exists(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)).data.status == 'approved')
+      );
       allow delete: if isAdmin();
     }
 
     // Online Project Requests
     match /online_project_requests/{requestId} {
       allow read: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.customerId == request.auth.uid;
-      allow update: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() &&
+        request.resource.data.customerId == request.auth.uid &&
+        request.resource.data.status == 'request_submitted';
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        ((resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.customerId == resource.data.customerId &&
+          request.resource.data.providerId == resource.data.providerId &&
+          request.resource.data.createdAt == resource.data.createdAt)
+      );
       allow delete: if isAdmin();
     }
 
     // Online Quotations (Enforces minimum K5,000 service fee)
     match /online_quotations/{quotationId} {
       allow read: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.providerId == request.auth.uid && request.resource.data.tumaServiceFeeMWK >= 5000;
-      allow update: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() &&
+        request.resource.data.providerId == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.professionalFeeMWK > 0 &&
+        request.resource.data.tumaServiceFeeMWK >= 5000 &&
+        request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK;
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        (resource.data.customerId == request.auth.uid &&
+          resource.data.status == 'pending' &&
+          request.resource.data.status in ['accepted', 'declined', 'revision_requested'] &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+        (resource.data.providerId == request.auth.uid &&
+          resource.data.status == 'pending' &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.requestId == resource.data.requestId &&
+          request.resource.data.providerId == resource.data.providerId &&
+          request.resource.data.customerId == resource.data.customerId &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.professionalFeeMWK > 0 &&
+          request.resource.data.tumaServiceFeeMWK >= 5000 &&
+          request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK)
+      );
       allow delete: if isAdmin();
     }
 
     // Online Projects
     match /online_projects/{projectId} {
       allow read: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.customerId == request.auth.uid;
-      allow update: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() &&
+        request.resource.data.customerId == request.auth.uid &&
+        request.resource.data.tumaServiceFeeMWK >= 5000 &&
+        request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK;
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        ((resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
+          request.resource.data.id == resource.data.id &&
+          request.resource.data.requestId == resource.data.requestId &&
+          request.resource.data.quotationId == resource.data.quotationId &&
+          request.resource.data.providerId == resource.data.providerId &&
+          request.resource.data.customerId == resource.data.customerId &&
+          request.resource.data.professionalFeeMWK == resource.data.professionalFeeMWK &&
+          request.resource.data.tumaServiceFeeMWK == resource.data.tumaServiceFeeMWK &&
+          request.resource.data.totalAmountMWK == resource.data.totalAmountMWK &&
+          request.resource.data.maxRevisions == resource.data.maxRevisions &&
+          request.resource.data.createdAt == resource.data.createdAt)
+      );
       allow delete: if isAdmin();
     }
 
@@ -673,9 +766,23 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // Diagnostic health check collection for connectivity verification
+    // Administrator Audit Logs (Server-Side Write Only, Super Admin Read Only)
+    match /admin_audit_logs/{logId} {
+      allow read: if isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getUserData().role == 'super_admin' &&
+        getUserData().accountStatus == 'active';
+      allow write: if false;
+    }
+
+    // Server-side Payment Reversal & Settlement Audit Events (Admin SDK write/read only)
+    match /payment_audit_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    // Server-side Admin SDK health check only (all client SDK reads and writes are denied)
     match /_health_check/{checkId} {
-      allow read, write, delete: if true;
+      allow read, write: if false;
     }
 
     // ==========================================

@@ -1,0 +1,293 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ServerAuthError,
+  verifyFirebaseToken,
+} from '../../netlify/functions/utils/serverAuth.mjs';
+import { createAdminManagementHandler } from '../../netlify/functions/admin-management.mjs';
+
+function makeRequest(token?: string, method = 'GET'): Request {
+  const headers = new Headers();
+  if (token !== undefined) {
+    headers.set('Authorization', token.startsWith('Bearer ') || token === 'Basic abc' ? token : `Bearer ${token}`);
+  }
+  return new Request('https://tumamw.com/api/admin-management', {
+    method,
+    headers,
+  });
+}
+
+function makeDeps({
+  verifyImpl,
+  profileDoc,
+  dbError,
+}: {
+  verifyImpl?: (token: string, checkRevoked?: boolean) => Promise<Record<string, unknown>>;
+  profileDoc?: { exists: boolean; data?: () => Record<string, unknown> | undefined } | null;
+  dbError?: Error;
+}) {
+  const verifyIdToken = vi.fn(
+    verifyImpl ||
+      (async () => ({
+        uid: 'uid-active-1',
+        email: 'user@tumamw.com',
+        email_verified: true,
+      }))
+  );
+
+  const db = {
+    collection: (name: string) => {
+      expect(name).toBe('users');
+      return {
+        doc: (_uid: string) => ({
+          get: async () => {
+            if (dbError) throw dbError;
+            if (!profileDoc) return { exists: false, data: () => undefined };
+            return profileDoc;
+          },
+        }),
+      };
+    },
+  };
+
+  return {
+    authAdmin: { verifyIdToken },
+    db,
+  };
+}
+
+describe('Netlify serverAuth middleware (verifyFirebaseToken)', () => {
+  it('verifies active valid users with checkRevoked = true and returns live Firestore role/status', async () => {
+    const deps = makeDeps({
+      profileDoc: {
+        exists: true,
+        data: () => ({ role: 'super_admin', accountStatus: 'active' }),
+      },
+    });
+
+    const user = await verifyFirebaseToken(makeRequest('valid-jwt-token'), {
+      requireProfile: true,
+      requireActive: true,
+      allowedRoles: ['super_admin'],
+      deps,
+    });
+
+    expect(deps.authAdmin.verifyIdToken).toHaveBeenCalledWith('valid-jwt-token', true);
+    expect(user).toEqual({
+      uid: 'uid-active-1',
+      email: 'user@tumamw.com',
+      emailVerified: true,
+      role: 'super_admin',
+      profileRole: 'super_admin',
+      accountStatus: 'active',
+      profileExists: true,
+    });
+  });
+
+  it('rejects revoked ID tokens with 401 unauthenticated via checkRevoked=true', async () => {
+    const revokedErr = Object.assign(new Error('Token has been revoked'), {
+      code: 'auth/id-token-revoked',
+    });
+    const deps = makeDeps({
+      verifyImpl: async () => {
+        throw revokedErr;
+      },
+    });
+
+    await expect(verifyFirebaseToken(makeRequest('revoked-secret-token'), { deps })).rejects.toMatchObject({
+      name: 'ServerAuthError',
+      statusCode: 401,
+      code: 'unauthenticated',
+    });
+    expect(deps.authAdmin.verifyIdToken).toHaveBeenCalledWith('revoked-secret-token', true);
+  });
+
+  it('rejects missing, malformed, expired, invalid, and demo tokens with 401 without echoing token text', async () => {
+    const deps = makeDeps({
+      verifyImpl: async (tok) => {
+        if (tok === 'expired-jwt') {
+          throw Object.assign(new Error('expired'), { code: 'auth/id-token-expired' });
+        }
+        if (tok === 'demo-jwt') {
+          return { uid: 'demo-super_admin-1', email: 'demo@tumamw.com', email_verified: true };
+        }
+        throw Object.assign(new Error('invalid'), { code: 'auth/argument-error' });
+      },
+    });
+
+    await expect(verifyFirebaseToken(makeRequest(undefined), { deps })).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'unauthenticated',
+    });
+    await expect(verifyFirebaseToken(makeRequest('Basic abc'), { deps })).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'unauthenticated',
+    });
+    await expect(verifyFirebaseToken(makeRequest('Bearer   '), { deps })).rejects.toMatchObject({
+      statusCode: 401,
+      code: 'unauthenticated',
+    });
+
+    for (const tok of ['expired-jwt', 'demo-jwt', 'bad-secret-jwt']) {
+      try {
+        await verifyFirebaseToken(makeRequest(tok), { deps });
+        throw new Error('Expected verifyFirebaseToken to reject');
+      } catch (err) {
+        expect(err).toBeInstanceOf(ServerAuthError);
+        expect((err as ServerAuthError).statusCode).toBe(401);
+        expect((err as ServerAuthError).message).not.toContain(tok);
+      }
+    }
+  });
+
+  it('fails closed (403 permission-denied) when Firestore user profile does not exist and never defaults to customer', async () => {
+    const deps = makeDeps({
+      profileDoc: { exists: false, data: () => undefined },
+    });
+
+    await expect(verifyFirebaseToken(makeRequest('valid-token'), { deps })).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'permission-denied',
+    });
+  });
+
+  it('fails closed (503 service-unavailable) when Firestore profile lookup throws instead of swallowing errors or defaulting role', async () => {
+    const deps = makeDeps({
+      dbError: new Error('14 UNAVAILABLE: Firestore connection refused'),
+    });
+
+    await expect(verifyFirebaseToken(makeRequest('valid-token'), { deps })).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'service-unavailable',
+    });
+  });
+
+  it('rejects inactive users when requireActive=true and allows pending runners only when explicitly permitted', async () => {
+    for (const accountStatus of ['pending', 'disabled', 'suspended'] as const) {
+      const deps = makeDeps({
+        profileDoc: {
+          exists: true,
+          data: () => ({ role: 'super_admin', accountStatus }),
+        },
+      });
+      await expect(
+        verifyFirebaseToken(makeRequest('valid-token'), {
+          requireActive: true,
+          allowedRoles: ['super_admin'],
+          deps,
+        })
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'permission-denied',
+      });
+    }
+
+    // Legitimate pending runner KYC onboarding still succeeds with explicit allowedStatuses
+    const pendingRunnerDeps = makeDeps({
+      profileDoc: {
+        exists: true,
+        data: () => ({ role: 'runner', accountStatus: 'pending' }),
+      },
+    });
+    const runnerAuth = await verifyFirebaseToken(makeRequest('runner-token'), {
+      requireProfile: true,
+      allowedRoles: ['runner'],
+      allowedStatuses: ['pending', 'active'],
+      deps: pendingRunnerDeps,
+    });
+    expect(runnerAuth.role).toBe('runner');
+    expect(runnerAuth.accountStatus).toBe('pending');
+
+    // Suspended runner is still rejected
+    const suspendedRunnerDeps = makeDeps({
+      profileDoc: {
+        exists: true,
+        data: () => ({ role: 'runner', accountStatus: 'suspended' }),
+      },
+    });
+    await expect(
+      verifyFirebaseToken(makeRequest('runner-token'), {
+        requireProfile: true,
+        allowedRoles: ['runner'],
+        allowedStatuses: ['pending', 'active'],
+        deps: suspendedRunnerDeps,
+      })
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'permission-denied',
+    });
+  });
+
+  it('rejects missing, unrecognized, or unauthorized roles with 403 permission-denied', async () => {
+    for (const roleValue of [undefined, null, '', 'guest', 'finance_admin']) {
+      const deps = makeDeps({
+        profileDoc: {
+          exists: true,
+          data: () => ({ role: roleValue, accountStatus: 'active' }),
+        },
+      });
+      await expect(verifyFirebaseToken(makeRequest('valid-token'), { deps })).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'permission-denied',
+      });
+    }
+
+    const customerDeps = makeDeps({
+      profileDoc: {
+        exists: true,
+        data: () => ({ role: 'customer', accountStatus: 'active' }),
+      },
+    });
+    await expect(
+      verifyFirebaseToken(makeRequest('valid-token'), {
+        allowedRoles: ['super_admin'],
+        deps: customerDeps,
+      })
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'permission-denied',
+    });
+  });
+
+  it('propagates 401, 403, and 503 status codes cleanly in netlify/functions/admin-management.mjs', async () => {
+    const handler401 = createAdminManagementHandler({
+      verifyToken: (req: Request, opts?: Record<string, unknown>) =>
+        verifyFirebaseToken(req, {
+          ...opts,
+          deps: makeDeps({
+            verifyImpl: async () => {
+              throw Object.assign(new Error('revoked'), { code: 'auth/id-token-revoked' });
+            },
+          }),
+        }) as unknown as Promise<Record<string, unknown>>,
+    });
+    const res401 = await handler401(makeRequest('revoked-jwt'));
+    expect(res401.status).toBe(401);
+
+    const handler403 = createAdminManagementHandler({
+      verifyToken: (req: Request, opts?: Record<string, unknown>) =>
+        verifyFirebaseToken(req, {
+          ...opts,
+          deps: makeDeps({
+            profileDoc: {
+              exists: true,
+              data: () => ({ role: 'operations_admin', accountStatus: 'active' }),
+            },
+          }),
+        }) as unknown as Promise<Record<string, unknown>>,
+    });
+    const res403 = await handler403(makeRequest('ops-jwt'));
+    expect(res403.status).toBe(403);
+
+    const handler503 = createAdminManagementHandler({
+      verifyToken: (req: Request, opts?: Record<string, unknown>) =>
+        verifyFirebaseToken(req, {
+          ...opts,
+          deps: makeDeps({
+            dbError: new Error('Firestore outage'),
+          }),
+        }) as unknown as Promise<Record<string, unknown>>,
+    });
+    const res503 = await handler503(makeRequest('super-jwt'));
+    expect(res503.status).toBe(503);
+  });
+});

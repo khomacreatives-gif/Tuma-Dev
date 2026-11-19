@@ -31,6 +31,14 @@ function toPublicRunnerProfile(runnerId, data) {
   const rating = data.rating;
   const completedTasksCount = data.completedTasksCount;
   const transportMethod = cleanText(data.transportMethod || data.transport, 80);
+  const promotedUntilMs = Date.parse(data.promotedUntil || '');
+  const isPromotedActive = Boolean(
+    data.isPromoted && Number.isFinite(promotedUntilMs) && promotedUntilMs > Date.now()
+  );
+  const promotionPlan =
+    isPromotedActive && ['daily', 'weekly', 'monthly'].includes(data.promotionPlan)
+      ? data.promotionPlan
+      : null;
 
   return {
     id: crypto.createHash('sha256').update(runnerId).digest('hex').slice(0, 20),
@@ -42,6 +50,8 @@ function toPublicRunnerProfile(runnerId, data) {
       data.contactVerificationStatus === 'verified' &&
       data.identityVerificationStatus === 'approved' &&
       data.operationalApprovalStatus === 'approved',
+    isPromoted: isPromotedActive,
+    promotionPlan,
     rating: typeof rating === 'number' && Number.isFinite(rating) && rating >= 0 && rating <= 5
       ? rating
       : null,

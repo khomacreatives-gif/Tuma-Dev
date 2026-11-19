@@ -3,7 +3,7 @@
  * Authenticates runner, verifies application status and consent, calls Didit API,
  * and initializes runner verification state in Firestore.
  */
-import { verifyFirebaseToken, getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
+import { ServerAuthError, verifyFirebaseToken, getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 
 const DIDIT_WORKFLOW_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -37,8 +37,21 @@ export async function defaultHandler(req, context) {
 
   let authUser;
   try {
-    authUser = await verifyFirebaseToken(req);
+    authUser = await verifyFirebaseToken(req, {
+      requireProfile: true,
+      allowedRoles: ['runner'],
+      allowedStatuses: ['pending', 'active'],
+    });
   } catch (err) {
+    if (err instanceof ServerAuthError) {
+      const errorKey =
+        err.code === 'service-unavailable'
+          ? 'service_unavailable'
+          : err.code === 'permission-denied'
+            ? 'permission_denied'
+            : 'Unauthorized';
+      return jsonResponse(err.statusCode, { error: errorKey, message: err.message });
+    }
     return jsonResponse(401, { error: 'Unauthorized', message: err.message });
   }
 

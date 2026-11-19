@@ -87,7 +87,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
     id: 'pickup_delivery',
     title: 'Pickups & Deliveries',
     shortDesc: 'Fast point-to-point package transfers, gift drops, and parcel dispatches across town.',
-    fullDesc: 'Send packages, gifts, parcels, or forgotten items securely between homes, offices, and bus terminals with simulated progress contact and 4-digit handover verification in this prototype session.',
+    fullDesc: 'Send packages, gifts, parcels, or forgotten items securely between homes, offices, and bus terminals with real-time progress updates and 4-digit handover PIN verification.',
     iconName: 'Package',
     basePriceMWK: 5000,
     typicalDuration: '20 - 45 mins',
@@ -155,7 +155,7 @@ export const SERVICE_CATEGORIES: ServiceCategoryDefinition[] = [
       'ESCOM / Water Board customer service desks',
     ],
     tips: [
-      'Runner will provide simulated timestamped updates as the line advances in this prototype session',
+      'Runner will provide timestamped progress updates as the line advances',
       'Arrive 10 minutes before your number is called for seamless handover',
     ],
   },
@@ -217,7 +217,7 @@ export const TRUST_PILLARS = [
   },
   {
     title: 'Direct Local Communication',
-    desc: 'Direct runner connection and progress simulation throughout the current prototype session (future production feature).',
+    desc: 'In-app task progress updates, itemized receipts, and structured clarification prompts between customer and runner.',
     icon: 'PhoneCall',
   },
 ];

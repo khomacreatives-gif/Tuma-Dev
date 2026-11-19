@@ -287,7 +287,7 @@ export function KhomaCreativesModal({
                       required
                       value={clientName}
                       onChange={(e) => setClientName(e.target.value)}
-                      placeholder="e.g. Thandiwe Banda (SME Owner)"
+                      placeholder="e.g. Chifundo Banda (SME Owner)"
                       className="w-full rounded-2xl border border-slate-300 p-3 text-xs text-slate-900 bg-slate-50 focus:bg-white focus:border-emerald-600 outline-none"
                     />
                   </div>

@@ -3,7 +3,7 @@
  * Reusable Firebase Admin initialization, ID token verification, and standardized responses.
  */
 
-import { initializeApp, getApps } from 'firebase-admin/app';
+import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 
@@ -15,7 +15,13 @@ export function getAdminApp() {
     if (apps.length > 0) {
       adminApp = apps[0];
     } else {
-      adminApp = initializeApp();
+      const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+      if (rawServiceAccount) {
+        const parsed = JSON.parse(rawServiceAccount);
+        adminApp = initializeApp({ credential: cert(parsed) });
+      } else {
+        adminApp = initializeApp();
+      }
     }
   }
   return adminApp;
@@ -29,6 +35,30 @@ export function getAdminAuth() {
 export function getAdminDb() {
   getAdminApp();
   return getFirestore();
+}
+
+export const VALID_USER_ROLES = new Set([
+  'customer',
+  'runner',
+  'admin',
+  'operations_admin',
+  'super_admin',
+]);
+
+export const VALID_ACCOUNT_STATUSES = new Set([
+  'pending',
+  'active',
+  'suspended',
+  'disabled',
+]);
+
+export class ServerAuthError extends Error {
+  constructor(statusCode, code, message) {
+    super(message);
+    this.name = 'ServerAuthError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
 }
 
 /**
@@ -46,46 +76,129 @@ export function jsonResponse(status, payload) {
 
 /**
  * Reusable authentication middleware verifying Firebase ID tokens from Authorization header.
- * Returns { uid, email, role } if valid, or throws/returns error details if invalid.
+ * Always verifies token revocation (`verifyIdToken(token, true)`) and reads the live Firestore
+ * user authorization profile, failing closed if the profile is missing, invalid, or Firestore
+ * is unavailable.
  */
-export async function verifyFirebaseToken(req) {
-  const authHeader = req.headers.get('authorization') || '';
+export async function verifyFirebaseToken(req, options = {}) {
+  const {
+    requireProfile = true,
+    requireActive = false,
+    allowedRoles = null,
+    allowedStatuses = null,
+    deps = null,
+  } = options || {};
+
+  const authHeader = req?.headers?.get?.('authorization') || req?.headers?.get?.('Authorization') || '';
   if (!authHeader.startsWith('Bearer ')) {
-    throw new Error('Missing or malformed Authorization header.');
+    throw new ServerAuthError(401, 'unauthenticated', 'Missing or malformed Authorization header.');
   }
 
-  const token = authHeader.split('Bearer ')[1]?.trim();
+  const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    throw new Error('Authentication token is empty.');
+    throw new ServerAuthError(401, 'unauthenticated', 'Authentication token is empty.');
   }
 
+  const authAdmin = deps?.authAdmin || getAdminAuth();
+  const db = deps?.db || getAdminDb();
+
+  let decoded;
   try {
-    const decoded = await getAdminAuth().verifyIdToken(token);
-    if (!decoded || !decoded.uid) {
-      throw new Error('Invalid authentication token.');
+    decoded = await authAdmin.verifyIdToken(token, true);
+  } catch (err) {
+    const errCode = err?.code || '';
+    if (errCode === 'auth/id-token-revoked') {
+      throw new ServerAuthError(
+        401,
+        'unauthenticated',
+        'Authentication session has been revoked. Please sign in again.'
+      );
     }
-
-    // Fetch optional user profile role from Firestore users collection
-    let role = decoded.role || 'customer';
-    try {
-      const db = getAdminDb();
-      const userDoc = await db.collection('users').doc(decoded.uid).get();
-      if (userDoc.exists) {
-        const data = userDoc.data();
-        if (data?.role) {
-          role = data.role;
-        }
-      }
-    } catch {
-      // Non-fatal if role read fails
+    if (errCode === 'auth/id-token-expired') {
+      throw new ServerAuthError(
+        401,
+        'unauthenticated',
+        'Authentication session has expired. Please sign in again.'
+      );
     }
+    throw new ServerAuthError(401, 'unauthenticated', 'Authentication verification failed.');
+  }
 
+  if (!decoded || !decoded.uid || String(decoded.uid).startsWith('demo-')) {
+    throw new ServerAuthError(401, 'unauthenticated', 'Invalid authentication token.');
+  }
+
+  let userDoc;
+  try {
+    userDoc = await db.collection('users').doc(decoded.uid).get();
+  } catch {
+    throw new ServerAuthError(
+      503,
+      'service-unavailable',
+      'Unable to verify user authorization profile.'
+    );
+  }
+
+  if (!userDoc || !userDoc.exists) {
+    if (requireProfile) {
+      throw new ServerAuthError(403, 'permission-denied', 'User authorization profile not found.');
+    }
     return {
       uid: decoded.uid,
       email: decoded.email || '',
-      role,
+      emailVerified: Boolean(decoded.email_verified),
+      role: null,
+      profileRole: null,
+      accountStatus: null,
+      profileExists: false,
     };
-  } catch (err) {
-    throw new Error(`Authentication verification failed: ${err.message}`);
   }
+
+  const data = (typeof userDoc.data === 'function' ? userDoc.data() : null) || {};
+  const rawRole = typeof data.role === 'string' ? data.role : null;
+  const role = rawRole && VALID_USER_ROLES.has(rawRole) ? rawRole : null;
+  const rawStatus = typeof data.accountStatus === 'string' ? data.accountStatus : null;
+  const accountStatus = rawStatus && VALID_ACCOUNT_STATUSES.has(rawStatus) ? rawStatus : null;
+
+  if (!role) {
+    throw new ServerAuthError(
+      403,
+      'permission-denied',
+      'User authorization profile is missing a valid role.'
+    );
+  }
+
+  if (requireActive && accountStatus !== 'active') {
+    throw new ServerAuthError(
+      403,
+      'permission-denied',
+      'An active user account is required for this operation.'
+    );
+  }
+
+  if (Array.isArray(allowedStatuses) && (!accountStatus || !allowedStatuses.includes(accountStatus))) {
+    throw new ServerAuthError(
+      403,
+      'permission-denied',
+      'User account status is not eligible for this operation.'
+    );
+  }
+
+  if (Array.isArray(allowedRoles) && !allowedRoles.includes(role)) {
+    throw new ServerAuthError(
+      403,
+      'permission-denied',
+      'You do not have permission to perform this operation.'
+    );
+  }
+
+  return {
+    uid: decoded.uid,
+    email: decoded.email || '',
+    emailVerified: Boolean(decoded.email_verified),
+    role,
+    profileRole: role,
+    accountStatus,
+    profileExists: true,
+  };
 }

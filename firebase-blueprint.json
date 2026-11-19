@@ -6,7 +6,7 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
-        "role": { "type": "string", "enum": ["customer", "runner", "operations_admin", "super_admin"] },
+        "role": { "type": "string", "enum": ["customer", "runner", "admin", "operations_admin", "super_admin"] },
         "fullName": { "type": "string" },
         "email": { "type": "string" },
         "phoneNumber": { "type": "string" },
@@ -115,6 +115,7 @@
         "city": { "type": "string" },
         "country": { "type": "string" },
         "status": { "type": "string", "enum": ["draft", "submitted", "under_review", "approved", "rejected", "suspended"] },
+        "adminNotes": { "type": "string" },
         "rating": { "type": "number" },
         "completedProjectsCount": { "type": "number" },
         "createdAt": { "type": "string" },
@@ -177,6 +178,25 @@
         "status": { "type": "string" }
       },
       "required": ["id", "providerId", "customerId", "status"]
+    },
+    "AdminAuditLog": {
+      "title": "Administrator Audit Log",
+      "description": "Immutable server-written audit log for administrator role and status changes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "action": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "targetEmail": { "type": "string" },
+        "previousRole": { "type": "string" },
+        "newRole": { "type": "string" },
+        "previousStatus": { "type": "string" },
+        "newStatus": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "action", "actorUid", "targetUid"]
     }
   },
   "firestore": {
@@ -219,6 +239,10 @@
     "/online_projects/{projectId}": {
       "schema": { "$ref": "#/entities/OnlineProject" },
       "description": "Active and completed online projects"
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable audit logs for super_admin role and account status actions"
     }
   }
 }

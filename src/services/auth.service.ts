@@ -13,6 +13,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import { isDemoModeAllowed } from '../lib/workspaceAccess';
 import { UserRole, AccountStatus, UserProfile } from '../types';
 
 export interface StoredAuthSession {
@@ -145,7 +146,8 @@ export class AuthService {
   /**
    * Sign In with Google
    */
-  public static async signInWithGoogle(intendedRole: UserRole = 'customer'): Promise<UserProfile> {
+  public static async signInWithGoogle(intendedRole: 'customer' | 'runner' = 'customer'): Promise<UserProfile> {
+    const safeRole: 'customer' | 'runner' = intendedRole === 'runner' ? 'runner' : 'customer';
     const { signInWithPopup } = await import('firebase/auth');
     const { googleProvider } = await import('../lib/firebase');
     const cred = await signInWithPopup(auth, googleProvider);
@@ -157,12 +159,12 @@ export class AuthService {
     if (!snap.exists()) {
       const newProfile: UserProfile = {
         uid: user.uid,
-        role: intendedRole,
+        role: safeRole,
         fullName: user.displayName || user.email?.split('@')[0] || 'TUMA User',
         email: user.email || '',
         phoneNumber: user.phoneNumber || '',
-        accountStatus: intendedRole === 'runner' ? 'pending' : 'active',
-        ...(intendedRole === 'runner' ? {
+        accountStatus: safeRole === 'runner' ? 'pending' : 'active',
+        ...(safeRole === 'runner' ? {
           contactVerificationStatus: 'pending' as const,
           identityVerificationStatus: 'not_started' as const,
           operationalApprovalStatus: 'pending' as const,
@@ -182,39 +184,41 @@ export class AuthService {
   }
 
   /**
-   * Prototype / Demo Instant Session Sign-In
-   * Used when Firebase email/password provider is unconfigured in cloud console
-   * or for fast-track testing of customer/runner/admin roles
+   * Prototype / Demo Instant Session Sign-In (Customer / Runner preview only)
+   * Strictly prohibited from granting administrator, operations_admin, or super_admin access.
    */
   public static signInDemo(
-    role: UserRole = 'customer', 
-    fullName?: string, 
+    role: UserRole = 'customer',
+    fullName?: string,
     email?: string
   ): { user: any; profile: UserProfile } {
-    const defaultName = role === 'runner' 
-      ? 'Kondwani Banda' 
-      : role === 'operations_admin' 
-        ? 'Chimwemwe Mwase' 
-        : 'Thandiwe Phiri';
+    if (['admin', 'operations_admin', 'super_admin'].includes(role)) {
+      throw new Error('Demo sessions cannot grant administrator access. Sign in with a verified Firebase administrator account.');
+    }
+    if (!isDemoModeAllowed()) {
+      throw new Error('Demo sessions are disabled in production. Please sign in with a TUMA account.');
+    }
+    const safeRole: 'customer' | 'runner' = role === 'runner' ? 'runner' : 'customer';
+    const defaultName = safeRole === 'runner' ? 'Runner Preview' : 'Customer Preview';
     const finalName = fullName?.trim() || defaultName;
-    const finalEmail = email?.trim() || `${role}@tuma.mw`;
-    const uid = `demo-${role}-${Date.now().toString(36)}`;
+    const finalEmail = email?.trim() || `${safeRole}@tuma.mw`;
+    const uid = `demo-${safeRole}-${Date.now().toString(36)}`;
 
     const profile: UserProfile = {
       uid,
-      role,
+      role: safeRole,
       fullName: finalName,
       email: finalEmail,
-      phoneNumber: role === 'runner' ? '+265 888 123 456' : '+265 999 876 543',
+      phoneNumber: '',
       accountStatus: 'active',
-      ...(role === 'runner' ? {
+      ...(safeRole === 'runner' ? {
         contactVerificationStatus: 'pending' as const,
         identityVerificationStatus: 'not_started' as const,
         operationalApprovalStatus: 'pending' as const,
       } : {}),
       emailVerified: true,
-      cityHub: role === 'runner' ? 'Blantyre' : 'Lilongwe',
-      preferredArea: role === 'runner' ? 'Limbe' : 'Area 10',
+      cityHub: 'Lilongwe',
+      preferredArea: '',
       language: 'English',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -246,13 +250,29 @@ export class AuthService {
   }
 
   /**
-   * Get Stored Prototype Session
+   * Get Stored Preview Session (Disabled in production; rejects tampered admin demo sessions)
    */
   public static getStoredDemoSession(): StoredAuthSession | null {
+    if (!isDemoModeAllowed()) {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
       if (!stored) return null;
-      return JSON.parse(stored);
+      const parsed = JSON.parse(stored) as StoredAuthSession;
+      if (
+        !parsed?.profile?.role ||
+        ['admin', 'operations_admin', 'super_admin'].includes(parsed.profile.role)
+      ) {
+        localStorage.removeItem(STORAGE_KEY);
+        return null;
+      }
+      return parsed;
     } catch {
       return null;
     }
@@ -332,15 +352,35 @@ export class AuthService {
 
   /**
    * Update User Profile (Firestore + Stored Demo Session sync)
+   * Strictly strips privileged fields (role, accountStatus, verification/approval statuses).
    */
   public static async updateUserProfile(uid: string, updates: Partial<UserProfile>): Promise<void> {
+    const allowedUpdates: Partial<UserProfile> = {};
+    const editableFields = [
+      'fullName',
+      'phoneNumber',
+      'cityHub',
+      'preferredArea',
+      'language',
+      'publicDisplayName',
+      'publicBio',
+      'avatarUrl',
+      'transportMethod',
+    ] as const;
+
+    for (const key of editableFields) {
+      if (updates[key] !== undefined) {
+        (allowedUpdates as Record<string, unknown>)[key] = updates[key];
+      }
+    }
+
     // If demo session, update in localStorage
     if (uid.startsWith('demo-') || !auth.currentUser) {
       const stored = this.getStoredDemoSession();
       if (stored && stored.uid === uid) {
-        const updatedProfile = { ...stored.profile, ...updates };
+        const updatedProfile = { ...stored.profile, ...allowedUpdates };
         stored.profile = updatedProfile;
-        if (updates.fullName) stored.displayName = updates.fullName;
+        if (allowedUpdates.fullName) stored.displayName = allowedUpdates.fullName;
         localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
         window.dispatchEvent(new CustomEvent('tuma_auth_changed'));
         return;
@@ -350,7 +390,7 @@ export class AuthService {
     try {
       const userRef = doc(db, 'users', uid);
       await updateDoc(userRef, {
-        ...updates,
+        ...allowedUpdates,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -360,12 +400,12 @@ export class AuthService {
   }
 
   /**
-   * Legacy mock wrapper for compatibility
+   * Phone OTP is not enabled on the client without Firebase Phone Auth reCAPTCHA configuration.
    */
-  public static async requestPhoneOtp(phone: string): Promise<{ success: boolean; message: string }> {
+  public static async requestPhoneOtp(_phone: string): Promise<{ success: boolean; message: string }> {
     return {
-      success: true,
-      message: `OTP verification dispatched to ${phone} (Mock mode)`,
+      success: false,
+      message: 'SMS OTP verification is not enabled in this environment. Use Firebase email verification.',
     };
   }
 

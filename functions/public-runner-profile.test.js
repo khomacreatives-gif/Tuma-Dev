@@ -28,16 +28,50 @@ test('public runner projection exposes only approved fields', () => {
     'completedTasksCount',
     'displayName',
     'id',
+    'isPromoted',
     'isVerified',
+    'promotionPlan',
     'rating',
     'transportMethod',
   ]);
   assert.equal(profile.displayName, 'Tadala P.');
   assert.equal(profile.isVerified, true);
+  assert.equal(profile.isPromoted, false);
+  assert.equal(profile.promotionPlan, null);
   assert.equal(profile.rating, 4.8);
   assert.equal(profile.completedTasksCount, 12);
   assert.equal(JSON.stringify(profile).includes('private@example.com'), false);
   assert.equal(JSON.stringify(profile).includes('private-id'), false);
+});
+
+test('public runner projection exposes active promotions and hides expired promotions', () => {
+  const activePromo = toPublicRunnerProfile('runner-promo-1', {
+    role: 'runner',
+    accountStatus: 'active',
+    contactVerificationStatus: 'verified',
+    identityVerificationStatus: 'approved',
+    operationalApprovalStatus: 'approved',
+    fullName: 'Tadala Phiri',
+    isPromoted: true,
+    promotionPlan: 'weekly',
+    promotedUntil: new Date(Date.now() + 86400000).toISOString(),
+  });
+  assert.equal(activePromo.isPromoted, true);
+  assert.equal(activePromo.promotionPlan, 'weekly');
+
+  const expiredPromo = toPublicRunnerProfile('runner-promo-2', {
+    role: 'runner',
+    accountStatus: 'active',
+    contactVerificationStatus: 'verified',
+    identityVerificationStatus: 'approved',
+    operationalApprovalStatus: 'approved',
+    fullName: 'Tadala Phiri',
+    isPromoted: true,
+    promotionPlan: 'daily',
+    promotedUntil: new Date(Date.now() - 86400000).toISOString(),
+  });
+  assert.equal(expiredPromo.isPromoted, false);
+  assert.equal(expiredPromo.promotionPlan, null);
 });
 
 test('public runner projection rejects unsafe avatars and invalid statistics', () => {

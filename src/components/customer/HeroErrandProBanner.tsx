@@ -13,30 +13,38 @@ export function HeroErrandProBanner({
   onHireRunner,
   onSelectCategory,
 }: HeroErrandProBannerProps) {
-  const runnerName = featuredRunner ? featuredRunner.displayName.split(' ')[0] : 'Ellen';
-  const bioSummary = featuredRunner?.bio || 'Shopping, queues & deliveries — done right.';
-  const avatarUrl = featuredRunner?.avatarUrl || 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?q=80&w=800&auto=format&fit=crop';
+  const runnerFirstName = featuredRunner?.displayName?.trim().split(' ')[0] || null;
+  const bioSummary = featuredRunner?.bio || 'Vetted local runners for shopping, queues, documents, and deliveries across Malawi.';
+  const avatarUrl = featuredRunner?.avatarUrl?.trim() || null;
 
   return (
     <section className="space-y-5" aria-label="Featured Errand Pro">
-      {/* Option C Main Hero Card */}
+      {/* Main Hero Card */}
       <div className="relative overflow-hidden rounded-3xl bg-emerald-800 text-white shadow-xl min-h-[260px] sm:min-h-[280px] flex flex-col justify-between p-6 sm:p-8">
         {/* Curved decorative background on right */}
         <div className="absolute top-0 right-0 bottom-0 w-1/2 bg-slate-950/40 rounded-l-full pointer-events-none hidden sm:block" />
 
-        {/* SPONSORED Badge */}
+        {/* Badge */}
         <div className="relative z-10">
           <span className="inline-block bg-emerald-950/80 border border-emerald-400/40 text-emerald-200 font-extrabold text-[10px] uppercase tracking-widest px-3 py-1 rounded-full shadow-xs">
-            SPONSORED
+            {featuredRunner?.isPromoted ? 'PROMOTED RUNNER' : featuredRunner ? 'VERIFIED RUNNER' : 'TUMA DISPATCH'}
           </span>
         </div>
 
-        {/* Content & Image Flex */}
+        {/* Content & Visual Flex */}
         <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 gap-4 items-center my-2">
           {/* Left Text */}
           <div className="space-y-3">
             <h2 className="text-2xl sm:text-3xl font-black tracking-tight leading-tight text-white">
-              Meet {runnerName},<br />your errand pro
+              {runnerFirstName ? (
+                <>
+                  Meet {runnerFirstName},<br />your errand pro
+                </>
+              ) : (
+                <>
+                  Send a vetted<br />TUMA runner
+                </>
+              )}
             </h2>
             <p className="text-xs sm:text-sm text-emerald-100 font-medium leading-relaxed max-w-sm">
               {bioSummary}
@@ -47,23 +55,31 @@ export function HeroErrandProBanner({
                 onClick={() => onHireRunner && onHireRunner(featuredRunner)}
                 className="bg-white hover:bg-emerald-50 text-slate-950 font-black text-sm px-6 py-3 rounded-full shadow-md hover:shadow-lg transition-all cursor-pointer inline-flex items-center gap-2 focus-visible:ring-2 focus-visible:ring-white"
               >
-                <span>Hire {runnerName}</span>
+                <span>{runnerFirstName ? `Hire ${runnerFirstName}` : 'Request an Errand'}</span>
                 <ArrowRight className="h-4 w-4 text-emerald-800" />
               </button>
             </div>
           </div>
 
-          {/* Right Image */}
+          {/* Right Avatar / Verified Card */}
           <div className="relative h-44 sm:h-52 w-full flex items-center justify-center sm:justify-end">
-            <div className="relative h-40 sm:h-48 w-40 sm:w-48 rounded-2xl overflow-hidden border-2 border-white/20 shadow-2xl bg-slate-900">
-              <img
-                src={avatarUrl}
-                alt={`Meet ${runnerName}, TUMA Errand Pro`}
-                className="w-full h-full object-cover object-top"
-                onError={(e) => {
-                  e.currentTarget.src = 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?q=80&w=800&auto=format&fit=crop';
-                }}
-              />
+            <div className="relative h-40 sm:h-48 w-40 sm:w-48 rounded-2xl overflow-hidden border-2 border-white/20 shadow-2xl bg-slate-900 flex items-center justify-center">
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={runnerFirstName ? `${runnerFirstName}, TUMA Runner` : 'TUMA Runner'}
+                  className="w-full h-full object-cover object-top"
+                />
+              ) : (
+                <div className="flex flex-col items-center justify-center text-center p-4 space-y-2">
+                  <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center text-2xl font-black">
+                    {runnerFirstName ? runnerFirstName[0].toUpperCase() : 'T'}
+                  </div>
+                  <span className="text-xs font-extrabold text-emerald-200 tracking-wide">
+                    {runnerFirstName || 'NRB Vetted'}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
