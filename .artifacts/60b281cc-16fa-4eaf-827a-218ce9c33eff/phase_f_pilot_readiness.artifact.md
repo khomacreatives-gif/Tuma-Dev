@@ -19,7 +19,7 @@
 1. Customer account registration & email verification.
 2. Runner registration & profile creation.
 3. Runner application submission with verification consent.
-4. Didit identity verification session launch & completion (`bc635fa3-eb81-4844-ae8c-41fc5b42701a`).
+4. Didit identity verification session launch & completion (`[REDACTED_DIDIT_WORKFLOW_ID]`).
 5. Independent TUMA operational approval by an authorized administrator.
 6. Customer errand booking creation with minimum K5,000 baseline.
 7. Payment initiation via PayChangu checkout (`/api/paychangu-init`).

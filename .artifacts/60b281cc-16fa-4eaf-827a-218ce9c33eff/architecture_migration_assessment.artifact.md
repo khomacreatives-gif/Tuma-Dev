@@ -32,7 +32,7 @@
 ## 3. Required Netlify Functions
 1. `netlify/functions/paychangu-init.js` — Payment initialization (Amount validation, `tx_ref` generation, PayChangu API communication).
 2. `netlify/functions/paychangu-webhook.mjs` — PayChangu payment confirmation webhook handler (HMAC signature verification, idempotency, Firestore transaction updates).
-3. `netlify/functions/didit-session.mjs` — Didit KYC V3 session creator (Firebase token verification, `bc635fa3-eb81-4844-ae8c-41fc5b42701a` workflow ID, `vendor_data` binding).
+3. `netlify/functions/didit-session.mjs` — Didit KYC V3 session creator (Firebase token verification, `[REDACTED_DIDIT_WORKFLOW_ID]` workflow ID, `vendor_data` binding).
 4. `netlify/functions/didit-webhook.mjs` — Didit V3 webhook listener (`x-signature-v2` HMAC verification, 300s freshness, `event_id` deduplication, Firestore runner verification status updates).
 
 ---

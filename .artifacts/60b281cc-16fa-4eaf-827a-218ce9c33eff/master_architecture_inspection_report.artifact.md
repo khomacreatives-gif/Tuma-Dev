@@ -20,7 +20,7 @@
 
 ## 3. Existing Netlify Functions (`netlify/functions/`)
 - `paychangu-init.js` — Initiates PayChangu Standard Checkout via `https://api.paychangu.com/payment` using `process.env.PAYCHANGU_SECRET_KEY`.
-- `didit-session.mjs` — Creates Didit V3 verification sessions (`bc635fa3-eb81-4844-ae8c-41fc5b42701a`) using `process.env.DIDIT_API_KEY` and Firebase Admin SDK token verification.
+- `didit-session.mjs` — Creates Didit V3 verification sessions (`[REDACTED_DIDIT_WORKFLOW_ID]`) using `process.env.DIDIT_API_KEY` and Firebase Admin SDK token verification.
 - `didit-webhook.mjs` — Verifies Didit V3 webhook signatures (`x-signature-v2`), timestamp freshness (300s), and event deduplication via Firestore (`didit_webhook_events`).
 
 ---
@@ -43,7 +43,7 @@
 ## 6. Identity Verification Workflow
 - Runner submits application with verification consent.
 - Frontend calls `/api/didit-session` supplying Firebase UID.
-- Netlify Function verifies ID token, creates Didit V3 session with workflow `bc635fa3-eb81-4844-ae8c-41fc5b42701a`, and returns hosted verification URL.
+- Netlify Function verifies ID token, creates Didit V3 session with workflow `[REDACTED_DIDIT_WORKFLOW_ID]`, and returns hosted verification URL.
 - Runner completes Didit verification.
 - Didit sends signed webhook (`x-signature-v2`) to `/api/didit-webhook`.
 - Netlify Function verifies HMAC signature, checks timestamp freshness, deduplicates on `event_id`, and updates user verification status.

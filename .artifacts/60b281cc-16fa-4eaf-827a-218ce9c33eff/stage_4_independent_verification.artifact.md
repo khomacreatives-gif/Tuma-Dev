@@ -7,7 +7,7 @@
 | **Didit Signature Verification (X-Signature-V2)** | Canonicalizes parsed payload via `shortenFloats` -> `sortKeys` -> `JSON.stringify`, validates HMAC-SHA256 using `crypto.timingSafeEqual`. | `netlify/functions/didit-webhook.mjs` & `functions/didit-webhook.js` | `didit-webhook.test.js` | **PASS** | None |
 | **Timestamp & Replay Protection** | Validates signed body `timestamp` within 300-second tolerance against `Date.now()`. | `netlify/functions/didit-webhook.mjs` | `didit-webhook.test.js` | **PASS** | None |
 | **Idempotency & Event Deduplication** | Checks and stores `event_id` in Firestore collection `didit_webhook_events`. | `netlify/functions/didit-webhook.mjs` | `didit-webhook.emulator.test.js` | **PASS** | None |
-| **Session Creation & Authorization** | Requires Firebase ID token verification via `verifyFirebaseToken`, uses workflow ID `bc635fa3-eb81-4844-ae8c-41fc5b42701a`. | `netlify/functions/didit-session.mjs` | `didit-session.test.js` | **PASS** | None |
+| **Session Creation & Authorization** | Requires Firebase ID token verification via `verifyFirebaseToken`, uses workflow ID `[REDACTED_DIDIT_WORKFLOW_ID]`. | `netlify/functions/didit-session.mjs` | `didit-session.test.js` | **PASS** | None |
 | **Firestore & Approval Separation** | Webhook updates `providerStatus` and `identityVerificationStatus`, but sets `operationalApprovalStatus: 'pending'`, requiring independent admin sign-off. | `netlify/functions/didit-webhook.mjs` & `firestore.rules` | `opsAuthorization.test.ts` | **PASS** | None |
 | **Frontend Integration** | `VerifyButton.tsx` attaches Firebase Auth Bearer token and invokes `/api/didit-session`. | `src/components/verification/VerifyButton.tsx` | Build & typecheck (`npm run lint`) | **PASS** | None |
 

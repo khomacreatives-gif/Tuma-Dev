@@ -10,7 +10,7 @@
 ## 2. Credentials and Secrets Inventory (Without Values)
 - **Firebase Configuration:** `firebaseConfig` (API Key, Auth Domain, Project ID, Storage Bucket, Messaging Sender ID, App ID). Stored in environment variables (`VITE_FIREBASE_*`). Accessed by frontend and client services. Rotated via Firebase Console.
 - **PayChangu API Credentials:** `PAYCHANGU_SECRET_KEY` and `PAYCHANGU_WEBHOOK_SECRET`. Stored in Netlify environment variables and Firebase Cloud Secrets. Accessed by Netlify serverless function (`paychangu-init.js`) and Firebase webhooks. Rotated via PayChangu Merchant Dashboard.
-- **Didit KYC Credentials:** `DIDIT_API_KEY`, `DIDIT_WEBHOOK_SECRET`, and workflow ID (`bc635fa3-eb81-4844-ae8c-41fc5b42701a`). Stored in Netlify environment variables and Firebase Cloud Secrets. Accessed by Netlify serverless functions (`didit-session.mjs`, `didit-webhook.mjs`). Rotated via Didit Business Console.
+- **Didit KYC Credentials:** `DIDIT_API_KEY`, `DIDIT_WEBHOOK_SECRET`, and workflow ID (`[REDACTED_DIDIT_WORKFLOW_ID]`). Stored in Netlify environment variables and Firebase Cloud Secrets. Accessed by Netlify serverless functions (`didit-session.mjs`, `didit-webhook.mjs`). Rotated via Didit Business Console.
 
 ## 3. Backups and Recovery Plan
 - **Firestore Backup Strategy:** Automated daily Google Cloud Firestore managed backups scheduled via Cloud Scheduler to a secure Cloud Storage bucket (`gs://tuma-firestore-backups`).

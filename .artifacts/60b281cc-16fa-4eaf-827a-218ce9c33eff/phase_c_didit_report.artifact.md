@@ -3,7 +3,7 @@
 ## 1. Full Onboarding Workflow
 1. **User Registration & Account Creation:** User creates a Firebase Auth account.
 2. **Runner Application:** Runner submits details (city hub, vehicle type, verification consent) via `submitRunnerApplication`.
-3. **Didit Session Creation:** Backend (`netlify/functions/didit-session.mjs` / `createDiditSession`) calls `https://verification.didit.me/v3/session/` using workflow ID `bc635fa3-eb81-4844-ae8c-41fc5b42701a` and stable `vendor_data` (runner UID).
+3. **Didit Session Creation:** Backend (`netlify/functions/didit-session.mjs` / `createDiditSession`) calls `https://verification.didit.me/v3/session/` using workflow ID `[REDACTED_DIDIT_WORKFLOW_ID]` and stable `vendor_data` (runner UID).
 4. **Hosted Verification:** Frontend launches `DiditSdk.shared.startVerification({ url })`.
 5. **Webhook Processing:** Didit sends signed webhooks (`x-signature-v2`) to `/api/didit-webhook` / `diditWebhook`.
 6. **Webhook Validation:** Backend verifies HMAC-SHA256 signature, 300s freshness, and atomic `event_id` deduplication in Firestore.
