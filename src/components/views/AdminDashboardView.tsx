@@ -54,6 +54,7 @@ const ROLE_LABELS: Record<OpsAdminRole, string> = {
   operations_admin: 'Operations Admin',
   admin: 'Admin',
   super_admin: 'Super Admin',
+  financial_admin: 'Financial Admin',
 };
 
 export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) {

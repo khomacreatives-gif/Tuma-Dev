@@ -74,7 +74,7 @@ import { TaskService } from './task.service';
 export interface TaskAssignmentActor {
   uid: string;
   fullName?: string;
-  role: 'admin' | 'operations_admin' | 'super_admin';
+  role: 'admin' | 'operations_admin' | 'super_admin' | 'financial_admin';
 }
 
 export interface TaskAssignmentRunner {
@@ -94,7 +94,7 @@ export interface TaskReassignmentParams {
 export interface TaskCancellationActor {
   uid: string;
   fullName?: string;
-  role: 'admin' | 'operations_admin' | 'super_admin';
+  role: 'admin' | 'operations_admin' | 'super_admin' | 'financial_admin';
 }
 
 export interface TaskCancellationParams {
@@ -2499,7 +2499,7 @@ export class TaskFirestoreService {
       channel?: ClarificationChannel;
       actorUid: string;
       actorName: string;
-      actorRole: 'operations_admin' | 'super_admin' | 'admin';
+      actorRole: 'operations_admin' | 'super_admin' | 'admin' | 'financial_admin';
     }
   ): Promise<TumaTask> {
     if (!taskId) {
@@ -2512,7 +2512,7 @@ export class TaskFirestoreService {
     if (input.actorUid !== currentUser.uid) {
       throw new TaskRepositoryError('PERMISSION_DENIED', 'actorUid does not match authenticated user.');
     }
-    const validRoles = ['operations_admin', 'super_admin', 'admin'];
+    const validRoles = ['operations_admin', 'super_admin', 'admin', 'financial_admin'];
     if (!input.actorRole || !validRoles.includes(input.actorRole)) {
       throw new TaskRepositoryError(
         'PERMISSION_DENIED',
@@ -2666,7 +2666,7 @@ export class TaskFirestoreService {
       channel?: ClarificationChannel;
       actorUid: string;
       actorName: string;
-      actorRole: 'operations_admin' | 'super_admin' | 'admin';
+      actorRole: 'operations_admin' | 'super_admin' | 'admin' | 'financial_admin';
     }
   ): Promise<TumaTask> {
     if (!taskId) {
@@ -2679,7 +2679,7 @@ export class TaskFirestoreService {
     if (input.actorUid !== currentUser.uid) {
       throw new TaskRepositoryError('PERMISSION_DENIED', 'actorUid does not match authenticated user.');
     }
-    const validRoles = ['operations_admin', 'super_admin', 'admin'];
+    const validRoles = ['operations_admin', 'super_admin', 'admin', 'financial_admin'];
     if (!input.actorRole || !validRoles.includes(input.actorRole)) {
       throw new TaskRepositoryError(
         'PERMISSION_DENIED',

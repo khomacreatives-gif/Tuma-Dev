@@ -33,12 +33,43 @@ export class VerificationService {
   public static async submitRunnerApplication(
     data: RunnerApplicationSubmission
   ): Promise<RunnerApplicationResponse> {
-    const submit = httpsCallable<RunnerApplicationSubmission, RunnerApplicationResponse>(
-      functions,
-      'submitRunnerApplication'
-    );
-    const response = await submit(data);
-    return response.data;
+    const currentUser = auth.currentUser;
+    const token = currentUser ? await currentUser.getIdToken() : '';
+
+    try {
+      const res = await fetch('/api/submit-runner-application', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(data),
+      });
+
+      const resData = await res.json();
+      if (!res.ok) {
+        throw new Error(resData.message || resData.error || 'Could not submit runner application.');
+      }
+      return {
+        applicationId: resData.applicationId,
+        status: resData.status || 'pending_review',
+      };
+    } catch (netErr: any) {
+      try {
+        const submit = httpsCallable<RunnerApplicationSubmission, RunnerApplicationResponse>(
+          functions,
+          'submitRunnerApplication'
+        );
+        const response = await submit(data);
+        return response.data;
+      } catch (fnErr: any) {
+        const msg = fnErr?.message || netErr?.message || '';
+        if (msg.includes('internal') || msg.includes('INTERNAL') || msg.includes('[0]')) {
+          throw new Error('An eligible Runner account is required. Please ensure you are signed in with an approved Runner account.');
+        }
+        throw new Error(msg || 'Your application could not be saved. Please try again.');
+      }
+    }
   }
 
   public static async createDiditSession(): Promise<DiditSession> {

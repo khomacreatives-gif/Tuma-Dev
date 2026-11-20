@@ -161,7 +161,15 @@ export class OnlineServiceService {
         return bTime - aTime;
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'online_provider_applications');
+      try {
+        const currentUid = auth.currentUser?.uid;
+        if (currentUid) {
+          const q = query(collection(db, 'online_provider_applications'), where('uid', '==', currentUid));
+          const snap = await getDocs(q);
+          return snap.docs.map((d) => d.data() as OnlineServiceProviderProfile);
+        }
+      } catch {}
+      return [];
     }
   }
 
