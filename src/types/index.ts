@@ -925,6 +925,8 @@ export interface OnlineServiceProviderProfile {
   contactEmail: string;
   contactPhone: string;
   status: OnlineProviderApplicationStatus;
+  moderationVersion?: number;
+  minValidListingVersion?: number;
   rejectionReason?: string;
   adminNotes?: string;
   rating: number;
@@ -970,6 +972,8 @@ export interface OnlineServiceListing {
   portfolioSamples?: { title: string; url: string }[];
   customerRequirements: string;
   status: 'active' | 'paused' | 'suspended' | 'pending_approval';
+  providerStatus?: OnlineProviderApplicationStatus;
+  providerModerationVersion?: number;
   createdAt: any;
   updatedAt: any;
 }

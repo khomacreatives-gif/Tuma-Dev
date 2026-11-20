@@ -136,6 +136,7 @@
         "description": { "type": "string" },
         "startingPriceMWK": { "type": "number" },
         "status": { "type": "string", "enum": ["active", "paused", "suspended", "pending_approval"] },
+        "providerStatus": { "type": "string", "enum": ["draft", "submitted", "under_review", "approved", "rejected", "suspended"] },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },

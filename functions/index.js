@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const { initializeApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
-const { getFirestore, FieldValue } = require('firebase-admin/firestore');
+const { getFirestore, FieldValue, FieldPath } = require('firebase-admin/firestore');
 const { onCall, onRequest, HttpsError } = require('firebase-functions/v2/https');
 const { defineSecret } = require('firebase-functions/params');
 const {
@@ -25,6 +25,12 @@ const {
   assignAdminRole,
   updateAdminAccountStatus,
 } = require('./admin-management');
+const {
+  OnlineCatalogueError,
+  listPublicOnlineListings,
+  updateOnlineProviderStatusServer,
+  recoverOnlineProviderListings,
+} = require('./online-catalogue');
 
 initializeApp();
 const db = getFirestore();
@@ -1406,5 +1412,104 @@ exports.updateAdminAccountStatus = onCall(async (request) => {
     throw toHttpsError(error);
   }
 });
+
+exports.onlineServiceCatalogue = onRequest(
+  { cors: ['https://tumamw.com', 'https://www.tumamw.com'] },
+  async (request, response) => {
+    if (request.method !== 'GET') {
+      response.set('Allow', 'GET').status(405).json({
+        success: false,
+        error: 'method-not-allowed',
+        message: 'GET is required.',
+      });
+      return;
+    }
+
+    const pickSingleParam = (val) => (Array.isArray(val) ? '__DUPLICATE__' : val);
+    const categoryId = pickSingleParam(request.query?.categoryId);
+    const limit = pickSingleParam(request.query?.limit);
+    const cursor = pickSingleParam(request.query?.cursor);
+
+    if (categoryId === '__DUPLICATE__' || limit === '__DUPLICATE__' || cursor === '__DUPLICATE__') {
+      response.status(400).json({
+        success: false,
+        error: 'invalid-argument',
+        message: 'Duplicate query parameters are not permitted.',
+      });
+      return;
+    }
+
+    try {
+      const result = await listPublicOnlineListings({
+        db,
+        categoryId,
+        limit,
+        cursor,
+        documentIdFieldPath: FieldPath.documentId(),
+      });
+      response.set('Cache-Control', 'no-store').status(200).json({
+        success: true,
+        ...result,
+      });
+    } catch (error) {
+      if (error instanceof OnlineCatalogueError) {
+        response.status(error.statusCode).json({
+          success: false,
+          error: error.code,
+          message: error.message,
+        });
+        return;
+      }
+      console.error('[OnlineServiceCatalogueCF] Unexpected failure:', error?.message || error);
+      response.status(500).json({
+        success: false,
+        error: 'internal',
+        message: 'Unable to load online service listings right now. Please try again.',
+      });
+    }
+  }
+);
+
+exports.updateOnlineProviderStatus = onCall(async (request) => {
+  const actorUid = await requireOperationsAdmin(request);
+  try {
+    return await updateOnlineProviderStatusServer({
+      actorUid,
+      providerUid: request.data?.providerUid,
+      status: request.data?.status,
+      adminNotes: request.data?.adminNotes,
+      documentIdFieldPath: FieldPath.documentId(),
+      db,
+      serverTimestamp: () => FieldValue.serverTimestamp(),
+    });
+  } catch (error) {
+    if (error instanceof OnlineCatalogueError) {
+      throw new HttpsError(error.code || 'invalid-argument', error.message);
+    }
+    throw new HttpsError('internal', 'Unable to update online provider status.');
+  }
+});
+
+exports.recoverOnlineProviderListings = onCall(async (request) => {
+  const actorUid = await requireOperationsAdmin(request);
+  try {
+    return await recoverOnlineProviderListings({
+      actorUid,
+      providerUid: request.data?.providerUid,
+      expectedModerationVersion: request.data?.expectedModerationVersion,
+      listingIds: request.data?.listingIds,
+      cursor: request.data?.cursor,
+      maxListingsPerRun: request.data?.maxListingsPerRun,
+      documentIdFieldPath: FieldPath.documentId(),
+      db,
+    });
+  } catch (error) {
+    if (error instanceof OnlineCatalogueError) {
+      throw new HttpsError(error.code || 'invalid-argument', error.message);
+    }
+    throw new HttpsError('internal', 'Unable to recover online provider listings.');
+  }
+});
+
 
 

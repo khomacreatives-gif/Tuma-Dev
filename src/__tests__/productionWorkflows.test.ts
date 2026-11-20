@@ -34,6 +34,20 @@ const mockCollection = vi.fn((_db: unknown, col: string) => ({ col }));
 const mockQuery = vi.fn((ref: unknown, ...constraints: unknown[]) => ({ ref, constraints }));
 const mockWhere = vi.fn((field: string, op: string, value: unknown) => ({ field, op, value }));
 
+const mockRunTransaction = vi.fn(
+  async (
+    _db: unknown,
+    updateFn: (tx: {
+      get: (...args: unknown[]) => Promise<unknown>;
+      set: (...args: unknown[]) => Promise<void>;
+    }) => Promise<unknown>
+  ) =>
+    updateFn({
+      get: (...args: unknown[]) => (mockGetDoc as (...a: unknown[]) => Promise<unknown>)(...args),
+      set: (...args: unknown[]) => (mockSetDoc as (...a: unknown[]) => Promise<void>)(...args),
+    })
+);
+
 vi.mock('firebase/firestore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('firebase/firestore')>();
   return {
@@ -46,6 +60,8 @@ vi.mock('firebase/firestore', async (importOriginal) => {
     getDocs: (...args: unknown[]) => (mockGetDocs as (...a: unknown[]) => Promise<unknown>)(...args),
     setDoc: (...args: unknown[]) => (mockSetDoc as (...a: unknown[]) => Promise<void>)(...args),
     updateDoc: (...args: unknown[]) => (mockUpdateDoc as (...a: unknown[]) => Promise<void>)(...args),
+    runTransaction: (...args: unknown[]) =>
+      (mockRunTransaction as (...a: unknown[]) => Promise<unknown>)(...args),
     serverTimestamp: () => 'SERVER_TS',
   };
 });
@@ -238,109 +254,50 @@ describe('TUMA Production Workflows, Role Separation & Checkout', () => {
     }
   });
 
-  it('publishes sanitized online_provider_profiles only when admin approves and suspends profile + listings on suspend/reject', async () => {
-    mockGetDoc
-      .mockResolvedValueOnce({
-        exists: () => true,
-        data: () => ({
-          id: 'prov-99',
-          uid: 'prov-99',
-          fullName: 'Dalitso Phiri',
-          contactEmail: 'dalitso@private.mw',
-          contactPhone: '+265999000111',
-          professionalDisplayName: 'Dalitso Design Studio',
-          bio: 'Brand design services',
-          city: 'Lilongwe',
-          country: 'Malawi',
-          status: 'submitted',
-          completedProjectsCount: 0,
-        }),
-      })
-      .mockResolvedValueOnce({ exists: () => false });
-    mockGetDocs.mockResolvedValueOnce({ docs: [] });
+  it('delegates OnlineServiceService.updateApplicationStatus to server-side admin moderation endpoint without client-side writes', async () => {
+    mockCurrentUser = null;
+    await expect(
+      OnlineServiceService.updateApplicationStatus('prov-99', 'approved', 'Verified')
+    ).rejects.toThrow(/administrator session is required/i);
 
-    // Rejecting a pending application must NOT write to online_provider_profiles
+    mockCurrentUser = {
+      uid: 'admin-uid-1',
+      email: 'ops@tumamw.com',
+      emailVerified: true,
+      isAnonymous: false,
+      getIdToken: async () => 'admin-token-xyz',
+    };
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe('/api/online-provider-status');
+      expect(init?.method).toBe('PATCH');
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe('Bearer admin-token-xyz');
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      if (body.status === 'rejected') {
+        return new Response(JSON.stringify({ success: true, status: 'rejected' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ success: true, status: body.status }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
     await OnlineServiceService.updateApplicationStatus('prov-99', 'rejected', 'Incomplete portfolio link');
-    expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
+    await OnlineServiceService.updateApplicationStatus('prov-99', 'approved', 'Verified portfolio');
+    await OnlineServiceService.updateApplicationStatus('prov-99', 'suspended', 'Policy violation');
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mockUpdateDoc).not.toHaveBeenCalled();
     expect(mockSetDoc).not.toHaveBeenCalled();
 
-    vi.clearAllMocks();
-    mockGetDoc
-      .mockResolvedValueOnce({
-        exists: () => true,
-        data: () => ({
-          id: 'prov-99',
-          uid: 'prov-99',
-          fullName: 'Dalitso Phiri',
-          contactEmail: 'dalitso@private.mw',
-          contactPhone: '+265999000111',
-          professionalDisplayName: 'Dalitso Design Studio',
-          bio: 'Brand design services',
-          city: 'Lilongwe',
-          country: 'Malawi',
-          status: 'submitted',
-          completedProjectsCount: 0,
-          createdAt: '2026-01-01T00:00:00.000Z',
-        }),
-      })
-      .mockResolvedValueOnce({ exists: () => false });
-
-    mockGetDocs.mockResolvedValueOnce({ docs: [] });
-
-    // Approving writes application status AND performs full overwrite of sanitized public profile without PII or adminNotes
-    await OnlineServiceService.updateApplicationStatus('prov-99', 'approved', 'Verified portfolio');
-    expect(mockUpdateDoc).toHaveBeenCalledTimes(1);
-    expect(mockSetDoc).toHaveBeenCalledTimes(1);
-    const setCallArgs = mockSetDoc.mock.calls[0] as unknown[];
-    const profTarget = setCallArgs[0] as { col: string; id: string };
-    const profPayload = setCallArgs[1] as Record<string, unknown>;
-    expect(setCallArgs.length).toBe(2);
-    expect(profTarget).toEqual({ col: 'online_provider_profiles', id: 'prov-99' });
-    expect(profPayload.status).toBe('approved');
-    expect(profPayload.professionalDisplayName).toBe('Dalitso Design Studio');
-    expect('adminNotes' in profPayload).toBe(false);
-    expect('rejectionReason' in profPayload).toBe(false);
-    expect('contactEmail' in profPayload).toBe(false);
-    expect('contactPhone' in profPayload).toBe(false);
-    expect('fullName' in profPayload).toBe(false);
-
-    // Suspending a previously approved provider updates online_provider_profiles status to suspended AND suspends active listings
-    vi.clearAllMocks();
-    mockGetDoc
-      .mockResolvedValueOnce({
-        exists: () => true,
-        data: () => ({
-          id: 'prov-99',
-          uid: 'prov-99',
-          professionalDisplayName: 'Dalitso Design Studio',
-          status: 'approved',
-        }),
-      })
-      .mockResolvedValueOnce({
-        exists: () => true,
-        data: () => ({ id: 'prov-99', status: 'approved' }),
-      });
-    mockGetDocs.mockResolvedValueOnce({
-      docs: [
-        { id: 'ols-1', data: () => ({ id: 'ols-1', providerId: 'prov-99', status: 'active' }) },
-        { id: 'ols-2', data: () => ({ id: 'ols-2', providerId: 'prov-99', status: 'paused' }) },
-      ],
-    });
-    await OnlineServiceService.updateApplicationStatus('prov-99', 'suspended', 'Policy violation');
-    expect(mockUpdateDoc).toHaveBeenCalledTimes(4);
-    const [profSuspendTarget, profSuspendPayload] = mockUpdateDoc.mock.calls[1] as unknown as [
-      { col: string; id: string },
-      Record<string, unknown>
-    ];
-    expect(profSuspendTarget).toEqual({ col: 'online_provider_profiles', id: 'prov-99' });
-    expect(profSuspendPayload.status).toBe('suspended');
-
-    const [listingSuspendTarget, listingSuspendPayload] = mockUpdateDoc.mock.calls[2] as unknown as [
-      { col: string; id: string },
-      Record<string, unknown>
-    ];
-    expect(listingSuspendTarget).toEqual({ col: 'online_service_listings', id: 'ols-1' });
-    expect(listingSuspendPayload.status).toBe('suspended');
+    // Server permission rejection surfaces error cleanly
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ success: false, error: 'permission-denied', message: 'Active admin role required.' }),
+        { status: 403 }
+      )
+    );
+    await expect(
+      OnlineServiceService.updateApplicationStatus('prov-99', 'approved', 'Unauthorized')
+    ).rejects.toThrow(/Active admin role required/i);
   });
 
   it('completes task and runner promotion PayChangu checkouts via /api/paychangu-init without requiring VITE_PAYCHANGU_PUBLIC_KEY', async () => {
@@ -414,4 +371,151 @@ describe('TUMA Production Workflows, Role Separation & Checkout', () => {
       'Bearer firebase-id-token-123'
     );
   });
+
+  it('loads public listings via server-mediated /api/online-catalogue with no insecure Firestore fallback, and strips forged approval fields in createServiceListing', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      expect(url).toBe('/api/online-catalogue?categoryId=business_corporate&limit=50');
+      return new Response(
+        JSON.stringify({
+          success: true,
+          listings: [
+            {
+              id: 'ols-approved',
+              providerId: 'prov-approved',
+              categoryId: 'business_corporate',
+              status: 'active',
+              providerStatus: 'approved',
+              title: 'Approved Business Plan',
+            },
+          ],
+          hasMore: false,
+          nextCursor: null,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const listings = await OnlineServiceService.getListings('business_corporate');
+    expect(listings).toHaveLength(1);
+    expect(listings[0].id).toBe('ols-approved');
+    expect(mockGetDocs).not.toHaveBeenCalled();
+
+    // When the server catalogue endpoint fails, getListings MUST throw cleanly and NEVER fall back to client Firestore list
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ success: false, message: 'Service temporarily unavailable.' }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    await expect(OnlineServiceService.getListings('business_corporate')).rejects.toThrow(
+      /Service temporarily unavailable/i
+    );
+    expect(mockGetDocs).not.toHaveBeenCalled();
+
+    // Unapproved provider is rejected before writing a listing
+    vi.clearAllMocks();
+    mockCurrentUser = {
+      uid: 'prov-pending',
+      email: 'pending@tuma.mw',
+      emailVerified: true,
+      isAnonymous: false,
+      getIdToken: async () => 'token-pending',
+    };
+    mockGetDoc.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ uid: 'prov-pending', status: 'submitted' }),
+    });
+
+    await expect(
+      OnlineServiceService.createServiceListing({
+        providerId: 'prov-pending',
+        providerName: 'Pending Studio',
+        categoryId: 'design_creative',
+        categoryTitle: 'Design and Creative Services',
+        title: 'Logo Design',
+        description: 'Logo creation',
+        scopeOfWork: '3 concepts',
+        deliverables: ['SVG', 'PNG'],
+        turnaroundTime: '3 days',
+        startingPriceMWK: 15000,
+        revisionsIncluded: 2,
+        customerRequirements: 'Brand name',
+        status: 'active',
+      })
+    ).rejects.toThrow(/Only approved online service providers/i);
+    expect(mockSetDoc).not.toHaveBeenCalled();
+
+    // Approved provider listing strips injected approval/admin fields and stamps providerModerationVersion from transaction read
+    vi.clearAllMocks();
+    mockCurrentUser = {
+      uid: 'prov-approved',
+      email: 'approved@tuma.mw',
+      emailVerified: true,
+      isAnonymous: false,
+      getIdToken: async () => 'token-approved',
+    };
+    mockGetDoc.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ uid: 'prov-approved', status: 'approved', moderationVersion: 3, minValidListingVersion: 3 }),
+    });
+
+    await OnlineServiceService.createServiceListing({
+      providerId: 'prov-approved',
+      providerName: 'Approved Studio',
+      categoryId: 'design_creative',
+      categoryTitle: 'Design and Creative Services',
+      title: 'Brand Kit',
+      description: 'Complete identity',
+      scopeOfWork: 'Logo and guide',
+      deliverables: ['PDF', 'SVG'],
+      turnaroundTime: '5 days',
+      startingPriceMWK: 20000,
+      revisionsIncluded: 2,
+      customerRequirements: 'Brief',
+      status: 'paused',
+      adminNotes: 'forged',
+      approvedBy: 'self',
+      providerRating: 5,
+    } as never);
+
+    expect(mockRunTransaction).toHaveBeenCalledTimes(1);
+    expect(mockSetDoc).toHaveBeenCalledTimes(1);
+    const [, writtenDoc] = mockSetDoc.mock.calls[0] as unknown as [
+      unknown,
+      Record<string, unknown>
+    ];
+    expect(writtenDoc.status).toBe('active');
+    expect(writtenDoc.providerStatus).toBe('approved');
+    expect(writtenDoc.providerModerationVersion).toBe(3);
+    expect('adminNotes' in writtenDoc).toBe(false);
+    expect('approvedBy' in writtenDoc).toBe(false);
+    expect('providerRating' in writtenDoc).toBe(false);
+
+    // If provider is concurrently suspended before transaction commits/reads profile, creation aborts without writing listing
+    vi.clearAllMocks();
+    mockGetDoc.mockResolvedValueOnce({
+      exists: () => true,
+      data: () => ({ uid: 'prov-approved', status: 'suspended', moderationVersion: 4, minValidListingVersion: 5 }),
+    });
+    await expect(
+      OnlineServiceService.createServiceListing({
+        providerId: 'prov-approved',
+        providerName: 'Approved Studio',
+        categoryId: 'design_creative',
+        categoryTitle: 'Design and Creative Services',
+        title: 'Concurrent Suspended Attempt',
+        description: 'Should abort',
+        scopeOfWork: 'Logo',
+        deliverables: ['SVG'],
+        turnaroundTime: '3 days',
+        startingPriceMWK: 20000,
+        revisionsIncluded: 1,
+        customerRequirements: 'Brief',
+        status: 'active',
+      })
+    ).rejects.toThrow(/Only approved online service providers/i);
+    expect(mockSetDoc).not.toHaveBeenCalled();
+  });
 });
+

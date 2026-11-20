@@ -3,10 +3,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  runTransaction,
   setDoc,
   updateDoc,
-  query,
-  where,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
 import {
@@ -108,23 +107,57 @@ export class OnlineServiceService {
   }
 
   public static async getListings(categoryId?: string): Promise<OnlineServiceListing[]> {
-    try {
-      const ref = collection(db, 'online_service_listings');
-      const q = query(
-        ref,
-        where('status', '==', 'active'),
-        where('providerStatus', '==', 'approved')
-      );
-      const snap = await getDocs(q);
-      let listings = snap.docs.map((d) => d.data() as OnlineServiceListing);
+    const MAX_PAGES = 5;
+    const PAGE_LIMIT = 50;
+    const aggregated: OnlineServiceListing[] = [];
+    let cursor: string | null = null;
 
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const params = new URLSearchParams();
       if (categoryId && categoryId !== 'all') {
-        listings = listings.filter((l) => l.categoryId === categoryId);
+        params.set('categoryId', categoryId);
       }
-      return listings;
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'online_service_listings');
+      params.set('limit', String(PAGE_LIMIT));
+      if (cursor) {
+        params.set('cursor', cursor);
+      }
+
+      let response: Response;
+      try {
+        response = await fetch(`/api/online-catalogue?${params.toString()}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        });
+      } catch {
+        throw new Error('Unable to load online service listings right now. Please check your connection and try again.');
+      }
+
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = (await response.json()) as Record<string, unknown>;
+      } catch {
+        throw new Error(`Online service catalogue returned an invalid response (HTTP ${response.status}).`);
+      }
+
+      if (!response.ok || payload.success !== true || !Array.isArray(payload.listings)) {
+        throw new Error(
+          typeof payload.message === 'string' && payload.message
+            ? payload.message
+            : `Unable to load online service listings (HTTP ${response.status}).`
+        );
+      }
+
+      aggregated.push(...(payload.listings as OnlineServiceListing[]));
+
+      const hasMore = payload.hasMore === true;
+      const nextCursor = typeof payload.nextCursor === 'string' && payload.nextCursor ? payload.nextCursor : null;
+      if (!hasMore || !nextCursor) {
+        break;
+      }
+      cursor = nextCursor;
     }
+
+    return aggregated;
   }
 
   public static async getListingById(listingId: string): Promise<OnlineServiceListing | null> {
@@ -251,28 +284,61 @@ export class OnlineServiceService {
   }
 
   public static async createServiceListing(
-    listingData: Omit<OnlineServiceListing, 'id' | 'createdAt' | 'updatedAt'>
+    listingData: Omit<OnlineServiceListing, 'id' | 'createdAt' | 'updatedAt' | 'providerStatus' | 'providerRating' | 'providerModerationVersion'>
   ): Promise<string> {
     const currentUid = auth.currentUser?.uid;
     if (!currentUid || listingData.providerId !== currentUid) {
       throw new Error('Only the authenticated approved provider can create a service listing.');
     }
     try {
+      const profileRef = doc(db, 'online_provider_profiles', currentUid);
       const listingId = `ols-${Date.now()}`;
+      const listingRef = doc(db, 'online_service_listings', listingId);
       const validatedPrice = Math.max(5000, listingData.startingPriceMWK || 5000);
+      const {
+        providerStatus: _ignoredProviderStatus,
+        providerRating: _ignoredProviderRating,
+        providerModerationVersion: _ignoredProviderModerationVersion,
+        adminNotes: _ignoredAdminNotes,
+        rejectionReason: _ignoredRejectionReason,
+        suspensionReason: _ignoredSuspensionReason,
+        approvedBy: _ignoredApprovedBy,
+        approvedAt: _ignoredApprovedAt,
+        reviewedBy: _ignoredReviewedBy,
+        reviewedAt: _ignoredReviewedAt,
+        ...cleanListingData
+      } = listingData as Record<string, unknown>;
 
-      const listingDoc: OnlineServiceListing & { providerStatus?: string } = {
-        ...listingData,
-        id: listingId,
-        providerId: currentUid,
-        startingPriceMWK: validatedPrice,
-        status: 'active',
-        providerStatus: 'approved',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
+      await runTransaction(db, async (transaction) => {
+        const profileSnap = await transaction.get(profileRef);
+        const profileData = profileSnap.exists() ? (profileSnap.data() as Record<string, unknown>) : null;
+        if (!profileSnap.exists() || profileData?.status !== 'approved') {
+          throw new Error('Only approved online service providers can publish service listings.');
+        }
 
-      await setDoc(doc(db, 'online_service_listings', listingId), listingDoc);
+        const profileModerationVersion =
+          typeof profileData.moderationVersion === 'number' &&
+          Number.isSafeInteger(profileData.moderationVersion) &&
+          profileData.moderationVersion >= 0
+            ? profileData.moderationVersion
+            : 0;
+
+        const nowIso = new Date().toISOString();
+        const listingDoc: OnlineServiceListing = {
+          ...(cleanListingData as Omit<OnlineServiceListing, 'id' | 'createdAt' | 'updatedAt'>),
+          id: listingId,
+          providerId: currentUid,
+          startingPriceMWK: validatedPrice,
+          status: 'active',
+          providerStatus: 'approved',
+          providerModerationVersion: profileModerationVersion,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        transaction.set(listingRef, listingDoc);
+      });
+
       return listingId;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'online_service_listings');
@@ -284,99 +350,39 @@ export class OnlineServiceService {
     status: OnlineProviderApplicationStatus,
     adminNotes?: string
   ): Promise<void> {
-    const appRef = doc(db, 'online_provider_applications', `op-app-${providerUid}`);
-    let appSnap;
-    try {
-      appSnap = await getDoc(appRef);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, `online_provider_applications/op-app-${providerUid}`);
+    const currentUser = auth.currentUser;
+    if (!currentUser || currentUser.uid.startsWith('demo-')) {
+      throw new Error('A verified Firebase administrator session is required.');
     }
 
-    if (!appSnap.exists()) {
-      throw new Error('Online provider application not found.');
-    }
-
-    const appData = appSnap.data() as OnlineServiceProviderProfile;
-    const nowIso = new Date().toISOString();
-    const cleanedNotes = adminNotes || '';
-
-    try {
-      await updateDoc(appRef, {
+    const token = await currentUser.getIdToken();
+    const res = await fetch('/api/online-provider-status', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        providerUid,
         status,
-        adminNotes: cleanedNotes,
-        updatedAt: nowIso,
-      });
+        adminNotes: adminNotes || '',
+      }),
+    });
 
-      const profRef = doc(db, 'online_provider_profiles', providerUid);
-      if (status === 'approved') {
-        const existingProfSnap = await getDoc(profRef);
-        const preservedCreatedAt = existingProfSnap.exists()
-          ? existingProfSnap.data()?.createdAt || appData.createdAt || nowIso
-          : appData.createdAt || nowIso;
-        const publicProfile: Record<string, unknown> = {
-          id: providerUid,
-          uid: providerUid,
-          professionalDisplayName: appData.professionalDisplayName,
-          bio: appData.bio || '',
-          city: appData.city,
-          country: appData.country || 'Malawi',
-          expertiseAreas: Array.isArray(appData.expertiseAreas) ? appData.expertiseAreas : [],
-          servicesOffered: Array.isArray(appData.servicesOffered) ? appData.servicesOffered : [],
-          experienceSummary: appData.experienceSummary || '',
-          portfolioSamples: Array.isArray(appData.portfolioSamples) ? appData.portfolioSamples : [],
-          preferredLanguage: appData.preferredLanguage || 'English',
-          availability: appData.availability || '',
-          rating: typeof appData.rating === 'number' ? appData.rating : 5.0,
-          completedProjectsCount:
-            typeof appData.completedProjectsCount === 'number' ? appData.completedProjectsCount : 0,
-          status: 'approved',
-          createdAt: preservedCreatedAt,
-          updatedAt: nowIso,
-        };
-        if (appData.avatarUrl) {
-          publicProfile.avatarUrl = appData.avatarUrl;
-        }
-        // Full overwrite (without merge: true) strips any legacy PII or adminNotes fields
-        await setDoc(profRef, publicProfile);
+    const rawText = await res.text();
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+    } catch {
+      throw new Error(`Provider moderation endpoint returned an invalid response (HTTP ${res.status}).`);
+    }
 
-        // Propagate approved providerStatus to all listings of this provider
-        const listingsSnap = await getDocs(
-          query(collection(db, 'online_service_listings'), where('providerId', '==', providerUid))
-        );
-        await Promise.all(
-          listingsSnap.docs.map((listingDoc) =>
-            updateDoc(doc(db, 'online_service_listings', listingDoc.id), {
-              providerStatus: 'approved',
-              updatedAt: nowIso,
-            })
-          )
-        );
-      } else {
-        const profSnap = await getDoc(profRef);
-        if (profSnap.exists()) {
-          await updateDoc(profRef, {
-            status,
-            updatedAt: nowIso,
-          });
-        }
-
-        if (status === 'suspended' || status === 'rejected' || status === 'under_review' || status === 'submitted') {
-          const listingsSnap = await getDocs(
-            query(collection(db, 'online_service_listings'), where('providerId', '==', providerUid))
-          );
-          await Promise.all(
-            listingsSnap.docs.map((listingDoc) =>
-              updateDoc(doc(db, 'online_service_listings', listingDoc.id), {
-                status: 'suspended',
-                providerStatus: status,
-                updatedAt: nowIso,
-              })
-            )
-          );
-        }
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `online_provider_applications/op-app-${providerUid}`);
+    if (!res.ok || payload.success === false) {
+      throw new Error(
+        typeof payload.message === 'string' && payload.message
+          ? payload.message
+          : `Unable to update online provider status (HTTP ${res.status}).`
+      );
     }
   }
 }

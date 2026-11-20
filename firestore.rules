@@ -663,8 +663,15 @@ service cloud.firestore {
         request.resource.data.id == request.auth.uid &&
         request.resource.data.status == 'submitted' &&
         request.resource.data.completedProjectsCount == 0 &&
-        !('adminNotes' in request.resource.data) &&
-        !('rejectionReason' in request.resource.data);
+        !request.resource.data.keys().hasAny([
+          'adminNotes',
+          'rejectionReason',
+          'suspensionReason',
+          'reviewedBy',
+          'reviewedAt',
+          'approvedBy',
+          'approvedAt'
+        ]);
       allow update: if isAuthenticated() && (
         isAdmin() ||
         (resource.data.uid == request.auth.uid &&
@@ -687,33 +694,117 @@ service cloud.firestore {
 
     // Online Service Provider Public Profiles
     match /online_provider_profiles/{providerId} {
-      allow read: if resource.data.status == 'approved' || isOwner(providerId) || isAdmin();
+      allow get: if isAdmin() ||
+        isOwner(providerId) ||
+        (resource != null && resource.data.status == 'approved');
+      allow list: if isAdmin() ||
+        isOwner(providerId) ||
+        resource.data.status == 'approved';
       allow create, update, delete: if isAdmin();
+    }
+
+    function isApprovedOnlineProvider(providerUid) {
+      let profilePath = /databases/$(database)/documents/online_provider_profiles/$(providerUid);
+      return providerUid is string &&
+        providerUid.size() > 0 &&
+        exists(profilePath) &&
+        get(profilePath).data.get('status', '') == 'approved';
+    }
+
+    function isListingEpochValidForProvider(listingData, providerUid) {
+      let profilePath = /databases/$(database)/documents/online_provider_profiles/$(providerUid);
+      return providerUid is string &&
+        providerUid.size() > 0 &&
+        exists(profilePath) &&
+        listingData.get('providerModerationVersion', 0) >= get(profilePath).data.get('minValidListingVersion', 0);
+    }
+
+    function isValidOnlineListingBase(data, listingId) {
+      return listingId is string &&
+        listingId.size() > 0 &&
+        listingId.size() <= 128 &&
+        data.id == listingId &&
+        data.providerId is string &&
+        data.providerId.size() > 0 &&
+        data.providerId.size() <= 128 &&
+        data.title is string &&
+        data.title.size() > 0 &&
+        data.title.size() <= 200 &&
+        data.categoryId is string &&
+        data.categoryId.size() > 0 &&
+        data.categoryId.size() <= 100 &&
+        data.startingPriceMWK is number &&
+        data.startingPriceMWK >= 5000;
     }
 
     // Online Service Listings
     match /online_service_listings/{listingId} {
-      allow list: if resource.data.status == 'active' || isOwner(resource.data.providerId) || isAdmin();
-      allow get: if (
-        resource.data.status == 'active' &&
-        exists(/databases/$(database)/documents/online_provider_profiles/$(resource.data.providerId)) &&
-        get(/databases/$(database)/documents/online_provider_profiles/$(resource.data.providerId)).data.status == 'approved'
-      ) || isOwner(resource.data.providerId) || isAdmin();
+      // Public collection-list access is disabled; public catalogue reads are mediated server-side.
+      // Owners (querying where providerId == auth.uid) and active admins retain list access.
+      allow list: if isAdmin() || isOwner(resource.data.providerId);
+      allow get: if isAdmin() ||
+        (resource != null && isOwner(resource.data.providerId)) ||
+        (resource != null &&
+          resource.data.status == 'active' &&
+          resource.data.get('providerStatus', '') == 'approved' &&
+          isApprovedOnlineProvider(resource.data.providerId) &&
+          isListingEpochValidForProvider(resource.data, resource.data.providerId));
       allow create: if isAuthenticated() && (
-        isAdmin() ||
+        (isAdmin() && isValidOnlineListingBase(request.resource.data, listingId)) ||
         (request.resource.data.providerId == request.auth.uid &&
-          exists(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)).data.status == 'approved')
-      ) && request.resource.data.startingPriceMWK >= 5000;
+          isValidOnlineListingBase(request.resource.data, listingId) &&
+          isApprovedOnlineProvider(request.auth.uid) &&
+          request.resource.data.status in ['active', 'paused', 'pending_approval'] &&
+          request.resource.data.providerStatus == 'approved' &&
+          request.resource.data.providerModerationVersion is int &&
+          request.resource.data.providerModerationVersion ==
+            get(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)).data.get('moderationVersion', 0) &&
+          !request.resource.data.keys().hasAny([
+            'adminNotes',
+            'rejectionReason',
+            'suspensionReason',
+            'approvedBy',
+            'approvedAt',
+            'reviewedBy',
+            'reviewedAt',
+            'providerRating'
+          ]))
+      );
       allow update: if isAuthenticated() && (
-        isAdmin() ||
+        (isAdmin() &&
+          isValidOnlineListingBase(request.resource.data, listingId) &&
+          request.resource.data.providerId == resource.data.providerId &&
+          request.resource.data.id == resource.data.id) ||
         (resource.data.providerId == request.auth.uid &&
+          isApprovedOnlineProvider(request.auth.uid) &&
+          isListingEpochValidForProvider(resource.data, request.auth.uid) &&
+          isValidOnlineListingBase(request.resource.data, listingId) &&
           request.resource.data.providerId == resource.data.providerId &&
           request.resource.data.id == resource.data.id &&
           request.resource.data.createdAt == resource.data.createdAt &&
-          request.resource.data.startingPriceMWK >= 5000 &&
-          exists(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)).data.status == 'approved')
+          resource.data.status != 'suspended' &&
+          request.resource.data.status in ['active', 'paused'] &&
+          ('providerStatus' in resource.data) &&
+          resource.data.providerStatus == 'approved' &&
+          request.resource.data.providerStatus == resource.data.providerStatus &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'providerName',
+            'providerAvatarUrl',
+            'categoryId',
+            'categoryTitle',
+            'title',
+            'description',
+            'scopeOfWork',
+            'deliverables',
+            'turnaroundTime',
+            'startingPriceMWK',
+            'revisionsIncluded',
+            'packages',
+            'portfolioSamples',
+            'customerRequirements',
+            'status',
+            'updatedAt'
+          ]))
       );
       allow delete: if isAdmin();
     }
