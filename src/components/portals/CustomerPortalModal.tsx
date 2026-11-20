@@ -29,6 +29,7 @@ import { AuthService } from '../../services/auth.service';
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
 import { toCustomerTrackingTask } from '../../services/taskAdapters';
 import { canAccessCustomerWorkspace } from '../../lib/workspaceAccess';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 export interface CustomerPortalModalProps {
   isOpen: boolean;
@@ -53,13 +54,27 @@ export function CustomerPortalModal({
   onOpenTrackModal,
   onOpenAuthModal,
 }: CustomerPortalModalProps) {
-  const { user, profile: authProfile, isAuthenticated, isPrototypeSession, refreshProfile, signOut } = useAuth();
+  const {
+    user,
+    profile: authProfile,
+    isAuthenticated,
+    isPrototypeSession,
+    emailVerified,
+    refreshProfile,
+    signOut,
+  } = useAuth();
   const isProductionCustomer = canAccessCustomerWorkspace({
     user,
     profile: authProfile,
     isAuthenticated,
     isPrototypeSession,
+    emailVerified,
   });
+  const requiresEmailVerification =
+    isAuthenticated &&
+    !isPrototypeSession &&
+    authProfile?.role === 'customer' &&
+    !emailVerified;
 
   const [activeTab, setActiveTab] = useState<'overview' | 'active_requests' | 'recent_requests' | 'runners' | 'preferences'>('overview');
 
@@ -181,6 +196,38 @@ export function CustomerPortalModal({
               </>
             )}
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (requiresEmailVerification) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="customer-workspace-title"
+      >
+        <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 relative">
+          <div className="flex items-center justify-between">
+            <h3 id="customer-workspace-title" className="text-base font-extrabold text-slate-900 font-heading">
+              Customer Workspace Locked
+            </h3>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Customer Workspace"
+              className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <EmailVerificationRequiredCard
+            title="Verify your email to open Customer Workspace"
+            description="Customers must verify their email address before managing errand requests, browsing verified runners, or paying via PayChangu."
+            onSignOut={onClose}
+          />
         </div>
       </div>
     );

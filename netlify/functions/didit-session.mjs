@@ -39,6 +39,7 @@ export async function defaultHandler(req, context) {
   try {
     authUser = await verifyFirebaseToken(req, {
       requireProfile: true,
+      requireVerifiedEmail: true,
       allowedRoles: ['runner'],
       allowedStatuses: ['pending', 'active'],
     });
@@ -47,9 +48,11 @@ export async function defaultHandler(req, context) {
       const errorKey =
         err.code === 'service-unavailable'
           ? 'service_unavailable'
-          : err.code === 'permission-denied'
-            ? 'permission_denied'
-            : 'Unauthorized';
+          : err.code === 'email-not-verified'
+            ? 'email_not_verified'
+            : err.code === 'permission-denied'
+              ? 'permission_denied'
+              : 'Unauthorized';
       return jsonResponse(err.statusCode, { error: errorKey, message: err.message });
     }
     return jsonResponse(401, { error: 'Unauthorized', message: err.message });

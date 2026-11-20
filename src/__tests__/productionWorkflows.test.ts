@@ -111,12 +111,14 @@ describe('TUMA Production Workflows, Role Separation & Checkout', () => {
     vi.unstubAllGlobals();
   });
 
-  it('strictly separates customer, onboarding runner, approved active runner, suspended runner, and admin workspaces', () => {
+  it('strictly separates customer, onboarding runner, approved active runner, suspended runner, and admin workspaces and requires verified email for non-admins', () => {
     const customer = makeProfile({ role: 'customer', accountStatus: 'active' });
-    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: customer })).toBe(true);
-    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: customer })).toBe(false);
-    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, profile: customer })).toBe(false);
-    expect(resolvePostAuthDestination(customer)).toBe('customer');
+    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: customer })).toBe(true);
+    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: false, profile: customer })).toBe(false);
+    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: customer })).toBe(false);
+    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: customer })).toBe(false);
+    expect(resolvePostAuthDestination(customer, { emailVerified: true })).toBe('customer');
+    expect(resolvePostAuthDestination(customer, { emailVerified: false })).toBe('email_verification_required');
 
     const pendingRunner = makeProfile({
       role: 'runner',
@@ -126,10 +128,12 @@ describe('TUMA Production Workflows, Role Separation & Checkout', () => {
       operationalApprovalStatus: 'pending',
     });
     expect(isApprovedActiveRunner(pendingRunner)).toBe(false);
-    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: pendingRunner })).toBe(false);
-    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: pendingRunner })).toBe(true);
-    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, profile: pendingRunner })).toBe(false);
-    expect(resolvePostAuthDestination(pendingRunner)).toBe('runner_onboarding');
+    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: pendingRunner })).toBe(false);
+    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: pendingRunner })).toBe(true);
+    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: false, profile: pendingRunner })).toBe(false);
+    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: pendingRunner })).toBe(false);
+    expect(resolvePostAuthDestination(pendingRunner, { emailVerified: true })).toBe('runner_onboarding');
+    expect(resolvePostAuthDestination(pendingRunner, { emailVerified: false })).toBe('email_verification_required');
 
     const approvedRunner = makeProfile({
       role: 'runner',
@@ -139,10 +143,12 @@ describe('TUMA Production Workflows, Role Separation & Checkout', () => {
       operationalApprovalStatus: 'approved',
     });
     expect(isApprovedActiveRunner(approvedRunner)).toBe(true);
-    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: approvedRunner })).toBe(false);
-    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: approvedRunner })).toBe(true);
-    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, profile: approvedRunner })).toBe(true);
-    expect(resolvePostAuthDestination(approvedRunner)).toBe('runner_dispatch');
+    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: approvedRunner })).toBe(false);
+    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: approvedRunner })).toBe(true);
+    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: approvedRunner })).toBe(true);
+    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, emailVerified: false, profile: approvedRunner })).toBe(false);
+    expect(resolvePostAuthDestination(approvedRunner, { emailVerified: true })).toBe('runner_dispatch');
+    expect(resolvePostAuthDestination(approvedRunner, { emailVerified: false })).toBe('email_verification_required');
 
     const suspendedRunner = makeProfile({
       role: 'runner',
@@ -152,14 +158,14 @@ describe('TUMA Production Workflows, Role Separation & Checkout', () => {
       operationalApprovalStatus: 'approved',
     });
     expect(isApprovedActiveRunner(suspendedRunner)).toBe(false);
-    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: suspendedRunner })).toBe(false);
-    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, profile: suspendedRunner })).toBe(false);
-    expect(resolvePostAuthDestination(suspendedRunner)).toBe('unauthorized');
+    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: suspendedRunner })).toBe(false);
+    expect(canAccessRunnerDispatchPortal({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: suspendedRunner })).toBe(false);
+    expect(resolvePostAuthDestination(suspendedRunner, { emailVerified: true })).toBe('unauthorized');
 
     const opsAdmin = makeProfile({ role: 'operations_admin', accountStatus: 'active' });
-    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: opsAdmin })).toBe(false);
-    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, profile: opsAdmin })).toBe(false);
-    expect(resolvePostAuthDestination(opsAdmin)).toBe('admin');
+    expect(canAccessCustomerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: opsAdmin })).toBe(false);
+    expect(canAccessRunnerWorkspace({ isAuthenticated: true, isPrototypeSession: false, emailVerified: true, profile: opsAdmin })).toBe(false);
+    expect(resolvePostAuthDestination(opsAdmin, { emailVerified: false })).toBe('admin');
 
     expect(isDemoModeAllowed({ DEV: false, MODE: 'production' })).toBe(false);
     expect(isDemoModeAllowed({ DEV: true, MODE: 'development' })).toBe(true);
@@ -205,6 +211,7 @@ describe('TUMA Production Workflows, Role Separation & Checkout', () => {
     mockCurrentUser = {
       uid: 'user-uid-1',
       email: 'grace@tuma.mw',
+      emailVerified: true,
       getIdToken: async () => 'token',
     };
 

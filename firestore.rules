@@ -9,6 +9,14 @@ service cloud.firestore {
     function isAuthenticated() {
       return request.auth != null;
     }
+
+    function isEmailVerified() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOrAdmin() {
+      return isEmailVerified() || isAdmin();
+    }
     
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
@@ -40,7 +48,7 @@ service cloud.firestore {
 
     function isRunner() {
       let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
-      return isAuthenticated() &&
+      return isEmailVerified() &&
         exists(userPath) &&
         isApprovedRunnerData(get(userPath).data);
     }
@@ -58,7 +66,7 @@ service cloud.firestore {
 
     function isRunnerForCity(city) {
       let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
-      return isAuthenticated() &&
+      return isEmailVerified() &&
         exists(userPath) &&
         isEligibleRunnerForCityData(get(userPath).data, city);
     }
@@ -68,11 +76,11 @@ service cloud.firestore {
     // ==========================================
 
     function isTaskCustomer(taskData) {
-      return isAuthenticated() && taskData.customerId == request.auth.uid;
+      return isEmailVerified() && taskData.customerId == request.auth.uid;
     }
 
     function isAssignedRunner(taskData) {
-      return isAuthenticated() && ('assignedRunnerId' in taskData) && taskData.assignedRunnerId == request.auth.uid;
+      return isEmailVerified() && ('assignedRunnerId' in taskData) && taskData.assignedRunnerId == request.auth.uid;
     }
 
     // Protection for write-once creation invariants
@@ -108,7 +116,7 @@ service cloud.firestore {
       let diff = req.diff(res).affectedKeys();
       let oldClar = res.clarification;
       let newClar = req.clarification;
-      return isAuthenticated() &&
+      return isEmailVerified() &&
         res.customerId == request.auth.uid &&
         (res.clarificationStatus == 'pending' || res.clarificationStatus == 'awaiting_customer_response') &&
         (res.status == 'heading_to_pickup' || res.status == 'in_progress') &&
@@ -177,7 +185,8 @@ service cloud.firestore {
       let req = request.resource.data;
       let res = resource.data;
       let diff = req.diff(res).affectedKeys();
-      return exists(userPath) &&
+      return isEmailVerified() &&
+        exists(userPath) &&
         isEligibleRunnerClaimantData(get(userPath).data, res.cityHub) &&
         // Task must be available and unassigned
         res.status == 'request_received' &&
@@ -484,7 +493,7 @@ service cloud.firestore {
               request.resource.data.operationalApprovalStatus == 'pending'))
         );
 
-      allow update: if isAuthenticated() && (
+      allow update: if isEmailVerified() && (
         (isOwner(userId) && 
          request.resource.data.role == resource.data.role &&
          request.resource.data.accountStatus == resource.data.accountStatus &&
@@ -498,7 +507,7 @@ service cloud.firestore {
 
       // Runner Payouts Ledger Subcollection
       match /payouts/{payoutId} {
-        allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
+        allow read: if (isOwner(userId) && isEmailVerified()) || isAdmin();
         allow write: if isAdmin();
       }
     }
@@ -510,7 +519,7 @@ service cloud.firestore {
       // - Runner assigned to the task
       // - Active Runner in the same cityHub discovering unassigned task (status == 'request_received')
       // - Operations Admin
-      allow get: if isAuthenticated() && (
+      allow get: if isVerifiedOrAdmin() && (
         resource.data.customerId == request.auth.uid ||
         resource.data.assignedRunnerId == request.auth.uid ||
         (
@@ -523,7 +532,7 @@ service cloud.firestore {
       // List Query:
       // Validates that every document returned matches customer ownership, runner assignment,
       // available errand status strictly constrained to the runner's verified cityHub, or administrative access.
-      allow list: if isAuthenticated() && (
+      allow list: if isVerifiedOrAdmin() && (
         resource.data.customerId == request.auth.uid ||
         resource.data.assignedRunnerId == request.auth.uid ||
         (
@@ -534,12 +543,13 @@ service cloud.firestore {
       );
 
       // Task Creation:
-      // - Customers can create their own task (customerId == auth.uid) with initial status 'request_received'
+      // - Verified customers can create their own task (customerId == auth.uid) with initial status 'request_received'
       // - No runner can be pre-assigned on creation
       // - Plaintext PIN is strictly forbidden from the task document
       // - Operations admin can create a task on behalf of a customer
-      allow create: if isAuthenticated() && (
+      allow create: if (
         (
+          isEmailVerified() &&
           request.resource.data.customerId == request.auth.uid &&
           request.resource.data.status == 'request_received' &&
           (!('assignedRunnerId' in request.resource.data) || request.resource.data.assignedRunnerId == null) &&
@@ -559,7 +569,7 @@ service cloud.firestore {
       // Task Updates:
       // Strictly enforces immutability of creation parameters, financial figures, and identity.
       // Modifiable fields are partitioned into strictly delineated role actions.
-      allow update: if isAuthenticated() && canUpdateTask();
+      allow update: if isVerifiedOrAdmin() && canUpdateTask();
 
       // Task Deletion:
       // Customers and runners CANNOT delete tasks (auditing & financial record integrity).
@@ -570,24 +580,24 @@ service cloud.firestore {
       // Document ID: /tasks/{taskId}/secrets/{secretId} (typically 'handover')
       // CRITICAL: RUNNERS ARE STRICTLY FORBIDDEN FROM READING OR WRITING THIS SUBCOLLECTION.
       match /secrets/{secretId} {
-        allow read: if isAuthenticated() && (
-          (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-           get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid) ||
-          isAdmin()
-        );
+        allow read: if (
+          isEmailVerified() &&
+          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+          get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid
+        ) || isAdmin();
 
-        allow create: if isAuthenticated() && (
-          (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-           get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid) ||
-          isAdmin()
-        );
+        allow create: if (
+          isEmailVerified() &&
+          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+          get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid
+        ) || isAdmin();
 
         allow update, delete: if isAdmin();
       }
 
       // Clarification Audits Subcollection (Phase 7C-4 Migration)
       match /clarification_audits/{auditId} {
-        allow read: if isAuthenticated() && (
+        allow read: if isVerifiedOrAdmin() && (
           (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
            get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid) ||
           (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
@@ -607,12 +617,12 @@ service cloud.firestore {
       // Written strictly by server-side dispatch transactions; readable only by the offered runner or Operations admin.
       // Private runner coordinates are never stored in offerEvents.
       match /offerEvents/{offerId} {
-        allow get: if isAuthenticated() && (
+        allow get: if isVerifiedOrAdmin() && (
           offerId == request.auth.uid ||
           resource.data.runnerId == request.auth.uid ||
           isAdmin()
         );
-        allow list: if isAuthenticated() && (
+        allow list: if isVerifiedOrAdmin() && (
           resource.data.runnerId == request.auth.uid ||
           isAdmin()
         );
@@ -628,18 +638,19 @@ service cloud.firestore {
 
     // Support Tickets Collection
     match /support_tickets/{ticketId} {
-      allow read: if isAuthenticated() && (
-        resource.data.createdBy == request.auth.uid ||
-        isAdmin()
-      );
-      allow create: if isAuthenticated() && (
-        request.resource.data.createdBy == request.auth.uid ||
-        isAdmin()
-      );
-      allow update: if isAuthenticated() && (
-        (resource.data.createdBy == request.auth.uid && request.resource.data.createdBy == resource.data.createdBy) ||
-        isAdmin()
-      );
+      allow read: if (
+        isEmailVerified() &&
+        resource.data.createdBy == request.auth.uid
+      ) || isAdmin();
+      allow create: if (
+        isEmailVerified() &&
+        request.resource.data.createdBy == request.auth.uid
+      ) || isAdmin();
+      allow update: if (
+        isEmailVerified() &&
+        resource.data.createdBy == request.auth.uid &&
+        request.resource.data.createdBy == resource.data.createdBy
+      ) || isAdmin();
       allow delete: if isAdmin();
     }
 
@@ -651,13 +662,14 @@ service cloud.firestore {
 
     // Online Service Provider Applications
     match /online_provider_applications/{appId} {
-      allow get: if isAuthenticated() && (
-        appId == ('op-app-' + request.auth.uid) ||
-        (resource != null && resource.data.uid == request.auth.uid) ||
-        isAdmin()
-      );
-      allow list: if isAuthenticated() && (resource.data.uid == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() &&
+      allow get: if (
+        isEmailVerified() && (
+          appId == ('op-app-' + request.auth.uid) ||
+          (resource != null && resource.data.uid == request.auth.uid)
+        )
+      ) || isAdmin();
+      allow list: if (isEmailVerified() && resource.data.uid == request.auth.uid) || isAdmin();
+      allow create: if isEmailVerified() &&
         appId == ('op-app-' + request.auth.uid) &&
         request.resource.data.uid == request.auth.uid &&
         request.resource.data.id == request.auth.uid &&
@@ -672,22 +684,22 @@ service cloud.firestore {
           'approvedBy',
           'approvedAt'
         ]);
-      allow update: if isAuthenticated() && (
-        isAdmin() ||
-        (resource.data.uid == request.auth.uid &&
-          resource.data.status in ['submitted', 'rejected'] &&
-          request.resource.data.uid == resource.data.uid &&
-          request.resource.data.id == resource.data.id &&
-          request.resource.data.status == 'submitted' &&
-          request.resource.data.completedProjectsCount == resource.data.completedProjectsCount &&
-          request.resource.data.rating == resource.data.rating &&
-          request.resource.data.createdAt == resource.data.createdAt &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'fullName', 'professionalDisplayName', 'avatarUrl', 'bio', 'city', 'country',
-            'expertiseAreas', 'servicesOffered', 'experienceSummary', 'portfolioSamples',
-            'preferredLanguage', 'availability', 'contactEmail', 'contactPhone',
-            'status', 'updatedAt'
-          ]))
+      allow update: if isAdmin() || (
+        isEmailVerified() &&
+        resource.data.uid == request.auth.uid &&
+        resource.data.status in ['submitted', 'rejected'] &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.status == 'submitted' &&
+        request.resource.data.completedProjectsCount == resource.data.completedProjectsCount &&
+        request.resource.data.rating == resource.data.rating &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'fullName', 'professionalDisplayName', 'avatarUrl', 'bio', 'city', 'country',
+          'expertiseAreas', 'servicesOffered', 'experienceSummary', 'portfolioSamples',
+          'preferredLanguage', 'availability', 'contactEmail', 'contactPhone',
+          'status', 'updatedAt'
+        ])
       );
       allow delete: if isAdmin();
     }
@@ -695,10 +707,10 @@ service cloud.firestore {
     // Online Service Provider Public Profiles
     match /online_provider_profiles/{providerId} {
       allow get: if isAdmin() ||
-        isOwner(providerId) ||
+        (isOwner(providerId) && isEmailVerified()) ||
         (resource != null && resource.data.status == 'approved');
       allow list: if isAdmin() ||
-        isOwner(providerId) ||
+        (isOwner(providerId) && isEmailVerified()) ||
         resource.data.status == 'approved';
       allow create, update, delete: if isAdmin();
     }
@@ -740,18 +752,19 @@ service cloud.firestore {
     // Online Service Listings
     match /online_service_listings/{listingId} {
       // Public collection-list access is disabled; public catalogue reads are mediated server-side.
-      // Owners (querying where providerId == auth.uid) and active admins retain list access.
-      allow list: if isAdmin() || isOwner(resource.data.providerId);
+      // Email-verified owners (querying where providerId == auth.uid) and active admins retain list access.
+      allow list: if isAdmin() || (isOwner(resource.data.providerId) && isEmailVerified());
       allow get: if isAdmin() ||
-        (resource != null && isOwner(resource.data.providerId)) ||
+        (resource != null && isOwner(resource.data.providerId) && isEmailVerified()) ||
         (resource != null &&
           resource.data.status == 'active' &&
           resource.data.get('providerStatus', '') == 'approved' &&
           isApprovedOnlineProvider(resource.data.providerId) &&
           isListingEpochValidForProvider(resource.data, resource.data.providerId));
-      allow create: if isAuthenticated() && (
+      allow create: if (
         (isAdmin() && isValidOnlineListingBase(request.resource.data, listingId)) ||
-        (request.resource.data.providerId == request.auth.uid &&
+        (isEmailVerified() &&
+          request.resource.data.providerId == request.auth.uid &&
           isValidOnlineListingBase(request.resource.data, listingId) &&
           isApprovedOnlineProvider(request.auth.uid) &&
           request.resource.data.status in ['active', 'paused', 'pending_approval'] &&
@@ -770,12 +783,13 @@ service cloud.firestore {
             'providerRating'
           ]))
       );
-      allow update: if isAuthenticated() && (
+      allow update: if (
         (isAdmin() &&
           isValidOnlineListingBase(request.resource.data, listingId) &&
           request.resource.data.providerId == resource.data.providerId &&
           request.resource.data.id == resource.data.id) ||
-        (resource.data.providerId == request.auth.uid &&
+        (isEmailVerified() &&
+          resource.data.providerId == request.auth.uid &&
           isApprovedOnlineProvider(request.auth.uid) &&
           isListingEpochValidForProvider(resource.data, request.auth.uid) &&
           isValidOnlineListingBase(request.resource.data, listingId) &&
@@ -811,70 +825,80 @@ service cloud.firestore {
 
     // Online Project Requests
     match /online_project_requests/{requestId} {
-      allow read: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() &&
+      allow read: if (
+        isEmailVerified() &&
+        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid)
+      ) || isAdmin();
+      allow create: if isEmailVerified() &&
         request.resource.data.customerId == request.auth.uid &&
         request.resource.data.status == 'request_submitted';
-      allow update: if isAuthenticated() && (
-        isAdmin() ||
-        ((resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
-          request.resource.data.id == resource.data.id &&
-          request.resource.data.customerId == resource.data.customerId &&
-          request.resource.data.providerId == resource.data.providerId &&
-          request.resource.data.createdAt == resource.data.createdAt)
+      allow update: if isAdmin() || (
+        isEmailVerified() &&
+        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.customerId == resource.data.customerId &&
+        request.resource.data.providerId == resource.data.providerId &&
+        request.resource.data.createdAt == resource.data.createdAt
       );
       allow delete: if isAdmin();
     }
 
     // Online Quotations (Enforces minimum K5,000 service fee)
     match /online_quotations/{quotationId} {
-      allow read: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() &&
+      allow read: if (
+        isEmailVerified() &&
+        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid)
+      ) || isAdmin();
+      allow create: if isEmailVerified() &&
         request.resource.data.providerId == request.auth.uid &&
         request.resource.data.status == 'pending' &&
         request.resource.data.professionalFeeMWK > 0 &&
         request.resource.data.tumaServiceFeeMWK >= 5000 &&
         request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK;
-      allow update: if isAuthenticated() && (
-        isAdmin() ||
-        (resource.data.customerId == request.auth.uid &&
-          resource.data.status == 'pending' &&
-          request.resource.data.status in ['accepted', 'declined', 'revision_requested'] &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-        (resource.data.providerId == request.auth.uid &&
-          resource.data.status == 'pending' &&
-          request.resource.data.id == resource.data.id &&
-          request.resource.data.requestId == resource.data.requestId &&
-          request.resource.data.providerId == resource.data.providerId &&
-          request.resource.data.customerId == resource.data.customerId &&
-          request.resource.data.createdAt == resource.data.createdAt &&
-          request.resource.data.professionalFeeMWK > 0 &&
-          request.resource.data.tumaServiceFeeMWK >= 5000 &&
-          request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK)
+      allow update: if isAdmin() || (
+        isEmailVerified() && (
+          (resource.data.customerId == request.auth.uid &&
+            resource.data.status == 'pending' &&
+            request.resource.data.status in ['accepted', 'declined', 'revision_requested'] &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (resource.data.providerId == request.auth.uid &&
+            resource.data.status == 'pending' &&
+            request.resource.data.id == resource.data.id &&
+            request.resource.data.requestId == resource.data.requestId &&
+            request.resource.data.providerId == resource.data.providerId &&
+            request.resource.data.customerId == resource.data.customerId &&
+            request.resource.data.createdAt == resource.data.createdAt &&
+            request.resource.data.professionalFeeMWK > 0 &&
+            request.resource.data.tumaServiceFeeMWK >= 5000 &&
+            request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK)
+        )
       );
       allow delete: if isAdmin();
     }
 
     // Online Projects
     match /online_projects/{projectId} {
-      allow read: if isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() &&
+      allow read: if (
+        isEmailVerified() &&
+        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid)
+      ) || isAdmin();
+      allow create: if isEmailVerified() &&
         request.resource.data.customerId == request.auth.uid &&
         request.resource.data.tumaServiceFeeMWK >= 5000 &&
         request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK;
-      allow update: if isAuthenticated() && (
-        isAdmin() ||
-        ((resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
-          request.resource.data.id == resource.data.id &&
-          request.resource.data.requestId == resource.data.requestId &&
-          request.resource.data.quotationId == resource.data.quotationId &&
-          request.resource.data.providerId == resource.data.providerId &&
-          request.resource.data.customerId == resource.data.customerId &&
-          request.resource.data.professionalFeeMWK == resource.data.professionalFeeMWK &&
-          request.resource.data.tumaServiceFeeMWK == resource.data.tumaServiceFeeMWK &&
-          request.resource.data.totalAmountMWK == resource.data.totalAmountMWK &&
-          request.resource.data.maxRevisions == resource.data.maxRevisions &&
-          request.resource.data.createdAt == resource.data.createdAt)
+      allow update: if isAdmin() || (
+        isEmailVerified() &&
+        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.requestId == resource.data.requestId &&
+        request.resource.data.quotationId == resource.data.quotationId &&
+        request.resource.data.providerId == resource.data.providerId &&
+        request.resource.data.customerId == resource.data.customerId &&
+        request.resource.data.professionalFeeMWK == resource.data.professionalFeeMWK &&
+        request.resource.data.tumaServiceFeeMWK == resource.data.tumaServiceFeeMWK &&
+        request.resource.data.totalAmountMWK == resource.data.totalAmountMWK &&
+        request.resource.data.maxRevisions == resource.data.maxRevisions &&
+        request.resource.data.createdAt == resource.data.createdAt
       );
       allow delete: if isAdmin();
     }
@@ -882,21 +906,21 @@ service cloud.firestore {
     // Online Project Reviews
     match /online_project_reviews/{reviewId} {
       allow read: if true;
-      allow create: if isAuthenticated() && request.resource.data.customerId == request.auth.uid;
+      allow create: if isEmailVerified() && request.resource.data.customerId == request.auth.uid;
       allow update, delete: if isAdmin();
     }
 
     // Incident Reports Collection (Safety & Dispute Triage)
     match /incident_reports/{reportId} {
-      allow read: if isAuthenticated() && (resource.data.reporterId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.reporterId == request.auth.uid;
+      allow read: if (isEmailVerified() && resource.data.reporterId == request.auth.uid) || isAdmin();
+      allow create: if isEmailVerified() && request.resource.data.reporterId == request.auth.uid;
       allow update, delete: if isAdmin();
     }
 
     // Rating Appeals Collection (Runner Dispute Appeals)
     match /rating_appeals/{appealId} {
-      allow read: if isAuthenticated() && (resource.data.runnerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && request.resource.data.runnerId == request.auth.uid;
+      allow read: if (isEmailVerified() && resource.data.runnerId == request.auth.uid) || isAdmin();
+      allow create: if isEmailVerified() && request.resource.data.runnerId == request.auth.uid;
       allow update, delete: if isAdmin();
     }
 

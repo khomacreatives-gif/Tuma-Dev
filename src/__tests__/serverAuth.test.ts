@@ -248,6 +248,76 @@ describe('Netlify serverAuth middleware (verifyFirebaseToken)', () => {
     });
   });
 
+  it('enforces decoded email_verified === true when requireVerifiedEmail is enabled regardless of Firestore emailVerified flag', async () => {
+    // Unverified token with Firestore emailVerified: true MUST fail closed with 403 email-not-verified
+    const unverifiedDeps = makeDeps({
+      verifyImpl: async () => ({
+        uid: 'cust-unverified-1',
+        email: 'unverified@tumamw.com',
+        email_verified: false,
+      }),
+      profileDoc: {
+        exists: true,
+        data: () => ({ role: 'customer', accountStatus: 'active', emailVerified: true }),
+      },
+    });
+    await expect(
+      verifyFirebaseToken(makeRequest('unverified-jwt'), {
+        requireProfile: true,
+        requireActive: true,
+        requireVerifiedEmail: true,
+        allowedRoles: ['customer'],
+        deps: unverifiedDeps,
+      })
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'email-not-verified',
+    });
+
+    // Omitted email_verified claim also fails closed
+    const omittedClaimDeps = makeDeps({
+      verifyImpl: async () => ({
+        uid: 'cust-unverified-2',
+        email: 'omitted@tumamw.com',
+      }),
+      profileDoc: {
+        exists: true,
+        data: () => ({ role: 'customer', accountStatus: 'active', emailVerified: true }),
+      },
+    });
+    await expect(
+      verifyFirebaseToken(makeRequest('omitted-claim-jwt'), {
+        requireVerifiedEmail: true,
+        deps: omittedClaimDeps,
+      })
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'email-not-verified',
+    });
+
+    // Verified email_verified === true claim succeeds
+    const verifiedDeps = makeDeps({
+      verifyImpl: async () => ({
+        uid: 'cust-verified-1',
+        email: 'verified@tumamw.com',
+        email_verified: true,
+      }),
+      profileDoc: {
+        exists: true,
+        data: () => ({ role: 'customer', accountStatus: 'active' }),
+      },
+    });
+    const verifiedUser = await verifyFirebaseToken(makeRequest('verified-jwt'), {
+      requireProfile: true,
+      requireActive: true,
+      requireVerifiedEmail: true,
+      allowedRoles: ['customer'],
+      deps: verifiedDeps,
+    });
+    expect(verifiedUser.emailVerified).toBe(true);
+    expect(verifiedUser.uid).toBe('cust-verified-1');
+  });
+
   it('propagates 401, 403, and 503 status codes cleanly in netlify/functions/admin-management.mjs', async () => {
     const handler401 = createAdminManagementHandler({
       verifyToken: (req: Request, opts?: Record<string, unknown>) =>

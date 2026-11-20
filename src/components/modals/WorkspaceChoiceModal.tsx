@@ -13,6 +13,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
 import { isApprovedActiveRunner } from '../../lib/workspaceAccess';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 interface WorkspaceChoiceModalProps {
   isOpen: boolean;
@@ -35,14 +36,15 @@ export function WorkspaceChoiceModal({
   onOpenApplyModal,
   onOpenAuthModal,
 }: WorkspaceChoiceModalProps) {
-  const { user, profile, isAuthenticated, isPrototypeSession, signOut } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, emailVerified, signOut } = useAuth();
 
   if (!isOpen) return null;
 
   const isRealAccount = isAuthenticated && !isPrototypeSession && Boolean(profile);
   const isAdmin = isRealAccount && isActiveOpsAdminProfile(profile);
-  const isCustomer = isRealAccount && profile?.role === 'customer';
-  const isRunner = isRealAccount && profile?.role === 'runner';
+  const requiresEmailVerification = isRealAccount && !isAdmin && !emailVerified;
+  const isCustomer = isRealAccount && emailVerified && profile?.role === 'customer';
+  const isRunner = isRealAccount && emailVerified && profile?.role === 'runner';
   const runnerApproved = isRunner && isApprovedActiveRunner(profile);
 
   return (
@@ -63,7 +65,11 @@ export function WorkspaceChoiceModal({
                 My TUMA Account
               </div>
               <h3 id="workspace-choice-title" className="text-lg font-extrabold text-slate-900 font-heading">
-                {isRealAccount ? 'Your Dedicated TUMA Workspace' : 'Sign In Required'}
+                {!isRealAccount
+                  ? 'Sign In Required'
+                  : requiresEmailVerification
+                  ? 'Verify Your Email Address'
+                  : 'Your Dedicated TUMA Workspace'}
               </h3>
             </div>
           </div>
@@ -117,6 +123,12 @@ export function WorkspaceChoiceModal({
                 </div>
               )}
             </div>
+          ) : requiresEmailVerification ? (
+            <EmailVerificationRequiredCard
+              title="Verify your email to unlock your TUMA workspace"
+              description="Customers and runners must verify their email address before accessing workspaces, submitting errands or runner applications, or making payments."
+              onSignOut={onClose}
+            />
           ) : (
             <div className="space-y-4">
               <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-center justify-between gap-3">

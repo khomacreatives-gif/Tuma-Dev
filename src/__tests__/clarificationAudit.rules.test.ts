@@ -128,7 +128,7 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
 
   it('2. Unauthorized regular users (non-customer, non-assigned runner) cannot read clarification audits', async () => {
     await seedTestData();
-    const otherUserDb = testEnv.authenticatedContext(otherUserId).firestore();
+    const otherUserDb = testEnv.authenticatedContext(otherUserId, { email_verified: true }).firestore();
     const auditRef = otherUserDb.collection('tasks').doc(taskId).collection('clarification_audits').doc('audit_1');
 
     await assertFails(auditRef.get());
@@ -152,8 +152,8 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
       });
     });
 
-    const customerDb = testEnv.authenticatedContext(customerId).firestore();
-    const runnerDb = testEnv.authenticatedContext(runnerId).firestore();
+    const customerDb = testEnv.authenticatedContext(customerId, { email_verified: true }).firestore();
+    const runnerDb = testEnv.authenticatedContext(runnerId, { email_verified: true }).firestore();
     const adminDb = testEnv.authenticatedContext(adminId).firestore();
 
     const auditRef = customerDb.collection('tasks').doc(taskId).collection('clarification_audits').doc('audit_1');
@@ -168,7 +168,7 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
 
   it('4. Non-admin users cannot create clarification audits', async () => {
     await seedTestData();
-    const customerDb = testEnv.authenticatedContext(customerId).firestore();
+    const customerDb = testEnv.authenticatedContext(customerId, { email_verified: true }).firestore();
     const auditRef = customerDb.collection('tasks').doc(taskId).collection('clarification_audits').doc('audit_1');
 
     await assertFails(
@@ -379,7 +379,7 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
   });
 
   it('10. Didit approval alone cannot authorize a task claim', async () => {
-    const runnerDb = testEnv.authenticatedContext(runnerId).firestore();
+    const runnerDb = testEnv.authenticatedContext(runnerId, { email_verified: true }).firestore();
     const taskRef = runnerDb.collection('tasks').doc('claim_test');
     await testEnv.withSecurityRulesDisabled(async (context) => {
       const db = context.firestore();
@@ -501,17 +501,17 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
         accountStatus: 'active',
       });
     });
-    const customerDb = testEnv.authenticatedContext(customerId).firestore();
+    const customerDb = testEnv.authenticatedContext(customerId, { email_verified: true }).firestore();
     await assertFails(customerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(customerId)));
 
     // Mismatched cityHub runner denied
     await seedRunner(blantyreRunnerId, { cityHub: 'Blantyre' });
-    const blantyreDb = testEnv.authenticatedContext(blantyreRunnerId).firestore();
+    const blantyreDb = testEnv.authenticatedContext(blantyreRunnerId, { email_verified: true }).firestore();
     await assertFails(blantyreDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(blantyreRunnerId)));
 
     // Pending contact verification denied
     await seedRunner(runnerId, { contactVerificationStatus: 'pending' });
-    const runnerDb = testEnv.authenticatedContext(runnerId).firestore();
+    const runnerDb = testEnv.authenticatedContext(runnerId, { email_verified: true }).firestore();
     await assertFails(runnerDb.collection('tasks').doc(claimTaskId).update(claimPayloadFor(runnerId)));
 
     // Suspended account denied

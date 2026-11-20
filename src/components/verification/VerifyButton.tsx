@@ -10,13 +10,17 @@ import { useAuth } from '../../context/AuthContext';
 import { auth } from '../../lib/firebase';
 
 export function VerifyButton() {
-  const { user } = useAuth();
+  const { user, emailVerified } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   async function startVerification() {
     if (!user?.uid) {
       setErrorMsg('Sign in required to verify identity.');
+      return;
+    }
+    if (!emailVerified) {
+      setErrorMsg('Please verify your email address before starting Didit identity verification.');
       return;
     }
 
@@ -59,7 +63,7 @@ export function VerifyButton() {
       <button
         type="button"
         onClick={startVerification}
-        disabled={isLoading}
+        disabled={isLoading || !emailVerified}
         className="w-full min-h-[48px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-extrabold text-xs py-3 px-4 shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
       >
         {isLoading ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}

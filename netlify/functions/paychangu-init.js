@@ -98,13 +98,81 @@ function resolveSafeReturnUrl(candidate, fallbackUrl) {
   }
 }
 
-export async function handler(event) {
-  const req = {
-    method: event.httpMethod,
-    headers: new Headers(event.headers || {}),
-    text: async () => event.body || '',
-    json: async () => JSON.parse(event.body || '{}'),
+class CheckoutHttpError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.name = 'CheckoutHttpError';
+    this.statusCode = statusCode;
+  }
+}
+
+async function callPayChanguCheckout(secretKey, payload, defaultFailureMessage) {
+  let response;
+  try {
+    response = await fetch('https://api.paychangu.com/payment', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${secretKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    const errMessage = err instanceof Error ? err.message : String(err);
+    console.error('[PayChanguInit] Network error calling PayChangu:', errMessage);
+    return {
+      ok: false,
+      status: 502,
+      message: 'PayChangu API request failed.',
+    };
+  }
+
+  let data = null;
+  try {
+    const rawText = await response.text();
+    data = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const upstreamMessage =
+      typeof data?.message === 'string' && data.message.trim()
+        ? data.message.trim()
+        : defaultFailureMessage;
+    console.error('[PayChanguInit] Upstream API Error:', {
+      status: response.status,
+      message: upstreamMessage,
+    });
+    const safeStatus = response.status === 400 || response.status === 422 ? response.status : 502;
+    return {
+      ok: false,
+      status: safeStatus,
+      message: upstreamMessage,
+    };
+  }
+
+  const checkoutUrl = data?.data?.checkout_url || data?.checkout_url;
+  if (typeof checkoutUrl !== 'string' || !checkoutUrl.startsWith('https://')) {
+    return {
+      ok: false,
+      status: 502,
+      message: 'PayChangu did not return a checkout URL.',
+    };
+  }
+
+  return {
+    ok: true,
+    checkoutUrl,
   };
+}
+
+export async function handler(req) {
+  if (!req || typeof req.method !== 'string' || typeof req.text !== 'function') {
+    return jsonResponse(400, { success: false, message: 'Invalid request.' });
+  }
 
   if (req.method !== 'POST') {
     return jsonResponse(405, { success: false, message: 'Method Not Allowed' });
@@ -117,9 +185,25 @@ export async function handler(event) {
 
   let body;
   try {
-    body = JSON.parse(event.body || '{}');
+    const rawBody = await req.text();
+    if (!rawBody || !rawBody.trim()) {
+      return jsonResponse(400, { success: false, message: 'Request body is required.' });
+    }
+    body = JSON.parse(rawBody);
   } catch {
     return jsonResponse(400, { success: false, message: 'Invalid JSON body.' });
+  }
+
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonResponse(400, { success: false, message: 'Request body must be a JSON object.' });
+  }
+
+  if (
+    body.paymentType !== undefined &&
+    body.paymentType !== 'task_service_fee' &&
+    body.paymentType !== 'runner_promotion'
+  ) {
+    return jsonResponse(400, { success: false, message: 'Unsupported payment type.' });
   }
 
   const paymentType = body.paymentType === 'runner_promotion' ? 'runner_promotion' : 'task_service_fee';
@@ -131,6 +215,7 @@ export async function handler(event) {
       authUser = await verifyFirebaseToken(req, {
         requireProfile: true,
         requireActive: true,
+        requireVerifiedEmail: true,
         allowedRoles: ['runner'],
       });
     } catch (err) {
@@ -141,7 +226,7 @@ export async function handler(event) {
           message: err.message,
         });
       }
-      return jsonResponse(401, { success: false, message: `Unauthorized: ${err.message}` });
+      return jsonResponse(401, { success: false, message: 'Unauthorized.' });
     }
 
     const planKey = typeof body.planKey === 'string' ? body.planKey.trim() : '';
@@ -156,7 +241,7 @@ export async function handler(event) {
       promoIntent = await db.runTransaction(async (transaction) => {
         const userSnap = await transaction.get(userRef);
         if (!userSnap.exists) {
-          throw new Error('Runner profile not found.');
+          throw new CheckoutHttpError(403, 'Runner profile not found.');
         }
 
         const userData = userSnap.data();
@@ -167,7 +252,10 @@ export async function handler(event) {
           userData.identityVerificationStatus !== 'approved' ||
           userData.operationalApprovalStatus !== 'approved'
         ) {
-          throw new Error('Only fully verified and operations-approved runners can promote their profile.');
+          throw new CheckoutHttpError(
+            403,
+            'Only fully verified and operations-approved runners can promote their profile.'
+          );
         }
 
         const txRef = `TUMA-PROMO-${authUser.uid}-${crypto.randomUUID()}`;
@@ -195,7 +283,11 @@ export async function handler(event) {
         };
       });
     } catch (err) {
-      return jsonResponse(400, { success: false, message: err.message });
+      if (err instanceof CheckoutHttpError) {
+        return jsonResponse(err.statusCode, { success: false, message: err.message });
+      }
+      console.error('[PayChanguInit] Transaction error initiating runner promotion:', err instanceof Error ? err.message : String(err));
+      return jsonResponse(500, { success: false, message: 'Could not initialize runner promotion payment.' });
     }
 
     const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL?.trim() || 'https://tumamw.com/api/paychangu-webhook';
@@ -223,48 +315,24 @@ export async function handler(event) {
       },
     };
 
-    try {
-      const response = await fetch('https://api.paychangu.com/payment', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${secretKey}`,
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(10000),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        console.error('[PayChanguInit] Runner promotion API Error:', data);
-        return jsonResponse(response.status, {
-          success: false,
-          message: data?.message || 'PayChangu promotion checkout initialization failed.',
-        });
-      }
-
-      const checkoutUrl = data?.data?.checkout_url || data?.checkout_url;
-      if (!checkoutUrl) {
-        return jsonResponse(502, {
-          success: false,
-          message: 'PayChangu did not return a checkout URL.',
-        });
-      }
-
-      return jsonResponse(200, {
-        success: true,
-        checkout_url: checkoutUrl,
-        tx_ref: promoIntent.txRef,
-        amountMWK: promoIntent.amountMWK,
-      });
-    } catch (err) {
-      console.error('[PayChanguInit] Network error initiating runner promotion:', err);
-      return jsonResponse(502, {
+    const checkoutResult = await callPayChanguCheckout(
+      secretKey,
+      payload,
+      'PayChangu promotion checkout initialization failed.'
+    );
+    if (!checkoutResult.ok) {
+      return jsonResponse(checkoutResult.status, {
         success: false,
-        message: 'PayChangu API request failed.',
+        message: checkoutResult.message,
       });
     }
+
+    return jsonResponse(200, {
+      success: true,
+      checkout_url: checkoutResult.checkoutUrl,
+      tx_ref: promoIntent.txRef,
+      amountMWK: promoIntent.amountMWK,
+    });
   }
 
   // Customer task service fee flow
@@ -273,6 +341,7 @@ export async function handler(event) {
     authUser = await verifyFirebaseToken(req, {
       requireProfile: true,
       requireActive: true,
+      requireVerifiedEmail: true,
       allowedRoles: ['customer'],
     });
   } catch (err) {
@@ -283,7 +352,7 @@ export async function handler(event) {
         message: err.message,
       });
     }
-    return jsonResponse(401, { success: false, message: `Unauthorized: ${err.message}` });
+    return jsonResponse(401, { success: false, message: 'Unauthorized.' });
   }
 
   const taskId = typeof body.taskId === 'string'
@@ -291,7 +360,7 @@ export async function handler(event) {
     : typeof body.meta?.uuid === 'string'
       ? body.meta.uuid.trim()
       : '';
-  if (!taskId || taskId.length > 120) {
+  if (!taskId || taskId.length > 120 || taskId.includes('/')) {
     return jsonResponse(400, { success: false, message: 'A valid task ID is required.' });
   }
 
@@ -309,32 +378,40 @@ export async function handler(event) {
       ]);
 
       if (!userSnap.exists || userSnap.get('role') !== 'customer' || userSnap.get('accountStatus') !== 'active') {
-        throw new Error('An active customer account is required.');
+        throw new CheckoutHttpError(403, 'An active customer account is required.');
       }
       if (!taskSnap.exists || taskSnap.get('customerId') !== authUser.uid) {
-        throw new Error('Customer task not found.');
+        throw new CheckoutHttpError(404, 'Customer task not found.');
       }
 
       const task = taskSnap.data();
       if (task.paymentStatus === 'verified') {
-        throw new Error('This task has already been paid.');
+        throw new CheckoutHttpError(400, 'This task has already been paid.');
       }
       if (!['pending', 'failed'].includes(task.paymentStatus)) {
-        throw new Error('This task is not eligible for payment.');
+        throw new CheckoutHttpError(400, 'This task is not eligible for payment.');
       }
       if (task.status !== 'request_received') {
-        throw new Error('Payment can only be started for a newly submitted task.');
+        throw new CheckoutHttpError(400, 'Payment can only be started for a newly submitted task.');
       }
 
-      const fare = calculateAuthoritativeServiceFare(task);
+      let fare;
+      try {
+        fare = calculateAuthoritativeServiceFare(task);
+      } catch (pricingErr) {
+        throw new CheckoutHttpError(
+          400,
+          pricingErr instanceof Error ? pricingErr.message : 'Unable to calculate authoritative task pricing.'
+        );
+      }
       if (!taskFareMatchesAuthoritativeFare(task, fare)) {
-        throw new Error('Task fare does not match authoritative TUMA pricing.');
+        throw new CheckoutHttpError(400, 'Task fare does not match authoritative TUMA pricing.');
       }
 
       if (lockSnap.exists) {
         const currentLock = lockSnap.data();
         if (currentLock.status === 'verified') {
-          throw new Error('This task has already been paid.');
+          throw new CheckoutHttpError(400, 'This task has already been paid.');
         }
         if (currentLock.status === 'pending' && typeof currentLock.txRef === 'string') {
           const existingIntentRef = db.collection('payment_intents').doc(currentLock.txRef);
@@ -380,7 +457,11 @@ export async function handler(event) {
       };
     });
   } catch (err) {
-    return jsonResponse(400, { success: false, message: err.message });
+    if (err instanceof CheckoutHttpError) {
+      return jsonResponse(err.statusCode, { success: false, message: err.message });
+    }
+    console.error('[PayChanguInit] Transaction error initiating task checkout:', err instanceof Error ? err.message : String(err));
+    return jsonResponse(500, { success: false, message: 'Could not initialize task payment.' });
   }
 
   const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL?.trim() || 'https://tumamw.com/api/paychangu-webhook';
@@ -408,43 +489,24 @@ export async function handler(event) {
     },
   };
 
-  try {
-    const response = await fetch('https://api.paychangu.com/payment', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${secretKey}`,
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(10000),
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) {
-      console.error('[PayChanguInit] API Error:', data);
-      return jsonResponse(response.status, { success: false, message: data?.message || 'PayChangu payment creation failed.' });
-    }
-
-    const checkoutUrl = data?.data?.checkout_url || data?.checkout_url;
-    if (!checkoutUrl) {
-      return jsonResponse(502, { success: false, message: 'PayChangu did not return a checkout URL.' });
-    }
-
-    return jsonResponse(200, {
-      success: true,
-      checkout_url: checkoutUrl,
-      tx_ref: intentResult.txRef,
-      amountMWK: intentResult.amountMWK,
-    });
-  } catch (err) {
-    console.error('[PayChanguInit] Network error calling PayChangu:', err);
-    return jsonResponse(502, {
+  const checkoutResult = await callPayChanguCheckout(
+    secretKey,
+    payload,
+    'PayChangu payment creation failed.'
+  );
+  if (!checkoutResult.ok) {
+    return jsonResponse(checkoutResult.status, {
       success: false,
-      message: 'PayChangu API request failed.',
+      message: checkoutResult.message,
     });
   }
+
+  return jsonResponse(200, {
+    success: true,
+    checkout_url: checkoutResult.checkoutUrl,
+    tx_ref: intentResult.txRef,
+    amountMWK: intentResult.amountMWK,
+  });
 }
 
 export const config = { path: '/api/paychangu-init' };

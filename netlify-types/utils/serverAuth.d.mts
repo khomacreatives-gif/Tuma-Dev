@@ -20,6 +20,7 @@ export interface VerifiedTokenResult {
 export interface VerifyFirebaseTokenOptions {
   requireProfile?: boolean;
   requireActive?: boolean;
+  requireVerifiedEmail?: boolean;
   allowedRoles?: string[] | null;
   allowedStatuses?: string[] | null;
   deps?: {

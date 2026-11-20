@@ -60,6 +60,7 @@ import { TaskFirestoreService } from '../../services/taskFirestore.service';
 import { PaymentService } from '../../services/payment.service';
 import { PricingEngine } from '../../services/pricing.service';
 import { TaskCreationInput, TumaTask } from '../../types/task';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 interface HireRunnerModalProps {
   isOpen: boolean;
@@ -159,8 +160,14 @@ export function HireRunnerModal({
   const [copiedCode, setCopiedCode] = useState(false);
 
   // Auth context
-  const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
-  const isProductionCustomer = isAuthenticated && !isPrototypeSession;
+  const { user, profile, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
+  const isCustomerRole = !profile || profile.role === 'customer';
+  const requiresEmailVerification = Boolean(
+    isAuthenticated && !isPrototypeSession && isCustomerRole && !emailVerified
+  );
+  const isProductionCustomer = Boolean(
+    isAuthenticated && !isPrototypeSession && emailVerified
+  );
 
   // Auto-populate customer contact details if authenticated customer
   useEffect(() => {
@@ -568,8 +575,15 @@ export function HireRunnerModal({
       return;
     }
 
-    // Require authenticated customer account (save draft and route to customer sign-in if needed)
+    // Require authenticated customer account (save draft and route to customer sign-in or verification if needed)
     handleSaveDraft();
+
+    if (requiresEmailVerification) {
+      setValidationError(
+        'Please verify your email address before submitting an errand request. Your draft has been saved on this device.'
+      );
+      return;
+    }
 
     if (profile && profile.role !== 'customer') {
       setValidationError(
@@ -596,6 +610,10 @@ export function HireRunnerModal({
 
   const handleStartPayChanguCheckout = async () => {
     if (!createdCanonicalTask || isOpeningCheckout || isCheckoutOpen || createdCanonicalTask.paymentStatus === 'verified') return;
+    if (!emailVerified) {
+      setPaymentNotice('Please verify your email address before initiating PayChangu checkout.');
+      return;
+    }
 
     setIsOpeningCheckout(true);
     setPaymentNotice('');
@@ -1619,6 +1637,14 @@ export function HireRunnerModal({
                 </p>
               </div>
 
+              {requiresEmailVerification && (
+                <EmailVerificationRequiredCard
+                  compact
+                  title="Verify your email to submit your errand"
+                  description="Your errand details are saved. Verify your email address before submitting to live dispatch or paying via PayChangu."
+                />
+              )}
+
               {/* Actions */}
               <div className="pt-2 flex items-center justify-between">
                 <button
@@ -1642,11 +1668,11 @@ export function HireRunnerModal({
 
                   <button
                     type="button"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || requiresEmailVerification}
                     onClick={handleSubmitErrand}
                     id="submit-errand-btn"
                     className={`px-6 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center space-x-2 shadow-xs cursor-pointer ${
-                      isSubmitting
+                      isSubmitting || requiresEmailVerification
                         ? 'bg-slate-400 text-white cursor-not-allowed'
                         : isOnline
                         ? 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white'

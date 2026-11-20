@@ -4,6 +4,8 @@ import { OnlineServiceService } from '../../services/onlineService.service';
 import { MalawiCity, OnlineServiceProviderProfile } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { TumaDraftStorage } from '../../data/tumaDraftStorage';
+import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 interface OnlineProviderApplyModalProps {
   isOpen: boolean;
@@ -18,8 +20,11 @@ export const OnlineProviderApplyModal: React.FC<OnlineProviderApplyModalProps> =
   onSuccess,
   onRequestSignIn,
 }) => {
-  const { profile, user, isAuthenticated, isPrototypeSession } = useAuth();
+  const { profile, user, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
   const hasRealSession = Boolean(isAuthenticated && !isPrototypeSession && user?.uid);
+  const requiresEmailVerification = Boolean(
+    hasRealSession && !emailVerified && !isActiveOpsAdminProfile(profile)
+  );
 
   const [fullName, setFullName] = useState('');
   const [professionalDisplayName, setProfessionalDisplayName] = useState('');
@@ -76,7 +81,7 @@ export const OnlineProviderApplyModal: React.FC<OnlineProviderApplyModalProps> =
   }, [isOpen, profile, user]);
 
   useEffect(() => {
-    if (!isOpen || !hasRealSession || !user?.uid) {
+    if (!isOpen || !hasRealSession || requiresEmailVerification || !user?.uid) {
       setExistingApplication(null);
       return;
     }
@@ -147,6 +152,11 @@ export const OnlineProviderApplyModal: React.FC<OnlineProviderApplyModalProps> =
     e.preventDefault();
     if (!hasRealSession || !user?.uid) {
       handleRequestSignIn('login');
+      return;
+    }
+    if (requiresEmailVerification) {
+      persistCurrentDraft();
+      setError('Verify your email address before submitting an online provider application.');
       return;
     }
 
@@ -250,6 +260,14 @@ export const OnlineProviderApplyModal: React.FC<OnlineProviderApplyModalProps> =
                 <UserPlus className="w-4 h-4 text-emerald-700" /> Create Account
               </button>
             </div>
+          </div>
+        ) : requiresEmailVerification ? (
+          <div className="p-6">
+            <EmailVerificationRequiredCard
+              title="Verify your email to apply as an Online Provider"
+              description="Online service provider applications require a verified email address linked to your TUMA account."
+              onSignOut={onClose}
+            />
           </div>
         ) : loadingExisting ? (
           <div className="p-10 text-center text-sm text-slate-500">Checking your application status...</div>

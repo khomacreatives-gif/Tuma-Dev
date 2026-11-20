@@ -31,6 +31,7 @@ const {
   updateOnlineProviderStatusServer,
   recoverOnlineProviderListings,
 } = require('./online-catalogue');
+const { requireVerifiedEmailClaim } = require('./auth-claims');
 
 initializeApp();
 const db = getFirestore();
@@ -102,10 +103,10 @@ async function callPayChanguStandardCheckout(intent, userData) {
 }
 
 async function requireRunner(request) {
-  const uid = request.auth?.uid;
-  if (!uid) {
-    throw new HttpsError('unauthenticated', 'Sign in with a TUMA Runner account.');
-  }
+  const uid = requireVerifiedEmailClaim(request, {
+    unauthenticatedMessage: 'Sign in with a TUMA Runner account.',
+    unverifiedMessage: 'Verify your runner email address before starting identity verification or checking status.',
+  });
 
   const userSnap = await db.collection('users').doc(uid).get();
   if (
@@ -171,10 +172,10 @@ function isUuid(value) {
 }
 
 async function requireActiveCustomer(request) {
-  const uid = request.auth?.uid;
-  if (!uid) {
-    throw new HttpsError('unauthenticated', 'Sign in to view runner profiles.');
-  }
+  const uid = requireVerifiedEmailClaim(request, {
+    unauthenticatedMessage: 'Sign in to view runner profiles.',
+    unverifiedMessage: 'Verify your customer email address before accessing runner profiles.',
+  });
 
   const customerSnap = await db.collection('users').doc(uid).get();
   if (
@@ -200,10 +201,10 @@ function getPayChanguSecretKey() {
 }
 
 exports.createPaySchanguPaymentIntent = onCall({ secrets: [payChanguSecretKey] }, async (request) => {
-  const uid = request.auth?.uid;
-  if (!uid) {
-    throw new HttpsError('unauthenticated', 'Sign in before starting payment.');
-  }
+  const uid = requireVerifiedEmailClaim(request, {
+    unauthenticatedMessage: 'Sign in before starting payment.',
+    unverifiedMessage: 'Please verify your email address before initiating payment.',
+  });
 
   const taskId = typeof request.data?.taskId === 'string' ? request.data.taskId.trim() : '';
   if (!taskId || taskId.length > 120) {
@@ -716,10 +717,10 @@ exports.paychanguWebhook = onRequest({ secrets: [payChanguSecretKey, payChanguWe
 });
 
 exports.verifyHandoverPin = onCall(async (request) => {
-  const uid = request.auth?.uid;
-  if (!uid) {
-    throw new HttpsError('unauthenticated', 'Sign in as the assigned runner to verify handover.');
-  }
+  const uid = requireVerifiedEmailClaim(request, {
+    unauthenticatedMessage: 'Sign in as the assigned runner to verify handover.',
+    unverifiedMessage: 'Verify your runner email address before verifying handover.',
+  });
 
   const taskId = typeof request.data?.taskId === 'string' ? request.data.taskId.trim() : '';
   const pin = typeof request.data?.pin === 'string' ? request.data.pin.trim() : '';
@@ -838,10 +839,10 @@ exports.verifyHandoverPin = onCall(async (request) => {
 });
 
 exports.submitRunnerApplication = onCall(async (request) => {
-  const uid = request.auth?.uid;
-  if (!uid) {
-    throw new HttpsError('unauthenticated', 'Sign in with a TUMA Runner account to apply.');
-  }
+  const uid = requireVerifiedEmailClaim(request, {
+    unauthenticatedMessage: 'Sign in with a TUMA Runner account to apply.',
+    unverifiedMessage: 'Please verify your email address before submitting a runner application.',
+  });
 
   let application;
   try {

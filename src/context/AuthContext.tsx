@@ -1,8 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState, ReactNode } from 'react';
 import { User as FirebaseUser, onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 import { isDemoModeAllowed } from '../lib/workspaceAccess';
-import { AuthService, StoredAuthSession } from '../services/auth.service';
+import {
+  AuthService,
+  VerificationEmailOutcome,
+  mapEmailVerificationError,
+} from '../services/auth.service';
 import { UserProfile, UserRole } from '../types';
 
 /**
@@ -21,7 +25,11 @@ export interface AuthContextType {
   loading: boolean;
   isAuthenticated: boolean;
   isPrototypeSession: boolean;
+  emailVerified: boolean;
+  checkingVerification: boolean;
   refreshProfile: () => Promise<void>;
+  refreshVerificationStatus: () => Promise<boolean>;
+  resendVerificationEmail: () => Promise<VerificationEmailOutcome>;
   signOut: () => Promise<void>;
   signInDemo: (role?: UserRole, fullName?: string, email?: string) => Promise<UserProfile>;
 }
@@ -36,9 +44,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [user, setUser] = useState<TumaUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [emailVerifiedState, setEmailVerifiedState] = useState<boolean>(false);
+  const [checkingVerification, setCheckingVerification] = useState<boolean>(false);
   const demoAllowed = isDemoModeAllowed();
 
-  const isMountedRef = React.useRef(true);
+  const isMountedRef = useRef(true);
+  const refreshInFlightRef = useRef<Promise<boolean> | null>(null);
+  const lastAutoCheckAtRef = useRef<number>(0);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -49,7 +62,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   // Sync state between Firebase and local storage preview session (dev/test only)
   const syncSession = async () => {
     if (auth.currentUser) {
-      if (isMountedRef.current) setUser(auth.currentUser);
+      if (isMountedRef.current) {
+        setUser(auth.currentUser);
+        setEmailVerifiedState(Boolean(auth.currentUser.emailVerified));
+      }
       try {
         const userProfile = await AuthService.getUserProfile(auth.currentUser.uid);
         if (isMountedRef.current) setProfile(userProfile);
@@ -65,6 +81,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       AuthService.clearDemoSession();
     }
     if (!isMountedRef.current) return;
+    setEmailVerifiedState(false);
     if (demo) {
       setUser({
         uid: demo.uid,
@@ -95,6 +112,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           emailVerified: true,
         });
         setProfile(initialDemo.profile);
+        setEmailVerifiedState(false);
       }
     }
 
@@ -104,6 +122,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
       if (currentUser) {
         setUser(currentUser);
+        setEmailVerifiedState(Boolean(currentUser.emailVerified));
         try {
           const userProfile = await AuthService.getUserProfile(currentUser.uid);
           if (isMounted) {
@@ -116,6 +135,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           }
         }
       } else {
+        setEmailVerifiedState(false);
         const demo = demoAllowed ? AuthService.getStoredDemoSession() : null;
         if (demo) {
           setUser({
@@ -157,40 +177,131 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     if (auth.currentUser) {
       try {
         const userProfile = await AuthService.getUserProfile(auth.currentUser.uid);
-        setProfile(userProfile);
+        if (isMountedRef.current) {
+          setProfile(userProfile);
+        }
       } catch (error) {
         console.error('[AuthContext] Error refreshing user profile:', error);
       }
     } else if (demoAllowed) {
       const demo = AuthService.getStoredDemoSession();
-      if (demo) {
-        setProfile(demo.profile);
-      } else {
-        setProfile(null);
+      if (isMountedRef.current) {
+        setProfile(demo ? demo.profile : null);
       }
-    } else {
+    } else if (isMountedRef.current) {
       setProfile(null);
     }
   }, [demoAllowed]);
+
+  const refreshVerificationStatus = useCallback(async (): Promise<boolean> => {
+    if (!auth.currentUser) {
+      if (isMountedRef.current) {
+        setEmailVerifiedState(false);
+      }
+      return false;
+    }
+
+    if (refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
+    }
+
+    const run = (async () => {
+      if (isMountedRef.current) {
+        setCheckingVerification(true);
+      }
+      try {
+        const status = await AuthService.refreshVerificationStatus();
+        if (isMountedRef.current) {
+          setEmailVerifiedState(status.emailVerified);
+          if (auth.currentUser) {
+            setUser(auth.currentUser);
+          }
+        }
+        if (status.emailVerified && auth.currentUser) {
+          const userProfile = await AuthService.getUserProfile(auth.currentUser.uid);
+          if (isMountedRef.current && userProfile) {
+            setProfile(userProfile);
+          }
+        }
+        return status.emailVerified;
+      } catch (error) {
+        console.warn('[AuthContext] Error refreshing email verification status:', error);
+        return Boolean(auth.currentUser?.emailVerified);
+      } finally {
+        if (isMountedRef.current) {
+          setCheckingVerification(false);
+        }
+        refreshInFlightRef.current = null;
+      }
+    })();
+
+    refreshInFlightRef.current = run;
+    return run;
+  }, []);
+
+  const resendVerificationEmail = useCallback(async (): Promise<VerificationEmailOutcome> => {
+    try {
+      const outcome = await AuthService.verifyEmail();
+      if (outcome.status === 'already_verified' && isMountedRef.current) {
+        setEmailVerifiedState(true);
+        if (auth.currentUser) {
+          setUser(auth.currentUser);
+        }
+        await refreshProfile();
+      }
+      return outcome;
+    } catch (err: unknown) {
+      const mapped = mapEmailVerificationError(err);
+      return {
+        status: 'failed',
+        code: mapped.code,
+        message: mapped.message,
+      };
+    }
+  }, [refreshProfile]);
+
+  const isPrototype = Boolean(demoAllowed && user && String(user.uid || '').startsWith('demo-'));
+  const isRealAuthenticated = Boolean(user && !isPrototype);
+  const emailVerified = Boolean(isRealAuthenticated && emailVerifiedState);
+
+  // Throttled re-check when an unverified Firebase user returns to the browser tab after clicking the link
+  useEffect(() => {
+    if (!isRealAuthenticated || emailVerifiedState) return;
+
+    const maybeRecheck = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAutoCheckAtRef.current < 5000) return;
+      lastAutoCheckAtRef.current = now;
+      void refreshVerificationStatus();
+    };
+
+    window.addEventListener('focus', maybeRecheck);
+    document.addEventListener('visibilitychange', maybeRecheck);
+    return () => {
+      window.removeEventListener('focus', maybeRecheck);
+      document.removeEventListener('visibilitychange', maybeRecheck);
+    };
+  }, [isRealAuthenticated, emailVerifiedState, refreshVerificationStatus]);
 
   const handleSignOut = async () => {
     await AuthService.signOut();
     setUser(null);
     setProfile(null);
+    setEmailVerifiedState(false);
   };
 
   const handleSignInDemo = async (
-    role: UserRole = 'customer', 
-    fullName?: string, 
+    role: UserRole = 'customer',
+    fullName?: string,
     email?: string
   ): Promise<UserProfile> => {
     const result = AuthService.signInDemo(role, fullName, email);
     setUser(result.user);
     setProfile(result.profile);
+    setEmailVerifiedState(false);
     return result.profile;
   };
-
-  const isPrototype = Boolean(demoAllowed && user && String(user.uid || '').startsWith('demo-'));
 
   const value: AuthContextType = {
     user,
@@ -198,7 +309,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     loading,
     isAuthenticated: !!user,
     isPrototypeSession: isPrototype,
+    emailVerified,
+    checkingVerification,
     refreshProfile,
+    refreshVerificationStatus,
+    resendVerificationEmail,
     signOut: handleSignOut,
     signInDemo: handleSignInDemo,
   };

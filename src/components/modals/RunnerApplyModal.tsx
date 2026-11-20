@@ -37,6 +37,7 @@ import { VerificationService, RunnerVerificationStatus } from '../../services/ve
 import { RunnerVerificationStatusCard } from '../runner/RunnerVerificationStatusCard';
 import { TumaDraftStorage } from '../../data/tumaDraftStorage';
 import { useAuth } from '../../context/AuthContext';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 interface RunnerApplyModalProps {
   isOpen: boolean;
@@ -99,7 +100,7 @@ const AVAILABILITY_OPTIONS: RunnerAvailabilityOption[] = [
 ];
 
 export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: RunnerApplyModalProps) {
-  const { user, profile, isAuthenticated, isPrototypeSession, signOut } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, emailVerified, signOut } = useAuth();
   // Flow State: 0 = Intro, 1 = Personal Details, 2 = Runner Profile, 3 = Safety & Verification, 4 = Review, 5 = Success
   const [currentStep, setCurrentStep] = useState<0 | 1 | 2 | 3 | 4 | 5>(0);
   const [validationError, setValidationError] = useState<string>('');
@@ -138,7 +139,12 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
   const awaitingRunnerAuthRef = useRef(false);
   const draftHydratedRef = useRef(false);
 
-  const canSubmitApplication = isAuthenticated && !isPrototypeSession && profile?.role === 'runner';
+  const requiresEmailVerification = Boolean(
+    isAuthenticated && !isPrototypeSession && profile?.role === 'runner' && !emailVerified
+  );
+  const canSubmitApplication = Boolean(
+    isAuthenticated && !isPrototypeSession && emailVerified && profile?.role === 'runner'
+  );
   const hasRoleMismatch = isAuthenticated && !isPrototypeSession && Boolean(profile?.role) && profile?.role !== 'runner';
 
   // Restore saved draft when modal opens
@@ -320,6 +326,10 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
   };
 
   const handleSubmitFinalApplication = async () => {
+    if (!canSubmitApplication) {
+      setSubmissionError('Please verify your runner account email address before submitting your application.');
+      return;
+    }
     setIsSubmitting(true);
     setSubmissionError('');
     try {
@@ -365,6 +375,10 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
   };
 
   const handleStartIdentityVerification = async () => {
+    if (!canSubmitApplication) {
+      setVerificationError('Please verify your email address before starting identity verification.');
+      return;
+    }
     setIsStartingVerification(true);
     setVerificationError('');
     try {
@@ -568,6 +582,17 @@ export function RunnerApplyModal({ isOpen, onClose, onRequestRunnerSignIn }: Run
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   )
+                ) : requiresEmailVerification ? (
+                  <EmailVerificationRequiredCard
+                    title="Verify your runner email to continue"
+                    description="Runners must verify their email address before submitting an application or starting Didit identity verification."
+                    onVerified={() => {
+                      const draft = TumaDraftStorage.getRunnerApplicationDraft();
+                      if (draft && draft.step >= 1 && draft.step <= 4) {
+                        setCurrentStep(draft.step);
+                      }
+                    }}
+                  />
                 ) : hasRoleMismatch ? (
                   <div className="space-y-3">
                     <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3.5 space-y-1">

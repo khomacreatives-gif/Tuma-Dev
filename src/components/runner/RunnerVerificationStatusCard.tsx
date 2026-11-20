@@ -42,10 +42,10 @@ export function RunnerVerificationStatusCard({
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { refreshProfile } = useAuth();
+  const { refreshProfile, emailVerified } = useAuth();
 
   useEffect(() => {
-    if (!profile || profile.role !== 'runner' || isPrototypeSession) return;
+    if (!profile || profile.role !== 'runner' || isPrototypeSession || !emailVerified) return;
 
     let cancelled = false;
     const loadStatus = () => {
@@ -76,7 +76,7 @@ export function RunnerVerificationStatusCard({
       cancelled = true;
       window.removeEventListener('focus', loadStatus);
     };
-  }, [profile?.uid, profile?.role, isPrototypeSession, refreshProfile]);
+  }, [profile?.uid, profile?.role, isPrototypeSession, emailVerified, refreshProfile]);
 
   if (!profile || profile.role !== 'runner') return null;
 
@@ -87,6 +87,10 @@ export function RunnerVerificationStatusCard({
   const applicationStatus = status?.applicationStatus || null;
 
   const startVerification = async () => {
+    if (!emailVerified) {
+      setError('Verify your email address before starting identity verification.');
+      return;
+    }
     setStarting(true);
     setError(null);
     try {

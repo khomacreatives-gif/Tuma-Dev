@@ -62,6 +62,7 @@ import { RunnerVerificationStatusCard } from '../runner/RunnerVerificationStatus
 import { ConnectionStatusBanner } from '../common/ConnectionStatusBanner';
 import { TumaDraftStorage } from '../../data/tumaDraftStorage';
 import { canAccessRunnerDispatchPortal } from '../../lib/workspaceAccess';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 interface RunnerPortalModalProps {
   isOpen: boolean;
@@ -120,21 +121,28 @@ export function RunnerPortalModal({
   }, []);
 
   // Auth & Mode Detection
-  const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
 
+  const isEligibleProductionRunner = canAccessRunnerDispatchPortal({
+    user,
+    profile,
+    isAuthenticated,
+    isPrototypeSession,
+    emailVerified,
+  });
   const isProductionRunner = Boolean(
     isAuthenticated &&
     !isPrototypeSession &&
+    emailVerified &&
     user?.uid &&
     !user.uid.startsWith('demo-') &&
     profile?.role === 'runner'
   );
-  const isEligibleProductionRunner = Boolean(
-    isProductionRunner &&
-    profile?.accountStatus === 'active' &&
-    profile.contactVerificationStatus === 'verified' &&
-    profile.identityVerificationStatus === 'approved' &&
-    profile.operationalApprovalStatus === 'approved'
+  const requiresEmailVerification = Boolean(
+    isAuthenticated &&
+    !isPrototypeSession &&
+    profile?.role === 'runner' &&
+    !emailVerified
   );
 
   const runnerCityHub = (profile?.cityHub as MalawiCity) || null;
@@ -284,7 +292,7 @@ export function RunnerPortalModal({
 
   if (!isOpen) return null;
 
-  if (!canAccessRunnerDispatchPortal({ isAuthenticated, isPrototypeSession, profile })) {
+  if (!isEligibleProductionRunner) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
         <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
@@ -302,35 +310,45 @@ export function RunnerPortalModal({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <h3 className="text-lg font-extrabold text-slate-900 font-heading">
-            Verified Runner Account Required
-          </h3>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            {profile?.role === 'runner'
-              ? 'Live dispatch and errand claiming unlock only after your runner account is active, Didit identity verification is approved, and TUMA Operations approves your onboarding.'
-              : 'Live runner dispatch is strictly restricted to verified and approved TUMA Runner accounts.'}
-          </p>
-          <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-            {onOpenApplyModal && (!profile || profile.role === 'runner') && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenApplyModal();
-                }}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
-              >
-                Open Runner Onboarding
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 py-2.5 px-4 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
+          {requiresEmailVerification ? (
+            <EmailVerificationRequiredCard
+              title="Verify your email to access Live Dispatch"
+              description="Runners must confirm their email address before viewing or claiming errands."
+              onSignOut={onClose}
+            />
+          ) : (
+            <>
+              <h3 className="text-lg font-extrabold text-slate-900 font-heading">
+                Verified Runner Account Required
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {profile?.role === 'runner'
+                  ? 'Live dispatch and errand claiming unlock only after your email is verified, your runner account is active, Didit identity verification is approved, and TUMA Operations approves your onboarding.'
+                  : 'Live runner dispatch is strictly restricted to verified and approved TUMA Runner accounts.'}
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                {onOpenApplyModal && (!profile || profile.role === 'runner') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenApplyModal();
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Open Runner Onboarding
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="flex-1 py-2.5 px-4 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
     );

@@ -1,85 +1,105 @@
 /**
  * TUMA "Ask Tuma" AI Assistant Widget
- * Floats on pages, recognizes user roles, answers system questions, and escalates to admins with direct routing to /login_admin.
+ * Floats on pages, recognizes user roles, queries the server-side Gemini endpoint (/api/ask-tuma),
+ * and escalates to Operations via Firestore support_tickets.
  */
 
 import React, { useState } from 'react';
-import { MessageSquare, X, Send, Bot, User, ShieldAlert, CheckCircle2, ArrowRight } from 'lucide-react';
+import { X, Send, Bot, AlertCircle, CheckCircle2, ArrowRight, Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
 import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
-
-interface Message {
-  id: string;
-  sender: 'ai' | 'user' | 'admin';
-  text: string;
-  time: string;
-  actionLink?: { label: string; url: string };
-}
+import {
+  AskTumaChatMessage,
+  AskTumaRole,
+  AskTumaServiceError,
+  escalateAskTumaConversation,
+  sendAskTumaMessage,
+} from '../../services/askTuma.service';
 
 export function AskTumaAssistant() {
-  const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([
+  const [messages, setMessages] = useState<AskTumaChatMessage[]>([
     {
       id: 'm-1',
       sender: 'ai',
-      text: 'Moni! I am Ask Tuma, your intelligent assistant. How can I help you with errands, runner verification, or pricing across Malawi today?',
+      text: 'Moni! I am Ask Tuma, your TUMA help assistant. How can I help you with errands, runner verification, or pricing across Malawi today?',
       time: 'Just now',
     },
   ]);
   const [inputText, setInputText] = useState('');
-  const [isEscalated, setIsEscalated] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isEscalating, setIsEscalating] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [escalationSuccess, setEscalationSuccess] = useState(false);
 
-  const userRole = profile?.role || (isAuthenticated ? 'customer' : 'visitor');
-  const roleBadgeLabel = userRole === 'runner' ? 'Runner' : userRole === 'customer' ? 'Customer' : 'Visitor';
   const isAdminUser =
     isAuthenticated && !isPrototypeSession && isActiveOpsAdminProfile(profile);
+  const userRole: AskTumaRole = isAdminUser
+    ? 'admin'
+    : profile?.role === 'runner'
+      ? 'runner'
+      : isAuthenticated
+        ? 'customer'
+        : 'visitor';
+  const roleBadgeLabel =
+    userRole === 'admin'
+      ? 'Admin'
+      : userRole === 'runner'
+        ? 'Runner'
+        : userRole === 'customer'
+          ? 'Customer'
+          : 'Visitor';
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim()) return;
+    const trimmed = inputText.trim();
+    if (!trimmed || isLoading) return;
 
-    const userMsg: Message = {
+    setErrorMessage(null);
+    const userMsg: AskTumaChatMessage = {
       id: `msg-${Date.now()}`,
       sender: 'user',
-      text: inputText.trim(),
+      text: trimmed,
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
-    const updatedMessages = [...messages, userMsg];
-    setMessages(updatedMessages);
-    const query = inputText.trim().toLowerCase();
+    const priorHistory = messages;
+    setMessages((prev) => [...prev, userMsg]);
     setInputText('');
+    setIsLoading(true);
 
-    setTimeout(() => {
-      let aiReply = 'TUMA connects you with vetted runners across Lilongwe, Blantyre, Zomba, and Mzuzu. You can request a runner starting from K5,000 for shopping, documents, or deliveries!';
+    try {
+      const result = await sendAskTumaMessage({
+        message: trimmed,
+        history: priorHistory,
+        userRole,
+      });
 
-      if (query.includes('price') || query.includes('cost') || query.includes('fee')) {
-        aiReply = 'TUMA pricing starts from K5,000 (minimum base service fee) depending on the errand category. All fees are clearly displayed in Malawian Kwacha (MWK) before you confirm.';
-      } else if (query.includes('runner') || query.includes('apply') || query.includes('verify')) {
-        aiReply = 'To become a runner, tap "Become a Runner" on the homepage, complete your registration, submit your National ID for Didit verification, and wait for Operations approval.';
-      } else if (query.includes('pin') || query.includes('handover') || query.includes('delivery')) {
-        aiReply = 'Packages are secured with a 4-digit handover PIN. Your runner will only release the package when you provide this PIN upon physical delivery.';
-      } else if (query.includes('pay') || query.includes('wallet') || query.includes('paychangu')) {
-        aiReply = 'TUMA supports secure digital wallet top-ups and PayChangu payments. Funds are kept in escrow until tasks are completed.';
-      }
-
-      setMessages([
-        ...updatedMessages,
+      setMessages((prev) => [
+        ...prev,
         {
           id: `msg-${Date.now() + 1}`,
           sender: 'ai',
-          text: aiReply,
+          text: result.reply,
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
-    }, 600);
+    } catch (err) {
+      const friendly =
+        err instanceof AskTumaServiceError
+          ? err.message
+          : 'Ask Tuma is currently unavailable. Please try again or escalate to TUMA Operations.';
+      setErrorMessage(friendly);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleEscalateToAdmin = async () => {
+    if (isEscalating) return;
+    setErrorMessage(null);
+
     if (!isAuthenticated || isPrototypeSession || !user?.uid) {
       setMessages((prev) => [
         ...prev,
@@ -93,21 +113,31 @@ export function AskTumaAssistant() {
       return;
     }
 
-    setIsEscalated(true);
-    try {
-      const chatTranscript = messages.map((m) => `${m.sender.toUpperCase()}: ${m.text}`).join('\n');
+    if (!isAdminUser && !emailVerified) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg-${Date.now()}`,
+          sender: 'ai',
+          text: 'Please verify your email address in your account dialog before logging a support ticket, or email support@tumamw.com directly.',
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+      return;
+    }
 
-      await addDoc(collection(db, 'support_tickets'), {
-        createdBy: user.uid,
-        userId: user.uid,
+    setIsEscalating(true);
+    try {
+      await escalateAskTumaConversation({
+        isAuthenticated,
+        isPrototypeSession,
+        emailVerified,
+        user,
         userRole,
-        userEmail: user.email || '',
-        chatHistory: chatTranscript,
-        status: 'pending_admin_review',
-        createdAt: serverTimestamp(),
+        messages,
       });
 
-      const escalationReply: Message = {
+      const escalationReply: AskTumaChatMessage = {
         id: `msg-${Date.now()}`,
         sender: 'ai',
         text: 'Your support ticket has been logged for TUMA Operations review. You can also reach support@tumamw.com directly.',
@@ -126,7 +156,13 @@ export function AskTumaAssistant() {
       setEscalationSuccess(true);
       setTimeout(() => setEscalationSuccess(false), 5000);
     } catch (err) {
-      console.error('[AskTumaAssistant] Escalation error:', err);
+      const friendly =
+        err instanceof AskTumaServiceError
+          ? err.message
+          : 'We could not submit your support ticket right now. Please try again or email support@tumamw.com.';
+      setErrorMessage(friendly);
+    } finally {
+      setIsEscalating(false);
     }
   };
 
@@ -144,7 +180,7 @@ export function AskTumaAssistant() {
             <span className="absolute -top-1 -right-1 h-3 w-3 rounded-full bg-emerald-400 border-2 border-emerald-800 animate-ping" />
           </div>
           <div className="text-left">
-            <div className="text-xs font-black tracking-wide leading-tight">Ask Tuma 🤖</div>
+            <div className="text-xs font-black tracking-wide leading-tight">Ask Tuma</div>
             <div className="text-[10px] text-emerald-200 font-medium">AI Assistant & Help</div>
           </div>
         </button>
@@ -191,7 +227,7 @@ export function AskTumaAssistant() {
                       : 'bg-white text-slate-800 border border-slate-200/80 shadow-xs rounded-bl-xs'
                   }`}
                 >
-                  <p className="leading-relaxed">{m.text}</p>
+                  <p className="leading-relaxed whitespace-pre-line">{m.text}</p>
                   {m.actionLink && (
                     <a
                       href={m.actionLink.url}
@@ -211,13 +247,30 @@ export function AskTumaAssistant() {
                 </div>
               </div>
             ))}
+
+            {isLoading && (
+              <div className="flex justify-start">
+                <div className="max-w-[82%] rounded-2xl rounded-bl-xs p-3 bg-white text-slate-600 border border-slate-200/80 shadow-xs flex items-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-700" />
+                  <span>Ask Tuma is thinking...</span>
+                </div>
+              </div>
+            )}
           </div>
+
+          {/* Error Notice */}
+          {errorMessage && (
+            <div role="alert" className="mx-4 mt-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900 font-semibold flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
 
           {/* Escalation Success Notice */}
           {escalationSuccess && (
-            <div role="alert" className="mx-4 mb-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-bold flex items-center gap-2">
+            <div role="alert" className="mx-4 mt-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-bold flex items-center gap-2">
               <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-              <span>Issue escalated! Check support@tumamw.com or /login_admin</span>
+              <span>Support ticket logged for TUMA Operations review. Email support@tumamw.com if urgent.</span>
             </div>
           )}
 
@@ -228,9 +281,10 @@ export function AskTumaAssistant() {
               <button
                 type="button"
                 onClick={handleEscalateToAdmin}
-                className="text-emerald-700 hover:text-emerald-900 font-bold underline cursor-pointer"
+                disabled={isEscalating}
+                className="text-emerald-700 hover:text-emerald-900 disabled:opacity-50 font-bold underline cursor-pointer"
               >
-                Escalate to Operations Admin
+                {isEscalating ? 'Logging ticket...' : 'Escalate to Operations Admin'}
               </button>
             </div>
 
@@ -239,12 +293,14 @@ export function AskTumaAssistant() {
                 type="text"
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
+                disabled={isLoading}
+                maxLength={1500}
                 placeholder="Ask about pricing, runners, or tasks..."
-                className="flex-1 rounded-2xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none"
+                className="flex-1 rounded-2xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none disabled:opacity-60"
               />
               <button
                 type="submit"
-                disabled={!inputText.trim()}
+                disabled={!inputText.trim() || isLoading}
                 className="p-2.5 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white shadow-sm cursor-pointer transition-colors"
                 aria-label="Send message"
               >

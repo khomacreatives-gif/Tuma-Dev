@@ -23,9 +23,83 @@ export interface StoredAuthSession {
   profile: UserProfile;
 }
 
+export type EmailVerificationSendStatus = 'sent' | 'already_verified' | 'failed';
+
+export interface VerificationEmailOutcome {
+  status: EmailVerificationSendStatus;
+  message: string;
+  code?: string;
+}
+
+export interface RegistrationResult {
+  profile: UserProfile;
+  emailVerification: VerificationEmailOutcome;
+}
+
 const STORAGE_KEY = 'tuma_auth_session';
 
+export function mapEmailVerificationError(err: unknown): { code?: string; message: string } {
+  const code = typeof (err as { code?: unknown })?.code === 'string'
+    ? String((err as { code?: string }).code)
+    : undefined;
+
+  switch (code) {
+    case 'auth/too-many-requests':
+      return {
+        code,
+        message: 'Too many verification email requests. Please wait a few minutes and check your inbox or spam folder before trying again.',
+      };
+    case 'auth/network-request-failed':
+      return {
+        code,
+        message: 'Network error while sending the verification email. Check your internet connection and retry.',
+      };
+    case 'auth/user-token-expired':
+    case 'auth/invalid-user-token':
+    case 'auth/requires-recent-login':
+      return {
+        code,
+        message: 'Your sign-in session needs to be refreshed. Please sign out and sign in again to resend the verification email.',
+      };
+    case 'auth/operation-not-allowed':
+      return {
+        code,
+        message: 'Email verification is not enabled in Firebase Authentication for this project.',
+      };
+    case 'auth/missing-email':
+    case 'auth/invalid-email':
+      return {
+        code,
+        message: 'Your account does not have a valid email address for verification.',
+      };
+    default: {
+      const rawMessage = err instanceof Error ? err.message : '';
+      return {
+        code,
+        message: rawMessage || 'Could not send verification email right now. Please try resending in a moment.',
+      };
+    }
+  }
+}
+
 export class AuthService {
+  /**
+   * Attempt to send verification email without throwing, returning an explicit outcome
+   * so post-registration UI can inform the user transparently on both success and failure.
+   */
+  public static async attemptVerificationEmail(user?: FirebaseUser | null): Promise<VerificationEmailOutcome> {
+    try {
+      return await this.verifyEmail(user || undefined);
+    } catch (err: unknown) {
+      const mapped = mapEmailVerificationError(err);
+      return {
+        status: 'failed',
+        code: mapped.code,
+        message: mapped.message,
+      };
+    }
+  }
+
   /**
    * Register a new Customer via Firebase Auth & Firestore
    */
@@ -36,16 +110,9 @@ export class AuthService {
     phoneNumber?: string;
     cityHub?: string;
     preferredArea?: string;
-  }): Promise<UserProfile> {
+  }): Promise<RegistrationResult> {
     const cred = await createUserWithEmailAndPassword(auth, data.email, data.password);
     const user = cred.user;
-
-    // Send email verification if available
-    try {
-      await fbSendEmailVerification(user);
-    } catch {
-      // ignore if unconfigured or rate-limited
-    }
 
     const profile: UserProfile = {
       uid: user.uid,
@@ -54,7 +121,7 @@ export class AuthService {
       email: data.email,
       phoneNumber: data.phoneNumber || '',
       accountStatus: 'active',
-      emailVerified: user.emailVerified,
+      emailVerified: Boolean(user.emailVerified),
       cityHub: data.cityHub || 'Lilongwe',
       preferredArea: data.preferredArea || '',
       language: 'English',
@@ -62,10 +129,13 @@ export class AuthService {
       updatedAt: serverTimestamp(),
     };
 
+    // Persist profile before verification email attempt so transient mail delivery errors
+    // never leave an orphan Auth user without a Firestore profile.
     const userRef = doc(db, 'users', user.uid);
     await setDoc(userRef, profile);
 
-    return profile;
+    const emailVerification = await this.attemptVerificationEmail(user);
+    return { profile, emailVerification };
   }
 
   /**
@@ -76,15 +146,9 @@ export class AuthService {
     password: string;
     fullName: string;
     phoneNumber?: string;
-  }): Promise<UserProfile> {
+  }): Promise<RegistrationResult> {
     const cred = await createUserWithEmailAndPassword(auth, data.email, data.password);
     const user = cred.user;
-
-    try {
-      await fbSendEmailVerification(user);
-    } catch {
-      // ignore
-    }
 
     const profile: UserProfile = {
       uid: user.uid,
@@ -96,7 +160,7 @@ export class AuthService {
       contactVerificationStatus: 'pending',
       identityVerificationStatus: 'not_started',
       operationalApprovalStatus: 'pending',
-      emailVerified: user.emailVerified,
+      emailVerified: Boolean(user.emailVerified),
       cityHub: 'Lilongwe',
       preferredArea: '',
       language: 'English',
@@ -107,7 +171,8 @@ export class AuthService {
     const userRef = doc(db, 'users', user.uid);
     await setDoc(userRef, profile);
 
-    return profile;
+    const emailVerification = await this.attemptVerificationEmail(user);
+    return { profile, emailVerification };
   }
 
   /**
@@ -129,7 +194,7 @@ export class AuthService {
         email: user.email || email,
         phoneNumber: '',
         accountStatus: 'active',
-        emailVerified: user.emailVerified,
+        emailVerified: Boolean(user.emailVerified),
         cityHub: 'Lilongwe',
         preferredArea: '',
         language: 'English',
@@ -169,7 +234,7 @@ export class AuthService {
           identityVerificationStatus: 'not_started' as const,
           operationalApprovalStatus: 'pending' as const,
         } : {}),
-        emailVerified: user.emailVerified,
+        emailVerified: Boolean(user.emailVerified),
         cityHub: 'Lilongwe',
         preferredArea: '',
         language: 'English',
@@ -310,13 +375,70 @@ export class AuthService {
   }
 
   /**
-   * Resend Email Verification
+   * Resend Email Verification (Reloads user first, throws mapped error on failure)
    */
-  public static async verifyEmail(user?: FirebaseUser): Promise<void> {
+  public static async verifyEmail(user?: FirebaseUser): Promise<VerificationEmailOutcome> {
     const target = user || auth.currentUser;
-    if (target) {
-      await fbSendEmailVerification(target);
+    if (!target) {
+      throw Object.assign(
+        new Error('You must be signed in to send a verification email.'),
+        { code: 'auth/no-current-user' }
+      );
     }
+
+    try {
+      if (typeof target.reload === 'function') {
+        await target.reload();
+      }
+      const refreshedTarget = (auth.currentUser && auth.currentUser.uid === target.uid)
+        ? auth.currentUser
+        : target;
+
+      if (refreshedTarget.emailVerified) {
+        if (typeof refreshedTarget.getIdToken === 'function') {
+          await refreshedTarget.getIdToken(true);
+        }
+        return {
+          status: 'already_verified',
+          message: 'Your email address is already verified.',
+        };
+      }
+
+      await fbSendEmailVerification(refreshedTarget);
+      return {
+        status: 'sent',
+        message: `Verification email sent to ${refreshedTarget.email || 'your email address'}. Please check your inbox and spam folder.`,
+      };
+    } catch (err: unknown) {
+      const mapped = mapEmailVerificationError(err);
+      throw Object.assign(new Error(mapped.message), { code: mapped.code });
+    }
+  }
+
+  /**
+   * Reload Firebase Auth user and force-refresh the Firebase ID token when verified
+   * so Firestore rules and backend endpoints receive updated `email_verified` claims.
+   */
+  public static async refreshVerificationStatus(): Promise<{ emailVerified: boolean; email: string | null }> {
+    const current = auth.currentUser;
+    if (!current) {
+      return { emailVerified: false, email: null };
+    }
+
+    if (typeof current.reload === 'function') {
+      await current.reload();
+    }
+
+    const latest = auth.currentUser || current;
+    const emailVerified = Boolean(latest.emailVerified);
+    if (emailVerified && typeof latest.getIdToken === 'function') {
+      await latest.getIdToken(true);
+    }
+
+    return {
+      emailVerified,
+      email: latest.email || null,
+    };
   }
 
   /**

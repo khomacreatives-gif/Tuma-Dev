@@ -85,7 +85,7 @@ type PostAuthTarget =
   | null;
 
 function AppContent() {
-  const { user, profile, loading, isAuthenticated, isPrototypeSession } = useAuth();
+  const { user, profile, loading, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
 
   const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
   const [isHireModalOpen, setIsHireModalOpen] = useState(false);
@@ -128,9 +128,13 @@ function AppContent() {
   useEffect(() => {
     if (typeof window === 'undefined' || loading || initialRouteHandled) return;
     const path = window.location.pathname;
+    const accessParams = { user, profile, isAuthenticated, isPrototypeSession, emailVerified };
     if (path === '/customer') {
       setInitialRouteHandled(true);
-      if (canAccessCustomerWorkspace({ user, profile, isAuthenticated, isPrototypeSession })) {
+      if (
+        canAccessCustomerWorkspace(accessParams) ||
+        (isAuthenticated && !isPrototypeSession && profile?.role === 'customer' && !emailVerified)
+      ) {
         setActivePortalModal('customer');
       } else if (!isAuthenticated) {
         setAuthModalMode('login');
@@ -140,7 +144,10 @@ function AppContent() {
       }
     } else if (path === '/runner') {
       setInitialRouteHandled(true);
-      if (canAccessRunnerWorkspace({ user, profile, isAuthenticated, isPrototypeSession })) {
+      if (
+        canAccessRunnerWorkspace(accessParams) ||
+        (isAuthenticated && !isPrototypeSession && profile?.role === 'runner' && !emailVerified)
+      ) {
         setIsRunnerWorkspaceOpen(true);
       } else if (!isAuthenticated) {
         setAuthModalMode('login');
@@ -151,7 +158,7 @@ function AppContent() {
     } else {
       setInitialRouteHandled(true);
     }
-  }, [loading, initialRouteHandled, user, profile, isAuthenticated, isPrototypeSession]);
+  }, [loading, initialRouteHandled, user, profile, isAuthenticated, isPrototypeSession, emailVerified]);
 
   if (isAdminRoute) {
     return (
@@ -200,12 +207,15 @@ function AppContent() {
   };
 
   const handleOpenRunnerWorkspace = () => {
-    const accessParams = { user, profile, isAuthenticated, isPrototypeSession };
+    const accessParams = { user, profile, isAuthenticated, isPrototypeSession, emailVerified };
     if (!isAuthenticated || isPrototypeSession) {
       handleOpenAuthModal('login', 'runner', 'runner_workspace');
       return;
     }
-    if (canAccessRunnerWorkspace(accessParams)) {
+    if (
+      canAccessRunnerWorkspace(accessParams) ||
+      (profile?.role === 'runner' && !emailVerified)
+    ) {
       setIsRunnerWorkspaceOpen(true);
     } else {
       setIsWorkspaceChoiceOpen(true);
@@ -213,7 +223,7 @@ function AppContent() {
   };
 
   const handleOpenPortalModal = (portal: 'customer' | 'runner' | 'admin') => {
-    const accessParams = { user, profile, isAuthenticated, isPrototypeSession };
+    const accessParams = { user, profile, isAuthenticated, isPrototypeSession, emailVerified };
 
     if (portal === 'admin') {
       if (isActiveOpsAdminProfile(profile) && isAuthenticated && !isPrototypeSession) {
@@ -229,8 +239,11 @@ function AppContent() {
       if (canAccessRunnerDispatchPortal(accessParams)) {
         setRunnerPortalInitialTab('available');
         setActivePortalModal('runner');
-      } else if (canAccessRunnerWorkspace(accessParams)) {
-        // Pending or not-yet-approved runners land in their workspace / onboarding card, never live dispatch
+      } else if (
+        canAccessRunnerWorkspace(accessParams) ||
+        (isAuthenticated && !isPrototypeSession && profile?.role === 'runner' && !emailVerified)
+      ) {
+        // Pending, unverified, or not-yet-approved runners land in their workspace / verification gate, never live dispatch
         setIsRunnerWorkspaceOpen(true);
       } else {
         handleOpenAuthModal('login', 'runner', 'runner_workspace');
@@ -247,7 +260,7 @@ function AppContent() {
   };
 
   const handleOpenRunnerPortalFromWorkspace = (tab: 'available' | 'my_tasks' | 'updates' | 'earnings' = 'available') => {
-    const accessParams = { user, profile, isAuthenticated, isPrototypeSession };
+    const accessParams = { user, profile, isAuthenticated, isPrototypeSession, emailVerified };
     if (canAccessRunnerDispatchPortal(accessParams)) {
       setRunnerPortalInitialTab(tab);
       setActivePortalModal('runner');

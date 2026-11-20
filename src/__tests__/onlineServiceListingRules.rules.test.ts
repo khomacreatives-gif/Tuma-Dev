@@ -237,7 +237,7 @@ describe('TUMA Online Service Listing & Provider Approval Firestore Rules', () =
     });
 
     const unauthDb = testEnv.unauthenticatedContext().firestore();
-    const customerDb = testEnv.authenticatedContext(customerUid).firestore();
+    const customerDb = testEnv.authenticatedContext(customerUid, { email_verified: true }).firestore();
 
     // Public single-doc get for active approved listing with approved parent profile succeeds
     await assertSucceeds(getDoc(doc(unauthDb, 'online_service_listings', approvedListingId)));
@@ -297,9 +297,9 @@ describe('TUMA Online Service Listing & Provider Approval Firestore Rules', () =
       });
     });
 
-    const customerDb = testEnv.authenticatedContext(customerUid).firestore();
-    const approvedOwnerDb = testEnv.authenticatedContext(approvedProviderUid).firestore();
-    const suspendedOwnerDb = testEnv.authenticatedContext(suspendedProviderUid).firestore();
+    const customerDb = testEnv.authenticatedContext(customerUid, { email_verified: true }).firestore();
+    const approvedOwnerDb = testEnv.authenticatedContext(approvedProviderUid, { email_verified: true }).firestore();
+    const suspendedOwnerDb = testEnv.authenticatedContext(suspendedProviderUid, { email_verified: true }).firestore();
     const adminDb = testEnv.authenticatedContext(adminUid).firestore();
 
     await assertFails(getDoc(doc(customerDb, 'online_service_listings', pausedListingId)));
@@ -337,7 +337,7 @@ describe('TUMA Online Service Listing & Provider Approval Firestore Rules', () =
     await seedMarketplaceData();
 
     for (const badUid of [unapprovedUserUid, suspendedProviderUid, rejectedProviderUid, customerUid]) {
-      const badDb = testEnv.authenticatedContext(badUid).firestore();
+      const badDb = testEnv.authenticatedContext(badUid, { email_verified: true }).firestore();
       await assertFails(
         setDoc(doc(badDb, 'online_service_listings', `forged_${badUid}`), {
           id: `forged_${badUid}`,
@@ -363,7 +363,7 @@ describe('TUMA Online Service Listing & Provider Approval Firestore Rules', () =
     }
 
     // Approved provider cannot create listing on behalf of another provider
-    const approvedDb = testEnv.authenticatedContext(approvedProviderUid).firestore();
+    const approvedDb = testEnv.authenticatedContext(approvedProviderUid, { email_verified: true }).firestore();
     await assertFails(
       setDoc(doc(approvedDb, 'online_service_listings', 'impersonated_listing'), {
         id: 'impersonated_listing',
@@ -425,9 +425,9 @@ describe('TUMA Online Service Listing & Provider Approval Firestore Rules', () =
 
   it('prevents providers from modifying protected approval fields on applications, profiles, or listings while allowing legitimate owner & admin edits', async () => {
     await seedMarketplaceData();
-    const unapprovedDb = testEnv.authenticatedContext(unapprovedUserUid).firestore();
-    const approvedDb = testEnv.authenticatedContext(approvedProviderUid).firestore();
-    const suspendedDb = testEnv.authenticatedContext(suspendedProviderUid).firestore();
+    const unapprovedDb = testEnv.authenticatedContext(unapprovedUserUid, { email_verified: true }).firestore();
+    const approvedDb = testEnv.authenticatedContext(approvedProviderUid, { email_verified: true }).firestore();
+    const suspendedDb = testEnv.authenticatedContext(suspendedProviderUid, { email_verified: true }).firestore();
     const adminDb = testEnv.authenticatedContext(adminUid).firestore();
 
     // Applicant cannot self-approve application or alter adminNotes
@@ -498,8 +498,8 @@ describe('TUMA Online Service Listing & Provider Approval Firestore Rules', () =
   it('enforces epoch invalidation on direct get, owner update, and post-reapproval creation after suspension-then-reapproval', async () => {
     await seedMarketplaceData();
     const unauthDb = testEnv.unauthenticatedContext().firestore();
-    const customerDb = testEnv.authenticatedContext(customerUid).firestore();
-    const providerDb = testEnv.authenticatedContext(approvedProviderUid).firestore();
+    const customerDb = testEnv.authenticatedContext(customerUid, { email_verified: true }).firestore();
+    const providerDb = testEnv.authenticatedContext(approvedProviderUid, { email_verified: true }).firestore();
 
     // Simulate an escaped pre-suspension listing (v1, active/approved) and a suspended listing,
     // after approvedProviderUid underwent v2 suspension and v3 reapproval (minValidListingVersion: 3).

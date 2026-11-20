@@ -47,6 +47,7 @@ import { TaskFirestoreService, computePinHash } from '../../services/taskFiresto
 import { toCustomerTrackingTask } from '../../services/taskAdapters';
 import { RunnerProfileService } from '../../services/runnerProfile.service';
 import { RunnerProfileCard } from '../customer/RunnerProfileCard';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 interface CustomerTrackingModalProps {
   isOpen: boolean;
@@ -77,9 +78,12 @@ export function CustomerTrackingModal({
   onOpenHireModal,
   onOpenAuthModal,
 }: CustomerTrackingModalProps) {
-  const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
   const isProductionCustomer = Boolean(
-    isAuthenticated && !isPrototypeSession && user?.uid && profile?.role === 'customer'
+    isAuthenticated && !isPrototypeSession && emailVerified && user?.uid && profile?.role === 'customer'
+  );
+  const requiresEmailVerification = Boolean(
+    isAuthenticated && !isPrototypeSession && profile?.role === 'customer' && !emailVerified
   );
 
   const [activeCustomerTab, setActiveCustomerTab] = useState<'tracking' | 'updates'>('tracking');
@@ -711,7 +715,13 @@ export function CustomerTrackingModal({
           {/* Low-data / connection status banner */}
           <ConnectionStatusBanner />
 
-          {!isProductionCustomer ? (
+          {requiresEmailVerification ? (
+            <EmailVerificationRequiredCard
+              title="Verify your email to track errands"
+              description="Customers must verify their email address before viewing live errand updates, assigned runner profiles, or handover security PINs."
+              onSignOut={onClose}
+            />
+          ) : !isProductionCustomer ? (
             <div className="py-6 text-center space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
                 <ShieldCheck className="w-6 h-6" />

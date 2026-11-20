@@ -48,7 +48,7 @@ export function RunnerPreferencesModal({
   onClose,
   onPreferencesSaved,
 }: RunnerPreferencesModalProps) {
-  const { user, isAuthenticated, isPrototypeSession, refreshProfile } = useAuth();
+  const { user, isAuthenticated, isPrototypeSession, emailVerified, refreshProfile } = useAuth();
   const [preferences, setPreferences] = useState<RunnerPreferences>(() =>
     RunnerPreferencesRegistry.getPreferences()
   );
@@ -143,10 +143,14 @@ export function RunnerPreferencesModal({
   };
 
   const handleSave = async () => {
+    if (isAuthenticated && !isPrototypeSession && !emailVerified) {
+      setSaveError('Please verify your email address before saving runner availability preferences.');
+      return;
+    }
     setIsSaving(true);
     setSaveError('');
     try {
-      if (isAuthenticated && !isPrototypeSession && user) {
+      if (isAuthenticated && !isPrototypeSession && emailVerified && user) {
         await AuthService.updateUserProfile(user.uid, {
           cityHub: preferences.cityHub,
           transportMethod: preferences.transportType,

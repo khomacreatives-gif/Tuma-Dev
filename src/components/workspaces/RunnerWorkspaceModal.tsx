@@ -37,6 +37,7 @@ import { toRunnerDashboardTask } from '../../services/taskAdapters';
 import { RunnerPromoteModal } from '../modals/RunnerPromoteModal';
 import { getRunnerPromotionDisplayLabel } from '../../lib/runnerPromotion';
 import { canAccessRunnerWorkspace, isApprovedActiveRunner } from '../../lib/workspaceAccess';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 function getDefaultPublicDisplayName(fullName?: string): string {
   const [firstName, ...remainingNames] = fullName?.trim().split(/\s+/).filter(Boolean) || [];
@@ -84,14 +85,28 @@ export function RunnerWorkspaceModal({
   onOpenApplyModal,
   onOpenAuthModal,
 }: RunnerWorkspaceModalProps) {
-  const { user, profile: authProfile, isAuthenticated, isPrototypeSession, refreshProfile, signOut } = useAuth();
+  const {
+    user,
+    profile: authProfile,
+    isAuthenticated,
+    isPrototypeSession,
+    emailVerified,
+    refreshProfile,
+    signOut,
+  } = useAuth();
 
   const canAccessRunner = canAccessRunnerWorkspace({
     user,
     profile: authProfile,
     isAuthenticated,
     isPrototypeSession,
+    emailVerified,
   });
+  const requiresEmailVerification =
+    isAuthenticated &&
+    !isPrototypeSession &&
+    authProfile?.role === 'runner' &&
+    !emailVerified;
   const isApprovedRunner = isApprovedActiveRunner(authProfile) && canAccessRunner;
 
   const [activeSection, setActiveSection] = useState<'overview' | 'tasks' | 'earnings' | 'preferences'>('overview');
@@ -227,6 +242,38 @@ export function RunnerWorkspaceModal({
               </button>
             )}
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (requiresEmailVerification) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="runner-workspace-title"
+      >
+        <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 relative">
+          <div className="flex items-center justify-between">
+            <h3 id="runner-workspace-title" className="text-base font-extrabold text-slate-900 font-heading">
+              Runner Workspace Locked
+            </h3>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Runner Workspace"
+              className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <EmailVerificationRequiredCard
+            title="Verify your email to open Runner Workspace"
+            description="Runners must confirm their email address before submitting an application, starting Didit identity verification, managing availability, or claiming tasks."
+            onSignOut={onClose}
+          />
         </div>
       </div>
     );

@@ -105,6 +105,7 @@ vi.mock('@netlify-functions/utils/serverAuth.mjs', async (importOriginal) => {
 
 import paychanguInitHandler from '@netlify-functions/paychangu-init.js';
 import paychanguWebhookHandler from '@netlify-functions/paychangu-webhook.mjs';
+import { ServerAuthError } from '@netlify-functions/utils/serverAuth.mjs';
 
 function signWebhookBody(rawBody: string, secret: string): string {
   return crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
@@ -757,14 +758,19 @@ describe('PayChangu Init & Webhook Security Verification', () => {
       },
     });
 
-    const tamperedRes = await paychanguInitHandler({
-      httpMethod: 'POST',
-      headers: { Authorization: 'Bearer token' },
-      body: JSON.stringify({
-        paymentType: 'task_service_fee',
-        taskId: 'task-tampered',
-      }),
-    });
+    const tamperedRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token',
+        },
+        body: JSON.stringify({
+          paymentType: 'task_service_fee',
+          taskId: 'task-tampered',
+        }),
+      })
+    );
     expect(tamperedRes.status).toBe(400);
 
     // Valid task ignores client callback_url and strips evil return_url back to tumamw.com
@@ -803,17 +809,28 @@ describe('PayChangu Init & Webhook Security Verification', () => {
       })
     );
 
-    const okRes = await paychanguInitHandler({
-      httpMethod: 'POST',
-      headers: { Authorization: 'Bearer token' },
-      body: JSON.stringify({
-        paymentType: 'task_service_fee',
-        taskId: 'task-ok',
-        callback_url: 'https://attacker.example/steal-webhook',
-        return_url: 'https://attacker.example/phish',
-      }),
-    });
+    const okRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer token',
+        },
+        body: JSON.stringify({
+          paymentType: 'task_service_fee',
+          taskId: 'task-ok',
+          amount: 1,
+          callback_url: 'https://attacker.example/steal-webhook',
+          return_url: 'https://attacker.example/phish',
+        }),
+      })
+    );
     expect(okRes.status).toBe(200);
+    const okJson = await okRes.json();
+    expect(okJson.success).toBe(true);
+    expect(okJson.checkout_url).toBe('https://checkout.paychangu.com/ok');
+    expect(okJson.amountMWK).toBe(7500);
+    expect(sentPayload.amount).toBe(7500);
     expect(sentPayload.callback_url).toBe('https://tumamw.com/api/paychangu-webhook');
     expect(sentPayload.return_url).toBe('https://tumamw.com/customer?payment=returned');
   });
@@ -1163,5 +1180,505 @@ describe('PayChangu Init & Webhook Security Verification', () => {
     expect(runnerDoc?.promotedUntil).toBe('2026-07-20T00:00:00.000Z');
     expect(runnerDoc?.promotionRevocationReason).toBeUndefined();
     expect(activeStore.getCol('payment_intents').get(promoTxRef)?.status).toBe('verified');
+  });
+
+  it('rejects unsupported HTTP methods, empty/malformed/non-object JSON, v1-style event objects, and missing secret keys in paychangu-init', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (const method of ['GET', 'PUT', 'DELETE']) {
+      const methodRes = await paychanguInitHandler(
+        new Request('https://tumamw.com/api/paychangu-init', { method })
+      );
+      expect(methodRes.status).toBe(405);
+    }
+
+    // Rejects legacy v1 event objects instead of falling back to hybrid handling
+    const legacyV1Res = await paychanguInitHandler({
+      httpMethod: 'POST',
+      headers: { Authorization: 'Bearer token' },
+      body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-1' }),
+    } as unknown as Request);
+    expect(legacyV1Res.status).toBe(400);
+
+    // Missing secret key fails closed before calling PayChangu
+    delete process.env.PAYCHANGU_SECRET_KEY;
+    const noSecretRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-1' }),
+      })
+    );
+    expect(noSecretRes.status).toBe(500);
+
+    process.env.PAYCHANGU_SECRET_KEY = 'pc_sec_test_key';
+
+    // Empty body
+    const emptyRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        body: '',
+      })
+    );
+    expect(emptyRes.status).toBe(400);
+
+    // Malformed JSON
+    const malformedRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        body: '{invalid-json',
+      })
+    );
+    expect(malformedRes.status).toBe(400);
+
+    // Non-object JSON (array)
+    const arrayRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        body: '[]',
+      })
+    );
+    expect(arrayRes.status).toBe(400);
+
+    // Unsupported paymentType
+    const badTypeRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        body: JSON.stringify({ paymentType: 'wallet_drain' }),
+      })
+    );
+    expect(badTypeRes.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('initiates runner promotion checkouts via Fetch Request and enforces runner auth, eligibility, and plan validation', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const sent = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      expect(sent.amount).toBe(7500);
+      expect(sent.currency).toBe('MWK');
+      expect(sent.callback_url).toBe('https://tumamw.com/api/paychangu-webhook');
+      expect(sent.return_url).toBe('https://tumamw.com/runner?payment=returned');
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          data: { checkout_url: 'https://checkout.paychangu.com/promo-weekly' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Unapproved runner is blocked (403) and no PayChangu call is made
+    mockVerifyFirebaseToken.mockResolvedValue({
+      uid: 'runner-unapproved',
+      email: 'runner@tumamw.com',
+      role: 'runner',
+      accountStatus: 'active',
+    });
+    activeStore.getCol('users').set('runner-unapproved', {
+      uid: 'runner-unapproved',
+      role: 'runner',
+      accountStatus: 'active',
+      contactVerificationStatus: 'verified',
+      identityVerificationStatus: 'pending',
+      operationalApprovalStatus: 'pending',
+    });
+
+    const unapprovedRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token' },
+        body: JSON.stringify({
+          paymentType: 'runner_promotion',
+          planKey: 'weekly',
+        }),
+      })
+    );
+    expect(unapprovedRes.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Approved runner with invalid planKey is rejected (400)
+    mockVerifyFirebaseToken.mockResolvedValue({
+      uid: 'runner-approved',
+      email: 'approved-runner@tumamw.com',
+      role: 'runner',
+      accountStatus: 'active',
+    });
+    activeStore.getCol('users').set('runner-approved', {
+      uid: 'runner-approved',
+      role: 'runner',
+      accountStatus: 'active',
+      fullName: 'Kondwani Banda',
+      email: 'approved-runner@tumamw.com',
+      contactVerificationStatus: 'verified',
+      identityVerificationStatus: 'approved',
+      operationalApprovalStatus: 'approved',
+    });
+
+    const badPlanRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token' },
+        body: JSON.stringify({
+          paymentType: 'runner_promotion',
+          planKey: 'enterprise_free',
+        }),
+      })
+    );
+    expect(badPlanRes.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Valid approved runner promotion checkout succeeds (200) and records pending intent
+    const validPromoRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token' },
+        body: JSON.stringify({
+          paymentType: 'runner_promotion',
+          planKey: 'weekly',
+          amount: 1,
+          callback_url: 'https://evil.example/cb',
+          return_url: 'https://evil.example/return',
+        }),
+      })
+    );
+    expect(validPromoRes.status).toBe(200);
+    const promoJson = await validPromoRes.json();
+    expect(promoJson.success).toBe(true);
+    expect(promoJson.checkout_url).toBe('https://checkout.paychangu.com/promo-weekly');
+    expect(promoJson.amountMWK).toBe(7500);
+    expect(String(promoJson.tx_ref)).toMatch(/^TUMA-PROMO-runner-approved-/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const savedIntent = activeStore.getCol('payment_intents').get(String(promoJson.tx_ref));
+    expect(savedIntent?.status).toBe('pending');
+    expect(savedIntent?.amountMWK).toBe(7500);
+    expect(savedIntent?.runnerUid).toBe('runner-approved');
+  });
+
+  it('enforces auth failures, wrong role, task ownership, missing taskId, retry superseding, and paid-lock blocking in paychangu-init', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          status: 'success',
+          data: { checkout_url: 'https://checkout.paychangu.com/task-retry' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Missing/invalid Firebase token -> 401
+    mockVerifyFirebaseToken.mockRejectedValueOnce(
+      new ServerAuthError(401, 'unauthenticated', 'Missing or malformed Authorization header.')
+    );
+    const unauthRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-1' }),
+      })
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // Unexpected non-ServerAuthError failure does not leak error internals
+    mockVerifyFirebaseToken.mockRejectedValueOnce(new Error('secret internal stack hint'));
+    const genericAuthErrRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-1' }),
+      })
+    );
+    expect(genericAuthErrRes.status).toBe(401);
+    const genericErrJson = await genericAuthErrRes.json();
+    expect(genericErrJson.message).toBe('Unauthorized.');
+
+    // 2. Wrong role (runner trying task_service_fee) -> 403
+    mockVerifyFirebaseToken.mockRejectedValueOnce(
+      new ServerAuthError(403, 'permission-denied', 'You do not have permission to perform this operation.')
+    );
+    const wrongRoleRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer runner-token' },
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-1' }),
+      })
+    );
+    expect(wrongRoleRes.status).toBe(403);
+
+    // 3. Authenticated customer checks
+    mockVerifyFirebaseToken.mockResolvedValue({
+      uid: 'cust-1',
+      email: 'cust@tumamw.com',
+      role: 'customer',
+      accountStatus: 'active',
+    });
+    activeStore.getCol('users').set('cust-1', {
+      uid: 'cust-1',
+      role: 'customer',
+      accountStatus: 'active',
+      fullName: 'Chifundo Banda',
+      email: 'cust@tumamw.com',
+    });
+
+    // Missing or path-traversal taskId -> 400
+    for (const badTaskId of ['', 'a'.repeat(121), 'tasks/other']) {
+      const badTaskRes = await paychanguInitHandler(
+        new Request('https://tumamw.com/api/paychangu-init', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer token' },
+          body: JSON.stringify({ paymentType: 'task_service_fee', taskId: badTaskId }),
+        })
+      );
+      expect(badTaskRes.status).toBe(400);
+    }
+
+    // Another customer's task -> 404
+    activeStore.getCol('tasks').set('task-other', {
+      id: 'task-other',
+      referenceCode: 'TUMA-2000',
+      customerId: 'cust-other',
+      category: 'pickup_delivery',
+      travelDistanceRange: 'short_trip',
+      urgency: 'standard',
+      status: 'request_received',
+      paymentStatus: 'pending',
+      estimatedFareMWK: 7500,
+      fareBreakdown: {
+        baseServiceFee: 5000,
+        travelDistanceFee: 2500,
+        urgencyFee: 0,
+        complexityAdjustmentFee: 0,
+        serviceFeeTotal: 7500,
+        runnerEstimatedEarningsMWK: 6000,
+      },
+    });
+    const otherOwnerRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token' },
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-other' }),
+      })
+    );
+    expect(otherOwnerRes.status).toBe(404);
+
+    // Unpaid retry supersedes prior pending intent cleanly; verified lock blocks duplicate payment
+    const prevTxRef = 'TUMA-task-retry-old';
+    activeStore.getCol('tasks').set('task-retry', {
+      id: 'task-retry',
+      referenceCode: 'TUMA-2001',
+      customerId: 'cust-1',
+      category: 'pickup_delivery',
+      travelDistanceRange: 'short_trip',
+      urgency: 'standard',
+      status: 'request_received',
+      paymentStatus: 'pending',
+      estimatedFareMWK: 7500,
+      fareBreakdown: {
+        baseServiceFee: 5000,
+        travelDistanceFee: 2500,
+        urgencyFee: 0,
+        complexityAdjustmentFee: 0,
+        serviceFeeTotal: 7500,
+        runnerEstimatedEarningsMWK: 6000,
+      },
+    });
+    activeStore.getCol('payment_intents').set(prevTxRef, {
+      txRef: prevTxRef,
+      intentType: 'task_service_fee',
+      taskId: 'task-retry',
+      status: 'pending',
+    });
+    activeStore.getCol('payment_locks').set('task-retry', {
+      txRef: prevTxRef,
+      status: 'pending',
+    });
+
+    const retryRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token' },
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-retry' }),
+      })
+    );
+    expect(retryRes.status).toBe(200);
+    expect(activeStore.getCol('payment_intents').get(prevTxRef)?.status).toBe('superseded');
+
+    // Already paid task cannot be re-initiated
+    activeStore.getCol('payment_locks').set('task-retry', {
+      txRef: 'TUMA-paid',
+      status: 'verified',
+    });
+    const duplicatePaidRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token' },
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-retry' }),
+      })
+    );
+    expect(duplicatePaidRes.status).toBe(400);
+  });
+
+  it('handles PayChangu API rejections, invalid responses, and network timeouts safely without leaking secrets', async () => {
+    mockVerifyFirebaseToken.mockResolvedValue({
+      uid: 'cust-1',
+      email: 'cust@tumamw.com',
+      role: 'customer',
+      accountStatus: 'active',
+    });
+    activeStore.getCol('users').set('cust-1', {
+      uid: 'cust-1',
+      role: 'customer',
+      accountStatus: 'active',
+      fullName: 'Chifundo Banda',
+      email: 'cust@tumamw.com',
+    });
+    activeStore.getCol('tasks').set('task-pc-err', {
+      id: 'task-pc-err',
+      referenceCode: 'TUMA-3000',
+      customerId: 'cust-1',
+      category: 'pickup_delivery',
+      travelDistanceRange: 'short_trip',
+      urgency: 'standard',
+      status: 'request_received',
+      paymentStatus: 'pending',
+      estimatedFareMWK: 7500,
+      fareBreakdown: {
+        baseServiceFee: 5000,
+        travelDistanceFee: 2500,
+        urgencyFee: 0,
+        complexityAdjustmentFee: 0,
+        serviceFeeTotal: 7500,
+        runnerEstimatedEarningsMWK: 6000,
+      },
+    });
+
+    const makeInitReq = () =>
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer token' },
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-pc-err' }),
+      });
+
+    // 1. PayChangu 422 JSON rejection
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ message: 'Invalid currency code' }), {
+          status: 422,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+    const rejectedRes = await paychanguInitHandler(makeInitReq());
+    expect(rejectedRes.status).toBe(422);
+    const rejectedText = await rejectedRes.text();
+    expect(rejectedText).toContain('Invalid currency code');
+    expect(rejectedText).not.toContain('pc_sec_test_key');
+
+    // 2. PayChangu non-JSON 503 HTML response -> safe 502
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response('<html>Bad Gateway</html>', {
+          status: 503,
+          headers: { 'Content-Type': 'text/html' },
+        })
+      )
+    );
+    const htmlErrRes = await paychanguInitHandler(makeInitReq());
+    expect(htmlErrRes.status).toBe(502);
+    const htmlErrJson = await htmlErrRes.json();
+    expect(htmlErrJson.success).toBe(false);
+    expect(JSON.stringify(htmlErrJson)).not.toContain('pc_sec_test_key');
+
+    // 3. PayChangu returns missing or non-https checkout_url -> 502
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ status: 'success', data: { checkout_url: 'http://insecure.example/pay' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+    const badUrlRes = await paychanguInitHandler(makeInitReq());
+    expect(badUrlRes.status).toBe(502);
+
+    // 4. PayChangu network timeout / AbortError -> 502
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      })
+    );
+    const timeoutRes = await paychanguInitHandler(makeInitReq());
+    expect(timeoutRes.status).toBe(502);
+    const timeoutJson = await timeoutRes.json();
+    expect(timeoutJson.message).toBe('PayChangu API request failed.');
+    expect(JSON.stringify(timeoutJson)).not.toContain('pc_sec_test_key');
+  });
+
+  it('requires verified email on both task_service_fee and runner_promotion paychangu-init flows and rejects 403 email-not-verified', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    mockVerifyFirebaseToken.mockRejectedValue(
+      new ServerAuthError(
+        403,
+        'email-not-verified',
+        'Please verify your email address before accessing this service.'
+      )
+    );
+
+    const custRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer unverified-cust-token',
+        },
+        body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-1' }),
+      })
+    );
+    expect(custRes.status).toBe(403);
+    expect(await custRes.json()).toMatchObject({
+      success: false,
+      error: 'email-not-verified',
+    });
+    expect(mockVerifyFirebaseToken).toHaveBeenCalledWith(
+      expect.any(Request),
+      expect.objectContaining({
+        requireVerifiedEmail: true,
+        allowedRoles: ['customer'],
+      })
+    );
+
+    const runnerRes = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer unverified-runner-token',
+        },
+        body: JSON.stringify({ paymentType: 'runner_promotion', planKey: 'weekly' }),
+      })
+    );
+    expect(runnerRes.status).toBe(403);
+    expect(await runnerRes.json()).toMatchObject({
+      success: false,
+      error: 'email-not-verified',
+    });
+    expect(mockVerifyFirebaseToken).toHaveBeenCalledWith(
+      expect.any(Request),
+      expect.objectContaining({
+        requireVerifiedEmail: true,
+        allowedRoles: ['runner'],
+      })
+    );
+
+    expect(activeStore.getCol('payment_intents').size).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

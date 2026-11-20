@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Mail,
   Lock,
@@ -9,8 +9,12 @@ import {
   AlertCircle,
   CheckCircle2,
 } from 'lucide-react';
-import { AuthService } from '../../services/auth.service';
+import { auth } from '../../lib/firebase';
+import { useAuth } from '../../context/AuthContext';
+import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
+import { AuthService, VerificationEmailOutcome } from '../../services/auth.service';
 import type { UserProfile } from '../../types';
+import { EmailVerificationRequiredCard } from './EmailVerificationRequiredCard';
 
 export interface SharedAuthPanelProps {
   initialMode?: 'login' | 'register' | 'forgot_password';
@@ -20,6 +24,11 @@ export interface SharedAuthPanelProps {
   submitLabel?: string;
 }
 
+interface PendingVerificationState {
+  profile: UserProfile;
+  emailVerification: VerificationEmailOutcome | null;
+}
+
 export function SharedAuthPanel({
   initialMode = 'login',
   defaultRole = 'customer',
@@ -27,6 +36,8 @@ export function SharedAuthPanel({
   onSuccess,
   submitLabel,
 }: SharedAuthPanelProps) {
+  const { user, profile: contextProfile, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
+
   const [mode, setMode] = useState<'login' | 'register' | 'forgot_password'>(
     !allowRegistration && initialMode === 'register' ? 'login' : initialMode
   );
@@ -44,14 +55,59 @@ export function SharedAuthPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [pendingVerification, setPendingVerification] =
+    useState<PendingVerificationState | null>(null);
+  const completedCallbackRef = useRef(false);
+
+  // If opened while already signed in as an unverified non-admin customer/runner, show verification gate immediately
+  useEffect(() => {
+    if (
+      allowRegistration &&
+      !pendingVerification &&
+      isAuthenticated &&
+      !isPrototypeSession &&
+      user &&
+      contextProfile &&
+      !emailVerified &&
+      !isActiveOpsAdminProfile(contextProfile)
+    ) {
+      setPendingVerification({
+        profile: contextProfile,
+        emailVerification: null,
+      });
+    }
+  }, [
+    allowRegistration,
+    pendingVerification,
+    isAuthenticated,
+    isPrototypeSession,
+    user,
+    contextProfile,
+    emailVerified,
+  ]);
+
+  const completeVerifiedAuth = (verifiedProfile: UserProfile) => {
+    if (completedCallbackRef.current) return;
+    completedCallbackRef.current = true;
+    setPendingVerification(null);
+    if (onSuccess) onSuccess(verifiedProfile);
+  };
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
     setError(null);
     setSuccessMessage(null);
+    completedCallbackRef.current = false;
     try {
-      const profile = await AuthService.signInWithGoogle(role);
-      if (onSuccess) onSuccess(profile);
+      const signedInProfile = await AuthService.signInWithGoogle(role);
+      if (isActiveOpsAdminProfile(signedInProfile) || Boolean(auth.currentUser?.emailVerified)) {
+        completeVerifiedAuth(signedInProfile);
+      } else {
+        setPendingVerification({
+          profile: signedInProfile,
+          emailVerification: null,
+        });
+      }
     } catch (err: any) {
       console.warn('[SharedAuthPanel] Google Sign-In notice:', err?.code || err?.message);
       if (err?.code === 'auth/popup-blocked') {
@@ -76,6 +132,7 @@ export function SharedAuthPanel({
     setLoading(true);
     setError(null);
     setSuccessMessage(null);
+    completedCallbackRef.current = false;
 
     const cleanEmail = email.trim();
     const cleanFullName =
@@ -85,10 +142,17 @@ export function SharedAuthPanel({
 
     try {
       if (mode === 'login') {
-        const profile = await AuthService.signIn(cleanEmail, password);
-        if (onSuccess) onSuccess(profile);
+        const signedInProfile = await AuthService.signIn(cleanEmail, password);
+        if (isActiveOpsAdminProfile(signedInProfile) || Boolean(auth.currentUser?.emailVerified)) {
+          completeVerifiedAuth(signedInProfile);
+        } else {
+          setPendingVerification({
+            profile: signedInProfile,
+            emailVerification: null,
+          });
+        }
       } else if (mode === 'register' && allowRegistration) {
-        const profile =
+        const result =
           role === 'runner'
             ? await AuthService.registerRunner({
                 email: cleanEmail,
@@ -104,7 +168,19 @@ export function SharedAuthPanel({
                 cityHub,
                 preferredArea: preferredArea.trim(),
               });
-        if (onSuccess) onSuccess(profile);
+
+        const alreadyVerified =
+          Boolean(auth.currentUser?.emailVerified) ||
+          result.emailVerification.status === 'already_verified';
+
+        if (alreadyVerified) {
+          completeVerifiedAuth(result.profile);
+        } else {
+          setPendingVerification({
+            profile: result.profile,
+            emailVerification: result.emailVerification,
+          });
+        }
       } else if (mode === 'forgot_password') {
         await AuthService.requestPasswordReset(cleanEmail);
         setSuccessMessage(
@@ -138,6 +214,28 @@ export function SharedAuthPanel({
       setLoading(false);
     }
   };
+
+  if (pendingVerification) {
+    return (
+      <EmailVerificationRequiredCard
+        title={
+          mode === 'register'
+            ? 'Account created — verify your email to continue'
+            : 'Verify your email to unlock TUMA access'
+        }
+        description="Customers and runners must confirm their email address before accessing workspaces, submitting errands or applications, starting identity verification, or paying via PayChangu."
+        initialVerificationOutcome={pendingVerification.emailVerification}
+        onVerified={() => completeVerifiedAuth(pendingVerification.profile)}
+        onSignOut={() => {
+          setPendingVerification(null);
+          setPassword('');
+          setError(null);
+          setSuccessMessage(null);
+          setMode('login');
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-4">

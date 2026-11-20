@@ -84,6 +84,7 @@ export async function verifyFirebaseToken(req, options = {}) {
   const {
     requireProfile = true,
     requireActive = false,
+    requireVerifiedEmail = false,
     allowedRoles = null,
     allowedStatuses = null,
     deps = null,
@@ -126,6 +127,14 @@ export async function verifyFirebaseToken(req, options = {}) {
 
   if (!decoded || !decoded.uid || String(decoded.uid).startsWith('demo-')) {
     throw new ServerAuthError(401, 'unauthenticated', 'Invalid authentication token.');
+  }
+
+  if (requireVerifiedEmail && decoded.email_verified !== true) {
+    throw new ServerAuthError(
+      403,
+      'email-not-verified',
+      'Please verify your email address before accessing this service.'
+    );
   }
 
   let userDoc;

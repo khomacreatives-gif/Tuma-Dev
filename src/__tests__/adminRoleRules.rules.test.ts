@@ -115,7 +115,7 @@ describe('TUMA Administrator Role & Audit Log Firestore Rules', () => {
   it('prevents customers, runners, ops admins, and even super_admins from mutating role or accountStatus via client SDK', async () => {
     await seedRoles();
 
-    const customerDb = testEnv.authenticatedContext(customerUid).firestore();
+    const customerDb = testEnv.authenticatedContext(customerUid, { email_verified: true }).firestore();
     await assertFails(
       customerDb.collection('users').doc(customerUid).update({ role: 'super_admin' })
     );
@@ -123,7 +123,7 @@ describe('TUMA Administrator Role & Audit Log Firestore Rules', () => {
       customerDb.collection('users').doc(customerUid).update({ accountStatus: 'disabled' })
     );
 
-    const runnerDb = testEnv.authenticatedContext(runnerUid).firestore();
+    const runnerDb = testEnv.authenticatedContext(runnerUid, { email_verified: true }).firestore();
     await assertFails(
       runnerDb.collection('users').doc(runnerUid).update({ role: 'operations_admin' })
     );
@@ -139,7 +139,7 @@ describe('TUMA Administrator Role & Audit Log Firestore Rules', () => {
       superDb.collection('users').doc(customerUid).update({ role: 'operations_admin' })
     );
 
-    // Non-privileged profile updates by owner still succeed
+    // Non-privileged profile updates by verified owner still succeed
     await assertSucceeds(
       customerDb.collection('users').doc(customerUid).update({ fullName: 'Updated Customer Name' })
     );
@@ -149,7 +149,7 @@ describe('TUMA Administrator Role & Audit Log Firestore Rules', () => {
     await seedRoles();
 
     const unauthDb = testEnv.unauthenticatedContext().firestore();
-    const customerDb = testEnv.authenticatedContext(customerUid).firestore();
+    const customerDb = testEnv.authenticatedContext(customerUid, { email_verified: true }).firestore();
     const opsDb = testEnv.authenticatedContext(opsAdminUid).firestore();
     const adminDb = testEnv.authenticatedContext(adminUid).firestore();
     const inactiveSuperDb = testEnv.authenticatedContext(inactiveSuperUid).firestore();

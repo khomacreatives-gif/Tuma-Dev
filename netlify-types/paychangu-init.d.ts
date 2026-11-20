@@ -1,9 +1,3 @@
-export interface NetlifyEventLike {
-  httpMethod: string;
-  headers?: Record<string, string>;
-  body?: string | null;
-}
-
-export function handler(event: NetlifyEventLike): Promise<Response>;
+export function handler(req: Request, context?: unknown): Promise<Response>;
 export const config: { path: string };
 export default handler;

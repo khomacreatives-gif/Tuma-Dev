@@ -3,6 +3,8 @@ import { X, Star, Clock, CheckCircle2, Award, ArrowRight, LogIn, UserPlus } from
 import { OnlineServiceListing } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { OnlineProjectService } from '../../services/onlineProject.service';
+import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 interface OnlineServiceDetailModalProps {
   listing: OnlineServiceListing | null;
@@ -19,8 +21,11 @@ export const OnlineServiceDetailModal: React.FC<OnlineServiceDetailModalProps> =
   onRequestSignIn,
   onProjectSubmitted,
 }) => {
-  const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
+  const { user, profile, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
   const hasRealSession = Boolean(isAuthenticated && !isPrototypeSession && user?.uid);
+  const requiresEmailVerification = Boolean(
+    hasRealSession && !emailVerified && !isActiveOpsAdminProfile(profile)
+  );
 
   const [projectBrief, setProjectBrief] = useState('');
   const [preferredDeadline, setPreferredDeadline] = useState('');
@@ -38,6 +43,10 @@ export const OnlineServiceDetailModal: React.FC<OnlineServiceDetailModalProps> =
     e.preventDefault();
     if (!hasRealSession || !user?.uid) {
       onRequestSignIn?.('login');
+      return;
+    }
+    if (requiresEmailVerification) {
+      setSubmitError('Please verify your email address before submitting an online project request.');
       return;
     }
 
@@ -196,6 +205,13 @@ export const OnlineServiceDetailModal: React.FC<OnlineServiceDetailModalProps> =
               </div>
 
               {hasRealSession ? (
+                requiresEmailVerification ? (
+                  <EmailVerificationRequiredCard
+                    compact
+                    title="Verify your email to submit a project request"
+                    description="Customers must verify their email address before submitting online project briefs."
+                  />
+                ) : (
                 <div className="space-y-3 pt-2 border-t border-slate-200">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
@@ -223,6 +239,7 @@ export const OnlineServiceDetailModal: React.FC<OnlineServiceDetailModalProps> =
                     />
                   </div>
                 </div>
+                )
               ) : (
                 <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="text-xs text-slate-600">
@@ -263,7 +280,7 @@ export const OnlineServiceDetailModal: React.FC<OnlineServiceDetailModalProps> =
               >
                 Close
               </button>
-              {hasRealSession && (
+              {hasRealSession && !requiresEmailVerification && (
                 <button
                   type="submit"
                   disabled={submitting}

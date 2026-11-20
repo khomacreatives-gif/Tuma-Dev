@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { X, Sparkles, CheckCircle2, Zap, CreditCard, AlertCircle } from 'lucide-react';
 import { PaymentService } from '../../services/payment.service';
+import { useAuth } from '../../context/AuthContext';
+import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 interface RunnerPromoteModalProps {
   isOpen: boolean;
@@ -16,11 +18,14 @@ export function RunnerPromoteModal({
   runnerName,
   runnerEmail,
 }: RunnerPromoteModalProps) {
+  const { isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
   const [selectedPlan, setSelectedPlan] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
   if (!isOpen) return null;
+
+  const canStartCheckout = isAuthenticated && !isPrototypeSession && emailVerified;
 
   const planPricing = {
     daily: { label: '1 Day Boost', amountMWK: 1500, savings: null },
@@ -31,6 +36,11 @@ export function RunnerPromoteModal({
   const currentPlan = planPricing[selectedPlan];
 
   const handleStartPayChanguPromotion = async () => {
+    if (!canStartCheckout) {
+      setErrorMessage('Please verify your runner account email address before purchasing a promotion via PayChangu.');
+      return;
+    }
+
     setIsProcessing(true);
     setErrorMessage('');
 
@@ -152,12 +162,21 @@ export function RunnerPromoteModal({
             </div>
           )}
 
+          {!canStartCheckout && (
+            <EmailVerificationRequiredCard
+              compact
+              title="Verify your email to purchase promotion"
+              description="Runners must confirm their email address before initiating PayChangu promotion payments."
+              onSignOut={onClose}
+            />
+          )}
+
           {/* Checkout CTA */}
           <div className="pt-2">
             <button
               type="button"
               onClick={handleStartPayChanguPromotion}
-              disabled={isProcessing}
+              disabled={isProcessing || !canStartCheckout}
               className="w-full min-h-[50px] rounded-2xl bg-emerald-700 hover:bg-emerald-800 active:bg-emerald-900 disabled:opacity-50 text-white font-black text-sm py-3.5 px-4 shadow-md flex items-center justify-center gap-2.5 cursor-pointer transition-colors"
             >
               <CreditCard className="h-5 w-5 text-white" />
