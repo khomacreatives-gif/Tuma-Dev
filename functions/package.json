@@ -3,7 +3,7 @@
   "private": true,
   "main": "index.js",
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "scripts": {
     "check": "node --check index.js && node --check admin-management.js && node --check payment-pricing.js && node --check paychangu-verification.js && node --check runner-application.js && node --check didit-session.js && node --check didit-webhook.js",
