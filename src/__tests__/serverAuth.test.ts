@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ServerAuthError,
   verifyFirebaseToken,
-} from '../../netlify/functions/utils/serverAuth.mjs';
-import { createAdminManagementHandler } from '../../netlify/functions/admin-management.mjs';
+} from '@netlify-functions/utils/serverAuth.mjs';
+import { createAdminManagementHandler } from '@netlify-functions/admin-management.mjs';
 
 function makeRequest(token?: string, method = 'GET'): Request {
   const headers = new Headers();

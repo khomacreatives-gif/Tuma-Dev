@@ -6,7 +6,7 @@ import {
   DIDIT_STATUS_MAP,
   mapDiditStatus,
   verifyDiditSignatureV2,
-} from '../../netlify/functions/didit-webhook.mjs';
+} from '@netlify-functions/didit-webhook.mjs';
 import { isApprovedActiveRunner } from '../lib/workspaceAccess';
 import type { RunnerIdentityStatus, UserProfile } from '../types';
 

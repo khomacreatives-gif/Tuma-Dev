@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -37,6 +38,9 @@ export default defineConfig({
     },
   },
   test: {
+    alias: {
+      '@netlify-functions': fileURLToPath(new URL('./netlify/functions', import.meta.url)),
+    },
     include: ['src/**/*.test.{js,ts,jsx,tsx}', 'src/**/*.spec.{js,ts,jsx,tsx}'],
     hookTimeout: 30000,
   },

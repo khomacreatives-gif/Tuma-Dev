@@ -94,8 +94,8 @@ function createInMemoryFirestore() {
 let activeStore = createInMemoryFirestore();
 const mockVerifyFirebaseToken = vi.fn();
 
-vi.mock('../../netlify/functions/utils/serverAuth.mjs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../netlify/functions/utils/serverAuth.mjs')>();
+vi.mock('@netlify-functions/utils/serverAuth.mjs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@netlify-functions/utils/serverAuth.mjs')>();
   return {
     ...actual,
     getAdminDb: () => activeStore.db,
@@ -103,8 +103,8 @@ vi.mock('../../netlify/functions/utils/serverAuth.mjs', async (importOriginal) =
   };
 });
 
-import paychanguInitHandler from '../../netlify/functions/paychangu-init.js';
-import paychanguWebhookHandler from '../../netlify/functions/paychangu-webhook.mjs';
+import paychanguInitHandler from '@netlify-functions/paychangu-init.js';
+import paychanguWebhookHandler from '@netlify-functions/paychangu-webhook.mjs';
 
 function signWebhookBody(rawBody: string, secret: string): string {
   return crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');

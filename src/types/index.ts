@@ -5,7 +5,7 @@
  * Market: Malawi (MWK, +265)
  */
 
-export type UserRole = 'customer' | 'runner' | 'admin' | 'operations_admin' | 'super_admin' | 'financial_admin';
+export type UserRole = 'customer' | 'runner' | 'admin' | 'operations_admin' | 'super_admin';
 
 export type AccountStatus = 'pending' | 'active' | 'suspended' | 'disabled';
 
