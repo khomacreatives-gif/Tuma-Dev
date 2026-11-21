@@ -22,6 +22,19 @@ async function createAuthUser(email) {
   return response.json();
 }
 
+async function signInAuthUser(email) {
+  const response = await fetch(
+    `${AUTH_EMULATOR}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=emulator-api-key`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password: 'Local-emulator-only-password-123!', returnSecureToken: true }),
+    }
+  );
+  assert.equal(response.ok, true, 'Auth Emulator should sign in the verified test account.');
+  return response.json();
+}
+
 async function callFunction(name, idToken, data) {
   return fetch(`${FUNCTIONS_EMULATOR}/${name}`, {
     method: 'POST',
@@ -35,6 +48,7 @@ async function callFunction(name, idToken, data) {
 
 test('Operations approval persists separately from Didit identity status', async () => {
   process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+  process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
   const app = initializeApp({ projectId: PROJECT_ID }, 'runner-approval-emulator-test');
   const db = getFirestore(app);
   const adminAuth = getAuth(app);
@@ -110,22 +124,21 @@ test('Operations approval persists separately from Didit identity status', async
 
     const application = await db.collection('runner_applications').doc(runnerUid).get();
     assert.equal(application.get('status'), 'approved');
-    const statusResponse = await callFunction('getRunnerVerificationStatus', runnerAuth.idToken, {});
-    assert.equal(statusResponse.ok, true);
-    const runnerStatus = (await statusResponse.json()).result;
-    assert.equal(runnerStatus.accountStatus, 'active');
-    assert.equal(runnerStatus.contactVerificationStatus, 'pending');
-    assert.equal(runnerStatus.identityStatus, 'in_progress');
-    assert.equal(runnerStatus.operationalApprovalStatus, 'approved');
+    const unverifiedStatusResponse = await callFunction('getRunnerVerificationStatus', runnerAuth.idToken, {});
+    assert.equal(unverifiedStatusResponse.ok, false, 'Unverified runner token must be denied verification status.');
     await adminAuth.updateUser(runnerUid, { emailVerified: true });
+    const verifiedRunnerAuth = await signInAuthUser(runnerEmail);
     const verifiedContactResponse = await callFunction(
       'getRunnerVerificationStatus',
-      runnerAuth.idToken,
+      verifiedRunnerAuth.idToken,
       {}
     );
     assert.equal(verifiedContactResponse.ok, true);
     const verifiedContactStatus = (await verifiedContactResponse.json()).result;
+    assert.equal(verifiedContactStatus.accountStatus, 'active');
     assert.equal(verifiedContactStatus.contactVerificationStatus, 'verified');
+    assert.equal(verifiedContactStatus.identityStatus, 'in_progress');
+    assert.equal(verifiedContactStatus.operationalApprovalStatus, 'approved');
     const verifiedContactProfile = await db.collection('users').doc(runnerUid).get();
     assert.equal(verifiedContactProfile.get('contactVerificationStatus'), 'verified');
     const audit = await db.collection('runner_application_reviews')

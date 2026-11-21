@@ -136,9 +136,11 @@ export const OnlineServiceCatalogueView: React.FC<OnlineServiceCatalogueViewProp
               ? 'All Professional Services'
               : ONLINE_SERVICE_CATEGORIES.find((c) => c.id === selectedCategory)?.title}
           </h2>
-          <span className="text-sm font-medium text-slate-500">
-            {filteredListings.length} {filteredListings.length === 1 ? 'service available' : 'services available'}
-          </span>
+          {!loading && !loadError && (
+            <span className="text-sm font-medium text-slate-500">
+              {filteredListings.length} {filteredListings.length === 1 ? 'service available' : 'services available'}
+            </span>
+          )}
         </div>
 
         {loading ? (

@@ -129,22 +129,50 @@ export class OnlineServiceService {
           headers: { Accept: 'application/json' },
         });
       } catch {
-        throw new Error('Unable to load online service listings right now. Please check your connection and try again.');
+        throw new Error('Unable to reach the online service catalogue right now. Please check your connection and try again.');
       }
 
-      let payload: Record<string, unknown> = {};
-      try {
-        payload = (await response.json()) as Record<string, unknown>;
-      } catch {
-        throw new Error(`Online service catalogue returned an invalid response (HTTP ${response.status}).`);
+      const rawBody = await response.text();
+      let payload: Record<string, unknown> | null = null;
+      if (rawBody.trim()) {
+        try {
+          const parsed = JSON.parse(rawBody) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            payload = parsed as Record<string, unknown>;
+          }
+        } catch {
+          payload = null;
+        }
       }
 
-      if (!response.ok || payload.success !== true || !Array.isArray(payload.listings)) {
+      if (!response.ok) {
+        const serverMessage =
+          typeof payload?.message === 'string' && payload.message.trim()
+            ? payload.message.trim()
+            : null;
+        if (response.status === 404) {
+          throw new Error(
+            serverMessage || 'Online service catalogue endpoint is currently unavailable (HTTP 404).'
+          );
+        }
+        if (response.status === 403) {
+          throw new Error(
+            serverMessage || 'Access to the online service catalogue was restricted (HTTP 403).'
+          );
+        }
+        if (response.status >= 500) {
+          throw new Error(
+            serverMessage ||
+              `The online service catalogue encountered a server error (HTTP ${response.status}). Please try again.`
+          );
+        }
         throw new Error(
-          typeof payload.message === 'string' && payload.message
-            ? payload.message
-            : `Unable to load online service listings (HTTP ${response.status}).`
+          serverMessage || `Unable to load online service listings (HTTP ${response.status}).`
         );
+      }
+
+      if (!payload || payload.success !== true || !Array.isArray(payload.listings)) {
+        throw new Error(`Online service catalogue returned an invalid response (HTTP ${response.status}).`);
       }
 
       aggregated.push(...(payload.listings as OnlineServiceListing[]));

@@ -71,6 +71,7 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     expect(data).toEqual({
       success: true,
       reply: 'TUMA service fees start at MWK 5,000 plus a distance allowance, and payments are completed through PayChangu.',
+      sources: [],
       model: GEMINI_MODEL,
     });
     expect(createClient).toHaveBeenCalledWith('test-gemini-key');
