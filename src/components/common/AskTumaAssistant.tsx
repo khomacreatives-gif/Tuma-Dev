@@ -155,6 +155,7 @@ export function AskTumaAssistant() {
           sender: 'ai',
           text: result.reply,
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          sources: result.sources,
         },
       ]);
     } catch (err) {
@@ -304,6 +305,25 @@ export function AskTumaAssistant() {
                       <span>{m.actionLink.label}</span>
                       <ArrowRight className="h-3 w-3" />
                     </a>
+                  )}
+                  {m.sources && m.sources.length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-slate-100 text-[11px] space-y-1">
+                      <span className="font-bold text-slate-400 uppercase tracking-wider block text-[9px]">Verified Sources:</span>
+                      <div className="flex flex-wrap gap-1">
+                        {m.sources.map((src, i) => (
+                          <a
+                            key={i}
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 px-2.5 py-1 rounded-xl border border-slate-200 transition-colors font-medium truncate max-w-[260px]"
+                          >
+                            <span>🔗</span>
+                            <span className="truncate">{src.title}</span>
+                          </a>
+                        ))}
+                      </div>
+                    </div>
                   )}
                   <div
                     className={`text-[9px] text-right ${

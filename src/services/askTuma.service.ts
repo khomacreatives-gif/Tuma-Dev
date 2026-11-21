@@ -9,12 +9,18 @@ import { db } from '../lib/firebase';
 
 export type AskTumaRole = 'visitor' | 'customer' | 'runner' | 'admin';
 
+export interface AskTumaSource {
+  title: string;
+  url: string;
+}
+
 export interface AskTumaChatMessage {
   id: string;
   sender: 'ai' | 'user' | 'admin';
   text: string;
   time: string;
   actionLink?: { label: string; url: string };
+  sources?: AskTumaSource[];
 }
 
 export interface SupportTicketMessage {
@@ -90,7 +96,7 @@ export async function sendAskTumaMessage(params: {
   history: AskTumaChatMessage[];
   userRole: AskTumaRole;
   fetchFn?: typeof fetch;
-}): Promise<{ reply: string; model?: string }> {
+}): Promise<{ reply: string; sources?: AskTumaSource[]; model?: string }> {
   const cleanMessage = typeof params.message === 'string' ? params.message.trim() : '';
   if (!cleanMessage) {
     throw new AskTumaServiceError('Please enter a question before sending.', 400, 'invalid-argument');
@@ -136,7 +142,7 @@ export async function sendAskTumaMessage(params: {
     );
   }
 
-  let data: { success?: boolean; reply?: string; model?: string; error?: string; message?: string };
+  let data: { success?: boolean; reply?: string; sources?: AskTumaSource[]; model?: string; error?: string; message?: string };
   try {
     data = await response.json();
   } catch {
@@ -157,6 +163,7 @@ export async function sendAskTumaMessage(params: {
 
   return {
     reply: data.reply.trim(),
+    sources: Array.isArray(data.sources) ? data.sources : undefined,
     model: typeof data.model === 'string' ? data.model : undefined,
   };
 }

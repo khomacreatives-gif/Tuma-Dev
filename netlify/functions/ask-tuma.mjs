@@ -248,6 +248,7 @@ export function createAskTumaHandler({
         contents,
         config: {
           systemInstruction: buildTumaSystemInstruction(userRole),
+          tools: [{ googleSearch: {} }],
         },
       });
 
@@ -270,9 +271,28 @@ export function createAskTumaHandler({
         });
       }
 
+      const candidate = response?.candidates?.[0];
+      const groundingMetadata = candidate?.groundingMetadata || response?.groundingMetadata;
+      const chunks = groundingMetadata?.groundingChunks || [];
+      const sources = [];
+      for (const chunk of chunks) {
+        if (chunk.web?.uri && chunk.web?.title) {
+          try {
+            const parsed = new URL(chunk.web.uri);
+            if (parsed.protocol === 'https:') {
+              sources.push({
+                title: String(chunk.web.title).trim().slice(0, 120),
+                url: parsed.toString(),
+              });
+            }
+          } catch {}
+        }
+      }
+
       return jsonResponse(200, {
         success: true,
         reply: replyText,
+        sources,
         model: GEMINI_MODEL,
       });
     } catch (err) {
