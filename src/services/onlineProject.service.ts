@@ -3,7 +3,8 @@ import {
   doc, 
   getDoc, 
   getDocs, 
-  setDoc, 
+  runTransaction,
+  setDoc,
   updateDoc, 
   query, 
   where, 
@@ -76,23 +77,29 @@ export class OnlineProjectService {
       const quotationId = `oqt-${Date.now()}`;
       const { tumaServiceFeeMWK, totalAmountMWK } = this.calculateQuotationTotal(quotationData.professionalFeeMWK);
 
-      const newQuotation: OnlineQuotation = {
-        ...quotationData,
-        id: quotationId,
-        tumaServiceFeeMWK,
-        totalAmountMWK,
-        status: 'pending',
-        versionNumber: 1,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
+      await runTransaction(db, async (transaction) => {
+        const reqRef = doc(db, 'online_project_requests', quotationData.requestId);
+        const reqSnap = await transaction.get(reqRef);
+        if (!reqSnap.exists()) {
+          throw new Error('Project request not found.');
+        }
 
-      await setDoc(doc(db, 'online_quotations', quotationId), newQuotation);
+        const newQuotation: OnlineQuotation = {
+          ...quotationData,
+          id: quotationId,
+          tumaServiceFeeMWK,
+          totalAmountMWK,
+          status: 'pending',
+          versionNumber: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
 
-      // Update request status
-      await updateDoc(doc(db, 'online_project_requests', quotationData.requestId), {
-        status: 'quotation_pending',
-        updatedAt: new Date().toISOString()
+        transaction.set(doc(db, 'online_quotations', quotationId), newQuotation);
+        transaction.update(reqRef, {
+          status: 'quotation_pending',
+          updatedAt: new Date().toISOString()
+        });
       });
 
       return quotationId;
@@ -104,45 +111,65 @@ export class OnlineProjectService {
 
   public static async acceptQuotation(quotationId: string): Promise<string> {
     try {
-      const qRef = doc(db, 'online_quotations', quotationId);
-      const qSnap = await getDoc(qRef);
-      if (!qSnap.exists()) {
-        throw new Error('Quotation not found.');
+      if (!auth.currentUser || !auth.currentUser.uid) {
+        throw new Error('Unauthenticated user attempting quotation acceptance.');
       }
-      const quotation = qSnap.data() as OnlineQuotation;
-
-      if (quotation.status !== 'pending') {
-        throw new Error('Quotation is no longer pending or has expired.');
-      }
+      const callerUid = auth.currentUser.uid;
 
       const projectId = `olp-${Date.now()}`;
-      const newProject: OnlineProject = {
-        id: projectId,
-        requestId: quotation.requestId,
-        quotationId: quotation.id,
-        providerId: quotation.providerId,
-        providerName: quotation.providerName,
-        customerId: quotation.customerId,
-        customerName: 'Valued Customer',
-        title: quotation.scopeOfWork,
-        description: quotation.termsAndConditions,
-        status: 'quotation_accepted',
-        professionalFeeMWK: quotation.professionalFeeMWK,
-        tumaServiceFeeMWK: quotation.tumaServiceFeeMWK,
-        totalAmountMWK: quotation.totalAmountMWK,
-        deliveries: [],
-        revisionCount: 0,
-        maxRevisions: quotation.includedRevisions,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      };
+      await runTransaction(db, async (transaction) => {
+        const qRef = doc(db, 'online_quotations', quotationId);
+        const qSnap = await transaction.get(qRef);
+        if (!qSnap.exists()) {
+          throw new Error('Quotation not found.');
+        }
+        const quotation = qSnap.data() as OnlineQuotation;
 
-      // Atomic updates
-      await setDoc(doc(db, 'online_projects', projectId), newProject);
-      await updateDoc(qRef, { status: 'accepted', updatedAt: new Date().toISOString() });
-      await updateDoc(doc(db, 'online_project_requests', quotation.requestId), {
-        status: 'quotation_accepted',
-        updatedAt: new Date().toISOString()
+        if (quotation.customerId !== callerUid) {
+          throw new Error('Unauthorized customer attempting quotation acceptance.');
+        }
+
+        if (quotation.status !== 'pending') {
+          throw new Error('Quotation is no longer pending or has expired.');
+        }
+
+        const reqRef = doc(db, 'online_project_requests', quotation.requestId);
+        const reqSnap = await transaction.get(reqRef);
+        if (!reqSnap.exists()) {
+          throw new Error('Project request not found.');
+        }
+
+        // Calculate fees authoritatively to verify quotation amounts
+        const { tumaServiceFeeMWK, totalAmountMWK } = this.calculateQuotationTotal(quotation.professionalFeeMWK);
+        if (quotation.tumaServiceFeeMWK < tumaServiceFeeMWK || quotation.totalAmountMWK !== totalAmountMWK) {
+          throw new Error('Quotation financial calculations do not match authoritative pricing rules.');
+        }
+
+        const newProject: OnlineProject = {
+          id: projectId,
+          requestId: quotation.requestId,
+          quotationId: quotation.id,
+          providerId: quotation.providerId,
+          providerName: quotation.providerName,
+          customerId: quotation.customerId,
+          customerName: 'Valued Customer',
+          title: quotation.scopeOfWork,
+          description: quotation.termsAndConditions,
+          status: 'quotation_accepted',
+          professionalFeeMWK: quotation.professionalFeeMWK,
+          tumaServiceFeeMWK: quotation.tumaServiceFeeMWK,
+          totalAmountMWK: quotation.totalAmountMWK,
+          deliveries: [],
+          revisionCount: 0,
+          maxRevisions: quotation.includedRevisions,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        };
+
+        const projectRef = doc(db, 'online_projects', projectId);
+        transaction.set(projectRef, newProject);
+        transaction.update(qRef, { status: 'accepted', updatedAt: new Date().toISOString() });
+        transaction.update(reqRef, { status: 'quotation_accepted', updatedAt: new Date().toISOString() });
       });
 
       return projectId;
@@ -154,27 +181,37 @@ export class OnlineProjectService {
 
   public static async submitDelivery(projectId: string, providerId: string, description: string, fileUrls: string[]): Promise<void> {
     try {
-      const pRef = doc(db, 'online_projects', projectId);
-      const pSnap = await getDoc(pRef);
-      if (!pSnap.exists()) throw new Error('Project not found.');
-      const project = pSnap.data() as OnlineProject;
+      await runTransaction(db, async (transaction) => {
+        const pRef = doc(db, 'online_projects', projectId);
+        const pSnap = await transaction.get(pRef);
+        if (!pSnap.exists()) throw new Error('Project not found.');
+        const project = pSnap.data() as OnlineProject;
 
-      const delivery: OnlineProjectDelivery = {
-        id: `del-${Date.now()}`,
-        projectId,
-        providerId,
-        description,
-        fileUrls,
-        submittedAt: new Date().toISOString(),
-        status: 'pending_review',
-        version: project.deliveries.length + 1
-      };
+        if (project.providerId !== providerId) {
+          throw new Error('Unauthorized provider attempting delivery submission.');
+        }
 
-      const updatedDeliveries = [...project.deliveries, delivery];
-      await updateDoc(pRef, {
-        deliveries: updatedDeliveries,
-        status: 'submitted_for_review',
-        updatedAt: new Date().toISOString()
+        if (!['quotation_accepted', 'project_approved', 'in_progress', 'revision_requested'].includes(project.status)) {
+          throw new Error(`Cannot submit delivery for project in status: ${project.status}`);
+        }
+
+        const delivery: OnlineProjectDelivery = {
+          id: `del-${Date.now()}`,
+          projectId,
+          providerId,
+          description,
+          fileUrls,
+          submittedAt: new Date().toISOString(),
+          status: 'pending_review',
+          version: project.deliveries.length + 1
+        };
+
+        const updatedDeliveries = [...project.deliveries, delivery];
+        transaction.update(pRef, {
+          deliveries: updatedDeliveries,
+          status: 'submitted_for_review',
+          updatedAt: new Date().toISOString()
+        });
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `online_projects/${projectId}`);
@@ -183,26 +220,32 @@ export class OnlineProjectService {
 
   public static async requestRevision(projectId: string, customerFeedback: string): Promise<void> {
     try {
-      const pRef = doc(db, 'online_projects', projectId);
-      const pSnap = await getDoc(pRef);
-      if (!pSnap.exists()) throw new Error('Project not found.');
-      const project = pSnap.data() as OnlineProject;
+      await runTransaction(db, async (transaction) => {
+        const pRef = doc(db, 'online_projects', projectId);
+        const pSnap = await transaction.get(pRef);
+        if (!pSnap.exists()) throw new Error('Project not found.');
+        const project = pSnap.data() as OnlineProject;
 
-      if (project.revisionCount >= project.maxRevisions) {
-        throw new Error('Maximum revision allowance reached for this project quotation.');
-      }
+        if (project.status !== 'submitted_for_review') {
+          throw new Error(`Cannot request revision for project in status: ${project.status}`);
+        }
 
-      const deliveries = [...project.deliveries];
-      if (deliveries.length > 0) {
-        deliveries[deliveries.length - 1].status = 'revision_requested';
-        deliveries[deliveries.length - 1].customerFeedback = customerFeedback;
-      }
+        if (project.revisionCount >= project.maxRevisions) {
+          throw new Error('Maximum revision allowance reached for this project quotation.');
+        }
 
-      await updateDoc(pRef, {
-        deliveries,
-        revisionCount: project.revisionCount + 1,
-        status: 'revision_requested',
-        updatedAt: new Date().toISOString()
+        const deliveries = [...project.deliveries];
+        if (deliveries.length > 0) {
+          deliveries[deliveries.length - 1].status = 'revision_requested';
+          deliveries[deliveries.length - 1].customerFeedback = customerFeedback;
+        }
+
+        transaction.update(pRef, {
+          deliveries,
+          revisionCount: project.revisionCount + 1,
+          status: 'revision_requested',
+          updatedAt: new Date().toISOString()
+        });
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `online_projects/${projectId}`);
@@ -211,21 +254,27 @@ export class OnlineProjectService {
 
   public static async acceptDeliveryAndComplete(projectId: string): Promise<void> {
     try {
-      const pRef = doc(db, 'online_projects', projectId);
-      const pSnap = await getDoc(pRef);
-      if (!pSnap.exists()) throw new Error('Project not found.');
-      const project = pSnap.data() as OnlineProject;
+      await runTransaction(db, async (transaction) => {
+        const pRef = doc(db, 'online_projects', projectId);
+        const pSnap = await transaction.get(pRef);
+        if (!pSnap.exists()) throw new Error('Project not found.');
+        const project = pSnap.data() as OnlineProject;
 
-      const deliveries = [...project.deliveries];
-      if (deliveries.length > 0) {
-        deliveries[deliveries.length - 1].status = 'accepted';
-      }
+        if (project.status !== 'submitted_for_review') {
+          throw new Error(`Cannot accept delivery for project in status: ${project.status}`);
+        }
 
-      await updateDoc(pRef, {
-        deliveries,
-        status: 'completed',
-        completedAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        const deliveries = [...project.deliveries];
+        if (deliveries.length > 0) {
+          deliveries[deliveries.length - 1].status = 'accepted';
+        }
+
+        transaction.update(pRef, {
+          deliveries,
+          status: 'completed',
+          completedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `online_projects/${projectId}`);

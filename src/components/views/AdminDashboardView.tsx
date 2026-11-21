@@ -43,8 +43,9 @@ import {
 import { OnlineServiceService } from '../../services/onlineService.service';
 import { OnlineProviderApplicationStatus, OnlineServiceProviderProfile } from '../../types';
 import { SharedAuthPanel } from '../auth/SharedAuthPanel';
-import { collection, doc, getDocs, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
+import { httpsCallable } from 'firebase/functions';
+import { arrayUnion, collection, doc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { db, functions } from '../../lib/firebase';
 
 interface AdminDashboardViewProps {
   onReturnToHome: () => void;
@@ -116,10 +117,14 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
     let active = true;
     const fetchAdminData = async () => {
       try {
+        const ticketsQuery = (opsAuth.actor.role as string) === 'financial_admin'
+          ? query(collection(db, 'support_tickets'), where('category', '==', 'financial'))
+          : collection(db, 'support_tickets');
+
         const [incidentsSnap, appealsSnap, ticketsSnap, onlineApps] = await Promise.all([
           getDocs(collection(db, 'incident_reports')),
           getDocs(collection(db, 'rating_appeals')),
-          getDocs(collection(db, 'support_tickets')),
+          getDocs(ticketsQuery),
           OnlineServiceService.listProviderApplications().catch(() => [] as OnlineServiceProviderProfile[]),
         ]);
 
@@ -213,20 +218,41 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
     setReplyFeedback(null);
     try {
       const replyContent = adminReplyText.trim();
+      const newMsg = {
+        id: `msg-${Date.now()}`,
+        sender: 'admin',
+        text: replyContent,
+        createdAt: new Date().toISOString(),
+      };
       await updateDoc(doc(db, 'support_tickets', selectedTicket.id), {
         status: 'replied',
         adminReply: replyContent,
         repliedByUid: opsAuth.actor.uid,
         repliedByName: opsAuth.actor.fullName,
         repliedAt: serverTimestamp(),
+        messages: arrayUnion(newMsg),
       });
       setSupportTickets((prev) =>
         prev.map((t) =>
-          t.id === selectedTicket.id ? { ...t, status: 'replied', adminReply: replyContent } : t
+          t.id === selectedTicket.id
+            ? {
+                ...t,
+                status: 'replied',
+                adminReply: replyContent,
+                messages: [...(t.messages || []), newMsg],
+              }
+            : t
         )
       );
       setSelectedTicket((prev: any) =>
-        prev ? { ...prev, status: 'replied', adminReply: replyContent } : prev
+        prev
+          ? {
+              ...prev,
+              status: 'replied',
+              adminReply: replyContent,
+              messages: [...(prev.messages || []), newMsg],
+            }
+          : prev
       );
       setAdminReplyText('');
       setReplyFeedback({
@@ -240,6 +266,51 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
       });
     }
   };
+
+  const handleClaimTicket = async (ticket: any) => {
+    if (!opsAuth.ok) return;
+    setReplyFeedback(null);
+    try {
+      const callable = httpsCallable<{ ticketId: string }, { success: boolean; claimedByName: string }>(
+        functions,
+        'claimSupportTicket'
+      );
+      const res = await callable({ ticketId: ticket.id });
+      const claimedName = res.data.claimedByName || opsAuth.actor.fullName;
+      setSupportTickets((prev) =>
+        prev.map((t) =>
+          t.id === ticket.id
+            ? { ...t, claimedByUid: opsAuth.actor.uid, claimedByName: claimedName, status: 'in_progress' }
+            : t
+        )
+      );
+      if (selectedTicket?.id === ticket.id) {
+        setSelectedTicket((prev: any) =>
+          prev ? { ...prev, claimedByUid: opsAuth.actor.uid, claimedByName: claimedName, status: 'in_progress' } : prev
+        );
+      }
+      setReplyFeedback({
+        type: 'success',
+        message: `Successfully claimed support ticket #${ticket.id.slice(-6)}.`,
+      });
+    } catch (err: any) {
+      setReplyFeedback({
+        type: 'error',
+        message: err?.message || 'Failed to claim support ticket.',
+      });
+    }
+  };
+
+  const authorizedTickets = supportTickets.filter((ticket) => {
+    if (!opsAuth.ok) return false;
+    const role = opsAuth.actor.role as string;
+    const cat = ticket.category || 'general';
+    if (role === 'super_admin') return true;
+    if (role === 'financial_admin') return cat === 'financial';
+    if (role === 'admin') return ['general', 'operational'].includes(cat);
+    if (role === 'operations_admin') return ['general', 'operational', 'runner'].includes(cat);
+    return false;
+  });
 
   const handleAssignAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -737,15 +808,16 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50 p-3 space-y-2 max-h-[500px] overflow-y-auto">
-                <div className="text-xs font-extrabold text-slate-700 px-2">
-                  Escalated Tickets ({supportTickets.length})
+                <div className="text-xs font-extrabold text-slate-700 px-2 flex items-center justify-between">
+                  <span>Support Inbox ({authorizedTickets.length})</span>
+                  <span className="text-[10px] text-slate-400 capitalize">Role: {opsAuth.actor.role.replace('_', ' ')}</span>
                 </div>
-                {supportTickets.length === 0 ? (
+                {authorizedTickets.length === 0 ? (
                   <p className="text-xs text-slate-400 italic p-4 text-center">
-                    No escalated support tickets currently.
+                    No authorized support tickets currently in queue.
                   </p>
                 ) : (
-                  supportTickets.map((ticket) => (
+                  authorizedTickets.map((ticket) => (
                     <button
                       key={ticket.id}
                       type="button"
@@ -756,9 +828,17 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
                           : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
                       }`}
                     >
-                      <div className="font-bold truncate">{ticket.userEmail || 'User'}</div>
-                      <div className="text-[10px] text-slate-400 uppercase">
-                        {ticket.userRole} • {ticket.status}
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold truncate">{ticket.userEmail || 'User'}</span>
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-extrabold uppercase">
+                          {ticket.category || 'general'}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 uppercase mt-1 flex items-center justify-between">
+                        <span>{ticket.userRole} • {ticket.status}</span>
+                        <span className={ticket.claimedByUid ? 'text-emerald-700 font-bold' : 'text-amber-600 font-bold'}>
+                          {ticket.claimedByUid ? `Claimed (${ticket.claimedByName || 'Admin'})` : 'Unclaimed'}
+                        </span>
                       </div>
                     </button>
                   ))
@@ -773,9 +853,24 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
                         <span className="font-extrabold text-slate-900">
                           User: {selectedTicket.userEmail} ({selectedTicket.userRole})
                         </span>
-                        <span className="text-emerald-700 font-bold uppercase">
-                          {selectedTicket.status}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          {!selectedTicket.claimedByUid ? (
+                            <button
+                              type="button"
+                              onClick={() => handleClaimTicket(selectedTicket)}
+                              className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg text-[10px] cursor-pointer shadow-xs"
+                            >
+                              Claim Ticket
+                            </button>
+                          ) : (
+                            <span className="text-slate-500 font-semibold text-[10px]">
+                              Claimed by: {selectedTicket.claimedByName || selectedTicket.claimedByUid}
+                            </span>
+                          )}
+                          <span className="text-emerald-700 font-bold uppercase">
+                            {selectedTicket.status}
+                          </span>
+                        </div>
                       </div>
                       <div className="p-3 bg-slate-50 rounded-2xl text-xs whitespace-pre-line text-slate-700 max-h-60 overflow-y-auto border border-slate-100">
                         {selectedTicket.chatHistory || 'No transcript available.'}

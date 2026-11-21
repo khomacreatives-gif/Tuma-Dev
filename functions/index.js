@@ -1512,5 +1512,265 @@ exports.recoverOnlineProviderListings = onCall(async (request) => {
   }
 });
 
+exports.applyLegacyReconciliation = onCall(async (request) => {
+  const uid = await requireOperationsAdmin(request);
+  const adminSnap = await db.collection('users').doc(uid).get();
+  const role = adminSnap.exists ? adminSnap.get('role') : null;
+  const status = adminSnap.exists ? adminSnap.get('accountStatus') : null;
+
+  if (
+    !adminSnap.exists ||
+    !['admin', 'operations_admin', 'super_admin'].includes(role) ||
+    status !== 'active'
+  ) {
+    throw new HttpsError('permission-denied', 'Active operations administrator permissions are required.');
+  }
+
+  const recordIds = request.data?.recordIds;
+  if (!Array.isArray(recordIds) || recordIds.length === 0 || recordIds.length > 500) {
+    throw new HttpsError('invalid-argument', 'recordIds must be an array between 1 and 500 items.');
+  }
+
+  let fixedCount = 0;
+  let failedCount = 0;
+  const errors = [];
+  const nowIso = new Date().toISOString();
+
+  for (const recordId of recordIds) {
+    if (typeof recordId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(recordId.trim())) {
+      failedCount += 1;
+      errors.push({ recordId: String(recordId), error: 'Invalid record identifier format.' });
+      continue;
+    }
+    const cleanId = recordId.trim();
+
+    try {
+      await db.runTransaction(async (transaction) => {
+        // 1. Check online_provider_profiles
+        const profRef = db.collection('online_provider_profiles').doc(cleanId);
+        const profSnap = await transaction.get(profRef);
+        if (profSnap.exists) {
+          const data = profSnap.data() || {};
+          const updates = {};
+          if (typeof data.moderationVersion !== 'number') updates.moderationVersion = 0;
+          if (typeof data.minValidListingVersion !== 'number') updates.minValidListingVersion = 0;
+          if (Object.keys(updates).length > 0) {
+            updates.updatedAt = nowIso;
+            transaction.update(profRef, updates);
+          }
+          return;
+        }
+
+        // 2. Check online_provider_applications
+        const appRef = db.collection('online_provider_applications').doc(cleanId);
+        const appSnap = await transaction.get(appRef);
+        if (appSnap.exists) {
+          const data = appSnap.data() || {};
+          const updates = {};
+          if (typeof data.moderationVersion !== 'number') updates.moderationVersion = 0;
+          if (typeof data.minValidListingVersion !== 'number') updates.minValidListingVersion = 0;
+          if (Object.keys(updates).length > 0) {
+            updates.updatedAt = nowIso;
+            transaction.update(appRef, updates);
+          }
+          return;
+        }
+
+        // 3. Check online_service_listings
+        const listingRef = db.collection('online_service_listings').doc(cleanId);
+        const listingSnap = await transaction.get(listingRef);
+        if (listingSnap.exists) {
+          const data = listingSnap.data() || {};
+          const updates = {};
+          if (typeof data.providerModerationVersion !== 'number') {
+            updates.providerModerationVersion = 0;
+            updates.updatedAt = nowIso;
+            transaction.update(listingRef, updates);
+          }
+          return;
+        }
+
+        throw new Error('Record not found or requires manual review.');
+      });
+
+      fixedCount += 1;
+    } catch (err) {
+      failedCount += 1;
+      errors.push({
+        recordId: cleanId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  // Record audit log entry using Firebase Admin SDK
+  try {
+    const auditId = `recon-audit-${Date.now()}`;
+    await db.collection('admin_audit_logs').doc(auditId).set({
+      id: auditId,
+      action: 'legacy_data_reconciliation',
+      actorUid: uid,
+      actorRole: role,
+      processedCount: recordIds.length,
+      fixedCount,
+      failedCount,
+      createdAt: nowIso,
+    });
+  } catch (auditErr) {
+    console.error('[ReconciliationCF] Failed to write audit log:', auditErr);
+  }
+
+  return {
+    success: failedCount === 0,
+    processedCount: recordIds.length,
+    fixedCount,
+    failedCount,
+    errors,
+  };
+});
+
+exports.claimSupportTicket = onCall(async (request) => {
+  const actorUid = await requireOperationsAdmin(request);
+  const ticketId = request.data?.ticketId;
+  if (!ticketId || typeof ticketId !== 'string') {
+    throw new HttpsError('invalid-argument', 'A valid ticket ID is required.');
+  }
+
+  const adminSnap = await db.collection('users').doc(actorUid).get();
+  const role = adminSnap.exists ? adminSnap.get('role') : null;
+  const fullName = adminSnap.exists ? adminSnap.get('fullName') : 'Administrator';
+  const status = adminSnap.exists ? adminSnap.get('accountStatus') : null;
+
+  if (!adminSnap.exists || status !== 'active' || !['super_admin', 'admin', 'operations_admin', 'financial_admin'].includes(role)) {
+    throw new HttpsError('permission-denied', 'An active authorized administrator is required.');
+  }
+
+  const ticketRef = db.collection('support_tickets').doc(ticketId);
+
+  return await db.runTransaction(async (transaction) => {
+    const ticketSnap = await transaction.get(ticketRef);
+    if (!ticketSnap.exists) {
+      throw new HttpsError('not-found', 'Support ticket not found.');
+    }
+    const data = ticketSnap.data() || {};
+    const category = data.category || 'general';
+
+    // Role-scoped access enforcement
+    if (role === 'financial_admin' && category !== 'financial') {
+      throw new HttpsError('permission-denied', 'Financial administrators can only claim financial support tickets.');
+    }
+    if (role === 'admin' && !['general', 'operational'].includes(category)) {
+      throw new HttpsError('permission-denied', 'Administrators are not authorized for this support category.');
+    }
+    if (role === 'operations_admin' && !['general', 'operational', 'runner'].includes(category)) {
+      throw new HttpsError('permission-denied', 'Operations administrators are not authorized for financial tickets.');
+    }
+
+    if (data.claimedByUid && data.claimedByUid !== actorUid) {
+      throw new HttpsError('already-exists', `Ticket is already claimed by another administrator (${data.claimedByName || data.claimedByUid}).`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const assignmentRecord = {
+      actorUid,
+      actorName: fullName,
+      action: data.claimedByUid ? 'takeover' : 'claim',
+      timestamp: nowIso,
+    };
+
+    transaction.update(ticketRef, {
+      claimedByUid: actorUid,
+      claimedByName: fullName,
+      claimedAt: data.claimedAt || nowIso,
+      status: 'in_progress',
+      assignedHistory: FieldValue.arrayUnion(assignmentRecord),
+      updatedAt: nowIso,
+    });
+
+    const auditId = `ticket-claim-${Date.now()}`;
+    transaction.set(db.collection('admin_audit_logs').doc(auditId), {
+      id: auditId,
+      action: data.claimedByUid ? 'support_ticket_takeover' : 'support_ticket_claim',
+      actorUid,
+      actorRole: role,
+      ticketId,
+      previousClaimant: data.claimedByUid || null,
+      newClaimant: actorUid,
+      createdAt: nowIso,
+    });
+
+    return { success: true, ticketId, claimedByUid: actorUid, claimedByName: fullName };
+  });
+});
+
+exports.reassignSupportTicket = onCall(async (request) => {
+  const actorUid = await requireOperationsAdmin(request);
+  const ticketId = request.data?.ticketId;
+  const newAssigneeUid = request.data?.newAssigneeUid;
+  const reason = request.data?.reason || '';
+
+  if (!ticketId || !newAssigneeUid) {
+    throw new HttpsError('invalid-argument', 'ticketId and newAssigneeUid are required.');
+  }
+
+  const adminSnap = await db.collection('users').doc(actorUid).get();
+  const role = adminSnap.exists ? adminSnap.get('role') : null;
+  const fullName = adminSnap.exists ? adminSnap.get('fullName') : 'Administrator';
+  if (!['super_admin', 'admin', 'operations_admin'].includes(role)) {
+    throw new HttpsError('permission-denied', 'Only Super Admin, Admin, or Operations Admin can reassign tickets.');
+  }
+
+  const ticketRef = db.collection('support_tickets').doc(ticketId);
+  const targetAdminSnap = await db.collection('users').doc(newAssigneeUid).get();
+  if (!targetAdminSnap.exists || targetAdminSnap.get('accountStatus') !== 'active') {
+    throw new HttpsError('not-found', 'Target administrator not found or inactive.');
+  }
+  const targetName = targetAdminSnap.get('fullName') || 'Administrator';
+
+  return await db.runTransaction(async (transaction) => {
+    const ticketSnap = await transaction.get(ticketRef);
+    if (!ticketSnap.exists) {
+      throw new HttpsError('not-found', 'Support ticket not found.');
+    }
+    const data = ticketSnap.data() || {};
+    const nowIso = new Date().toISOString();
+
+    const assignmentRecord = {
+      actorUid,
+      actorName: fullName,
+      action: 'reassign',
+      previousAssignee: data.claimedByUid || null,
+      newAssignee: newAssigneeUid,
+      reason,
+      timestamp: nowIso,
+    };
+
+    transaction.update(ticketRef, {
+      claimedByUid: newAssigneeUid,
+      claimedByName: targetName,
+      status: 'in_progress',
+      assignedHistory: FieldValue.arrayUnion(assignmentRecord),
+      updatedAt: nowIso,
+    });
+
+    const auditId = `ticket-reassign-${Date.now()}`;
+    transaction.set(db.collection('admin_audit_logs').doc(auditId), {
+      id: auditId,
+      action: 'support_ticket_reassign',
+      actorUid,
+      actorRole: role,
+      ticketId,
+      previousClaimant: data.claimedByUid || null,
+      newClaimant: newAssigneeUid,
+      reason,
+      createdAt: nowIso,
+    });
+
+    return { success: true, ticketId, claimedByUid: newAssigneeUid, claimedByName: targetName };
+  });
+});
+
+
+
 
 

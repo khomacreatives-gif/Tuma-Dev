@@ -1,18 +1,21 @@
 /**
  * TUMA "Ask Tuma" AI Assistant Widget
  * Floats on pages, recognizes user roles, queries the server-side Gemini endpoint (/api/ask-tuma),
- * and escalates to Operations via Firestore support_tickets.
+ * and escalates to Operations via Firestore support_tickets. Supports two-way customer-admin conversation.
  */
 
-import React, { useState } from 'react';
-import { X, Send, Bot, AlertCircle, CheckCircle2, ArrowRight, Loader2 } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { X, Send, Bot, AlertCircle, CheckCircle2, ArrowRight, Loader2, MessageSquare } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { isActiveOpsAdminProfile } from '../../lib/opsAuthorization';
 import {
   AskTumaChatMessage,
   AskTumaRole,
   AskTumaServiceError,
+  SupportTicketRecord,
   escalateAskTumaConversation,
+  fetchUserSupportTickets,
+  sendCustomerSupportMessage,
   sendAskTumaMessage,
 } from '../../services/askTuma.service';
 
@@ -27,6 +30,7 @@ export function AskTumaAssistant() {
       time: 'Just now',
     },
   ]);
+  const [activeTicket, setActiveTicket] = useState<SupportTicketRecord | null>(null);
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isEscalating, setIsEscalating] = useState(false);
@@ -51,6 +55,53 @@ export function AskTumaAssistant() {
           ? 'Customer'
           : 'Visitor';
 
+  const loadUserTickets = useCallback(async () => {
+    if (!isAuthenticated || isPrototypeSession || !user?.uid) return;
+    try {
+      const tickets = await fetchUserSupportTickets(user.uid);
+      const active = tickets.find((t) => t.status !== 'resolved');
+      if (active) {
+        setActiveTicket(active);
+        // Build message stream from ticket
+        const thread: AskTumaChatMessage[] = [
+          {
+            id: 't-init',
+            sender: 'ai',
+            text: `[Escalated Support Ticket #${active.id.slice(-6)}] — Status: ${active.status.replace(/_/g, ' ')}\n\nOriginal Transcript:\n${active.chatHistory}`,
+            time: 'Escalated',
+          },
+        ];
+        if (active.adminReply) {
+          thread.push({
+            id: 't-admin-reply',
+            sender: 'admin',
+            text: `Admin (${active.repliedByName || 'Operations'}): ${active.adminReply}`,
+            time: 'Admin Reply',
+          });
+        }
+        if (Array.isArray(active.messages)) {
+          for (const msg of active.messages) {
+            thread.push({
+              id: msg.id,
+              sender: msg.sender === 'admin' ? 'admin' : 'user',
+              text: msg.text,
+              time: new Date(msg.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            });
+          }
+        }
+        setMessages(thread);
+      }
+    } catch (err) {
+      console.warn('[AskTumaAssistant] Failed to load user tickets:', err);
+    }
+  }, [isAuthenticated, isPrototypeSession, user?.uid]);
+
+  useEffect(() => {
+    if (isOpen) {
+      loadUserTickets();
+    }
+  }, [isOpen, loadUserTickets]);
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = inputText.trim();
@@ -64,6 +115,27 @@ export function AskTumaAssistant() {
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
+    if (activeTicket) {
+      // Send message to active support ticket
+      setMessages((prev) => [...prev, userMsg]);
+      setInputText('');
+      setIsLoading(true);
+      try {
+        await sendCustomerSupportMessage(activeTicket.id, trimmed, user?.uid || '');
+        await loadUserTickets();
+      } catch (err) {
+        const friendly =
+          err instanceof AskTumaServiceError
+            ? err.message
+            : 'Failed to send support message. Please try again.';
+        setErrorMessage(friendly);
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    // Standard AI Chat
     const priorHistory = messages;
     setMessages((prev) => [...prev, userMsg]);
     setInputText('');
@@ -97,7 +169,7 @@ export function AskTumaAssistant() {
   };
 
   const handleEscalateToAdmin = async () => {
-    if (isEscalating) return;
+    if (isEscalating || activeTicket) return;
     setErrorMessage(null);
 
     if (!isAuthenticated || isPrototypeSession || !user?.uid) {
@@ -128,7 +200,7 @@ export function AskTumaAssistant() {
 
     setIsEscalating(true);
     try {
-      await escalateAskTumaConversation({
+      const ticketId = await escalateAskTumaConversation({
         isAuthenticated,
         isPrototypeSession,
         emailVerified,
@@ -137,22 +209,7 @@ export function AskTumaAssistant() {
         messages,
       });
 
-      const escalationReply: AskTumaChatMessage = {
-        id: `msg-${Date.now()}`,
-        sender: 'ai',
-        text: 'Your support ticket has been logged for TUMA Operations review. You can also reach support@tumamw.com directly.',
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        ...(isAdminUser
-          ? {
-              actionLink: {
-                label: 'Open Admin Command Center',
-                url: '/admin',
-              },
-            }
-          : {}),
-      };
-
-      setMessages((prev) => [...prev, escalationReply]);
+      await loadUserTickets();
       setEscalationSuccess(true);
       setTimeout(() => setEscalationSuccess(false), 5000);
     } catch (err) {
@@ -199,7 +256,9 @@ export function AskTumaAssistant() {
                     [{roleBadgeLabel}]
                   </span>
                 </div>
-                <p className="text-[10px] text-emerald-200">AI System Expert & Escalation Support</p>
+                <p className="text-[10px] text-emerald-200">
+                  {activeTicket ? `Active Support Ticket (#${activeTicket.id.slice(-6)})` : 'AI System Expert & Escalation Support'}
+                </p>
               </div>
             </div>
 
@@ -215,6 +274,13 @@ export function AskTumaAssistant() {
 
           {/* Messages Scroll Area */}
           <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50 text-xs">
+            {activeTicket && (
+              <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-900 font-semibold text-[11px] flex items-center gap-2">
+                <MessageSquare className="h-4 w-4 text-emerald-700 shrink-0" />
+                <span>Connected to Operations Support. Status: <strong className="uppercase">{activeTicket.status.replace(/_/g, ' ')}</strong></span>
+              </div>
+            )}
+
             {messages.map((m) => (
               <div
                 key={m.id}
@@ -224,7 +290,9 @@ export function AskTumaAssistant() {
                   className={`max-w-[82%] rounded-2xl p-3.5 space-y-2 ${
                     m.sender === 'user'
                       ? 'bg-emerald-700 text-white rounded-br-xs'
-                      : 'bg-white text-slate-800 border border-slate-200/80 shadow-xs rounded-bl-xs'
+                      : m.sender === 'admin'
+                        ? 'bg-sky-50 text-sky-950 border border-sky-200 shadow-xs rounded-bl-xs'
+                        : 'bg-white text-slate-800 border border-slate-200/80 shadow-xs rounded-bl-xs'
                   }`}
                 >
                   <p className="leading-relaxed whitespace-pre-line">{m.text}</p>
@@ -252,7 +320,7 @@ export function AskTumaAssistant() {
               <div className="flex justify-start">
                 <div className="max-w-[82%] rounded-2xl rounded-bl-xs p-3 bg-white text-slate-600 border border-slate-200/80 shadow-xs flex items-center gap-2">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-700" />
-                  <span>Ask Tuma is thinking...</span>
+                  <span>{activeTicket ? 'Sending support message...' : 'Ask Tuma is thinking...'}</span>
                 </div>
               </div>
             )}
@@ -276,17 +344,19 @@ export function AskTumaAssistant() {
 
           {/* Bottom Action / Input Bar */}
           <div className="p-3 bg-white border-t border-slate-200 space-y-2">
-            <div className="flex items-center justify-between text-[11px] px-1">
-              <span className="text-slate-500">Need human help?</span>
-              <button
-                type="button"
-                onClick={handleEscalateToAdmin}
-                disabled={isEscalating}
-                className="text-emerald-700 hover:text-emerald-900 disabled:opacity-50 font-bold underline cursor-pointer"
-              >
-                {isEscalating ? 'Logging ticket...' : 'Escalate to Operations Admin'}
-              </button>
-            </div>
+            {!activeTicket && (
+              <div className="flex items-center justify-between text-[11px] px-1">
+                <span className="text-slate-500">Need human help?</span>
+                <button
+                  type="button"
+                  onClick={handleEscalateToAdmin}
+                  disabled={isEscalating}
+                  className="text-emerald-700 hover:text-emerald-900 disabled:opacity-50 font-bold underline cursor-pointer"
+                >
+                  {isEscalating ? 'Logging ticket...' : 'Escalate to Operations Admin'}
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleSendMessage} className="flex gap-2">
               <input
@@ -295,7 +365,7 @@ export function AskTumaAssistant() {
                 onChange={(e) => setInputText(e.target.value)}
                 disabled={isLoading}
                 maxLength={1500}
-                placeholder="Ask about pricing, runners, or tasks..."
+                placeholder={activeTicket ? 'Type a reply to Operations Support...' : 'Ask about pricing, runners, or tasks...'}
                 className="flex-1 rounded-2xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20 outline-none disabled:opacity-60"
               />
               <button

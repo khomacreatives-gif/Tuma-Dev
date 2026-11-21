@@ -38,6 +38,18 @@ service cloud.firestore {
         isActiveAdminData(get(userPath).data);
     }
 
+    function isFinancialAdminData(userData) {
+      return userData.role == 'financial_admin' &&
+        userData.accountStatus == 'active';
+    }
+
+    function isFinancialAdmin() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuthenticated() &&
+        exists(userPath) &&
+        isFinancialAdminData(get(userPath).data);
+    }
+
     function isApprovedRunnerData(runnerData) {
       return runnerData.role == 'runner' &&
         runnerData.accountStatus == 'active' &&
@@ -641,16 +653,28 @@ service cloud.firestore {
       allow read: if (
         isEmailVerified() &&
         resource.data.createdBy == request.auth.uid
-      ) || isAdmin();
+      ) || isAdmin() || (
+        isFinancialAdmin() &&
+        resource.data.get('category', 'general') == 'financial'
+      );
       allow create: if (
         isEmailVerified() &&
         request.resource.data.createdBy == request.auth.uid
       ) || isAdmin();
-      allow update: if (
+      allow update: if isAdmin() || (
         isEmailVerified() &&
         resource.data.createdBy == request.auth.uid &&
-        request.resource.data.createdBy == resource.data.createdBy
-      ) || isAdmin();
+        request.resource.data.createdBy == resource.data.createdBy &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.userRole == resource.data.userRole &&
+        request.resource.data.userEmail == resource.data.userEmail &&
+        request.resource.data.chatHistory == resource.data.chatHistory &&
+        request.resource.data.get('adminReply', '') == resource.data.get('adminReply', '') &&
+        request.resource.data.status in ['pending_admin_review', 'replied', 'waiting_customer'] &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'messages', 'lastMessageAt', 'status', 'updatedAt'
+        ])
+      );
       allow delete: if isAdmin();
     }
 
@@ -838,9 +862,20 @@ service cloud.firestore {
         request.resource.data.id == resource.data.id &&
         request.resource.data.customerId == resource.data.customerId &&
         request.resource.data.providerId == resource.data.providerId &&
-        request.resource.data.createdAt == resource.data.createdAt
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.status in ['request_submitted', 'awaiting_provider_response', 'quotation_pending', 'quotation_accepted', 'declined', 'cancelled'] &&
+        (
+          // Customer can cancel or update requirements
+          (resource.data.customerId == request.auth.uid &&
+           (request.resource.data.status == resource.data.status || request.resource.data.status == 'cancelled')) ||
+          // Provider can respond or decline
+          (resource.data.providerId == request.auth.uid &&
+           request.resource.data.status in ['quotation_pending', 'declined', 'awaiting_provider_response']) ||
+          // Quotation accepted state transition
+          (request.resource.data.status == 'quotation_accepted' && resource.data.status in ['request_submitted', 'quotation_pending'])
+        )
       );
-      allow delete: if isAdmin();
+      allow delete: if false;
     }
 
     // Online Quotations (Enforces minimum K5,000 service fee)
@@ -873,7 +908,7 @@ service cloud.firestore {
             request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK)
         )
       );
-      allow delete: if isAdmin();
+      allow delete: if false;
     }
 
     // Online Projects
@@ -884,11 +919,15 @@ service cloud.firestore {
       ) || isAdmin();
       allow create: if isEmailVerified() &&
         request.resource.data.customerId == request.auth.uid &&
-        request.resource.data.tumaServiceFeeMWK >= 5000 &&
-        request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK;
-      allow update: if isAdmin() || (
-        isEmailVerified() &&
-        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
+        exists(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)) &&
+        get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.customerId == request.auth.uid &&
+        get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.status == 'pending' &&
+        request.resource.data.professionalFeeMWK == get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.professionalFeeMWK &&
+        request.resource.data.tumaServiceFeeMWK == get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.tumaServiceFeeMWK &&
+        request.resource.data.totalAmountMWK == get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.totalAmountMWK &&
+        request.resource.data.maxRevisions == get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.includedRevisions &&
+        request.resource.data.status == 'quotation_accepted';
+      allow update: if isEmailVerified() && (
         request.resource.data.id == resource.data.id &&
         request.resource.data.requestId == resource.data.requestId &&
         request.resource.data.quotationId == resource.data.quotationId &&
@@ -898,15 +937,38 @@ service cloud.firestore {
         request.resource.data.tumaServiceFeeMWK == resource.data.tumaServiceFeeMWK &&
         request.resource.data.totalAmountMWK == resource.data.totalAmountMWK &&
         request.resource.data.maxRevisions == resource.data.maxRevisions &&
-        request.resource.data.createdAt == resource.data.createdAt
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.get('paymentStatus', null) == resource.data.get('paymentStatus', null) &&
+        request.resource.data.get('providerEarnings', null) == resource.data.get('providerEarnings', null) &&
+        request.resource.data.get('paymentReference', null) == resource.data.get('paymentReference', null) &&
+        request.resource.data.get('transactionReference', null) == resource.data.get('transactionReference', null) &&
+        (
+          // Admin project management (cancellation, dispute triage, status override)
+          isAdmin() ||
+          // Provider transitions
+          (resource.data.providerId == request.auth.uid &&
+           resource.data.status in ['quotation_accepted', 'project_approved', 'in_progress', 'revision_requested'] &&
+           request.resource.data.status in ['in_progress', 'submitted_for_review']) ||
+          // Customer transitions
+          (resource.data.customerId == request.auth.uid &&
+           resource.data.status == 'submitted_for_review' &&
+           (
+             (request.resource.data.status == 'revision_requested' && resource.data.revisionCount < resource.data.maxRevisions && request.resource.data.revisionCount == resource.data.revisionCount + 1) ||
+             (request.resource.data.status == 'completed' && request.resource.data.revisionCount == resource.data.revisionCount)
+           ))
+        )
       );
-      allow delete: if isAdmin();
+      allow delete: if false;
     }
 
     // Online Project Reviews
     match /online_project_reviews/{reviewId} {
       allow read: if true;
-      allow create: if isEmailVerified() && request.resource.data.customerId == request.auth.uid;
+      allow create: if isEmailVerified() &&
+        request.resource.data.customerId == request.auth.uid &&
+        exists(/databases/$(database)/documents/online_projects/$(request.resource.data.projectId)) &&
+        get(/databases/$(database)/documents/online_projects/$(request.resource.data.projectId)).data.customerId == request.auth.uid &&
+        get(/databases/$(database)/documents/online_projects/$(request.resource.data.projectId)).data.status == 'completed';
       allow update, delete: if isAdmin();
     }
 

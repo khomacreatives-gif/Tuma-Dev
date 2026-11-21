@@ -4,7 +4,7 @@
  * authenticated support-ticket escalation to Firestore `/support_tickets`.
  */
 
-import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import { addDoc, collection, doc, getDocs, query, serverTimestamp, updateDoc, where, arrayUnion } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 
 export type AskTumaRole = 'visitor' | 'customer' | 'runner' | 'admin';
@@ -15,6 +15,40 @@ export interface AskTumaChatMessage {
   text: string;
   time: string;
   actionLink?: { label: string; url: string };
+}
+
+export interface SupportTicketMessage {
+  id: string;
+  sender: 'customer' | 'admin';
+  text: string;
+  createdAt: string;
+}
+
+export interface SupportTicketAssignmentRecord {
+  actorUid: string;
+  actorName: string;
+  action: string;
+  timestamp: string;
+  reason?: string;
+}
+
+export interface SupportTicketRecord {
+  id: string;
+  createdBy: string;
+  userRole: string;
+  userEmail: string;
+  chatHistory: string;
+  adminReply?: string;
+  repliedByName?: string;
+  status: string;
+  category?: string;
+  claimedByUid?: string | null;
+  claimedByName?: string | null;
+  claimedAt?: string | null;
+  messages?: SupportTicketMessage[];
+  assignedHistory?: SupportTicketAssignmentRecord[];
+  createdAt?: unknown;
+  lastMessageAt?: string;
 }
 
 export class AskTumaServiceError extends Error {
@@ -127,6 +161,48 @@ export async function sendAskTumaMessage(params: {
   };
 }
 
+export function classifySupportCategory(messages: AskTumaChatMessage[]): string {
+  const text = (Array.isArray(messages) ? messages : [])
+    .map((m) => m.text || '')
+    .join(' ')
+    .toLowerCase();
+
+  if (
+    text.includes('payment') ||
+    text.includes('paychangu') ||
+    text.includes('refund') ||
+    text.includes('fee') ||
+    text.includes('mwk') ||
+    text.includes('kwacha') ||
+    text.includes('charge') ||
+    text.includes('wallet')
+  ) {
+    return 'financial';
+  }
+  if (
+    text.includes('runner') ||
+    text.includes('driver') ||
+    text.includes('courier') ||
+    text.includes('application') ||
+    text.includes('verification') ||
+    text.includes('didit')
+  ) {
+    return 'runner';
+  }
+  if (
+    text.includes('task') ||
+    text.includes('errand') ||
+    text.includes('delivery') ||
+    text.includes('pin') ||
+    text.includes('handover') ||
+    text.includes('cancel') ||
+    text.includes('dispute')
+  ) {
+    return 'operational';
+  }
+  return 'general';
+}
+
 export async function escalateAskTumaConversation(params: {
   isAuthenticated: boolean;
   isPrototypeSession: boolean;
@@ -161,6 +237,8 @@ export async function escalateAskTumaConversation(params: {
     .join('\n')
     .slice(0, MAX_TICKET_TRANSCRIPT_LENGTH);
 
+  const category = classifySupportCategory(params.messages);
+
   try {
     const ticketRef = await addDoc(collection(db, 'support_tickets'), {
       createdBy: params.user.uid,
@@ -169,7 +247,14 @@ export async function escalateAskTumaConversation(params: {
       userEmail: params.user.email || '',
       chatHistory: transcript || 'User requested Operations support.',
       status: 'pending_admin_review',
+      category,
+      claimedByUid: null,
+      claimedByName: null,
+      claimedAt: null,
+      messages: [],
+      assignedHistory: [],
       createdAt: serverTimestamp(),
+      lastMessageAt: new Date().toISOString(),
     });
     return ticketRef.id;
   } catch {
@@ -178,5 +263,45 @@ export async function escalateAskTumaConversation(params: {
       500,
       'escalation-failed'
     );
+  }
+}
+
+export async function fetchUserSupportTickets(userId: string): Promise<SupportTicketRecord[]> {
+  if (!userId) return [];
+  try {
+    const q = query(collection(db, 'support_tickets'), where('createdBy', '==', userId));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as SupportTicketRecord));
+  } catch {
+    return [];
+  }
+}
+
+export async function sendCustomerSupportMessage(ticketId: string, text: string, userId: string): Promise<void> {
+  const clean = (text || '').trim();
+  if (!clean) {
+    throw new AskTumaServiceError('Please enter a message.', 400, 'invalid-argument');
+  }
+  if (clean.length > ASK_TUMA_MAX_MESSAGE_LENGTH) {
+    throw new AskTumaServiceError(`Message must be ${ASK_TUMA_MAX_MESSAGE_LENGTH} characters or fewer.`, 400, 'invalid-argument');
+  }
+
+  const msg: SupportTicketMessage = {
+    id: `msg-${Date.now()}`,
+    sender: 'customer',
+    text: clean,
+    createdAt: new Date().toISOString(),
+  };
+
+  try {
+    const ticketRef = doc(db, 'support_tickets', ticketId);
+    await updateDoc(ticketRef, {
+      messages: arrayUnion(msg),
+      status: 'pending_admin_review',
+      lastMessageAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+  } catch {
+    throw new AskTumaServiceError('Failed to send support message. Please try again.', 500, 'message-send-failed');
   }
 }
