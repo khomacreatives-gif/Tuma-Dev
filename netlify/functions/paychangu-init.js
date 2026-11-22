@@ -6,6 +6,12 @@
 import crypto from 'node:crypto';
 import { ServerAuthError, verifyFirebaseToken, getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
+import pilotAvailability from '../../functions/pilot-availability.js';
+
+const {
+  evaluatePilotAvailability,
+  parseStrictPilotConfiguration,
+} = pilotAvailability;
 
 const LILONGWE_ZONE_TARIFFS = {
   'Area 22_Lilongwe Town': { 'public_transport': 2000, 'boda_boda': 5000 },
@@ -393,6 +399,38 @@ export async function handler(req) {
       }
       if (task.status !== 'request_received') {
         throw new CheckoutHttpError(400, 'Payment can only be started for a newly submitted task.');
+      }
+
+      if (task.cityHub || task.pickup?.area || task.destination?.area) {
+        const pilotRef = db.collection('pilotConfigurations').doc('current');
+        const pilotSnap = await transaction.get(pilotRef);
+        if (!pilotSnap.exists) {
+          throw new CheckoutHttpError(
+            503,
+            'Central pilot availability configuration is not initialized. Ordering and payments are paused until Operations initializes service availability.'
+          );
+        }
+        const parsedPilot = parseStrictPilotConfiguration(pilotSnap.data());
+        if (!parsedPilot.valid) {
+          throw new CheckoutHttpError(
+            503,
+            parsedPilot.errorMessage || 'Central pilot availability configuration is invalid.'
+          );
+        }
+        const pilotConfig = parsedPilot.config;
+        const availabilityCheck = evaluatePilotAvailability(pilotConfig, {
+          city: task.cityHub || pilotConfig.cityHub,
+          pickupArea: task.pickup?.area,
+          dropoffArea: task.destination?.area,
+          category: task.category,
+          categoryTitle: task.categoryTitle,
+        });
+        if (!availabilityCheck.allowed) {
+          throw new CheckoutHttpError(
+            400,
+            availabilityCheck.errorMessage || 'This task location or category is unavailable under current TUMA pilot settings.'
+          );
+        }
       }
 
       let fare;

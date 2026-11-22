@@ -31,7 +31,7 @@ import {
   Plus,
   Phone
 } from 'lucide-react';
-import { SERVICE_CATEGORIES, MALAWI_CITIES } from '../../data/tumaData';
+import { SERVICE_CATEGORIES } from '../../data/tumaData';
 import { 
   TaskCategory, 
   TaskUrgency, 
@@ -49,10 +49,13 @@ import {
   getTravelDistanceOption 
 } from '../../lib/utils';
 import { TaskService } from '../../services/task.service';
-import { 
-  PilotRegistry, 
-  mapTaskCategoryToPilotName,
+import {
+  APPROVED_PILOT_CITIES,
+  PILOT_CITY_AREAS,
+  PilotRegistry,
+  isValidMalawiPhone,
 } from '../../data/demoPilotRegistry';
+import { PilotConfigService } from '../../services/pilotConfig.service';
 import { TumaDraftStorage } from '../../data/tumaDraftStorage';
 import { useConnectionStatus } from '../common/ConnectionStatusBanner';
 import { useAuth } from '../../context/AuthContext';
@@ -85,23 +88,37 @@ export function HireRunnerModal({
   onRequestCustomerSignIn,
 }: HireRunnerModalProps) {
   const [pilotSettings, setPilotSettings] = useState<PilotLaunchSettings>(() => PilotRegistry.getSettings());
+  const [pilotStatusMeta, setPilotStatusMeta] = useState(() => PilotRegistry.getStatusMeta());
 
   useEffect(() => {
     const syncPilot = () => {
       setPilotSettings(PilotRegistry.getSettings());
+      setPilotStatusMeta(PilotRegistry.getStatusMeta());
     };
+    const unsubscribeFirestore = PilotConfigService.subscribe((updated) => {
+      setPilotSettings(updated);
+      setPilotStatusMeta(PilotRegistry.getStatusMeta());
+    });
+    if (isOpen) {
+      void PilotConfigService.fetchCurrent().then((latest) => {
+        setPilotSettings(latest);
+        setPilotStatusMeta(PilotRegistry.getStatusMeta());
+      });
+    }
     window.addEventListener('tuma_pilot_settings_updated', syncPilot);
-    window.addEventListener('storage', syncPilot);
     return () => {
+      unsubscribeFirestore();
       window.removeEventListener('tuma_pilot_settings_updated', syncPilot);
-      window.removeEventListener('storage', syncPilot);
     };
-  }, []);
+  }, [isOpen]);
 
   // 3-Step Wizard: 1 = What do you need?, 2 = Where should we go?, 3 = Review & Confirm, 4 = Success Confirmation
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [category, setCategory] = useState<TaskCategory>(initialCategory);
-  const [city, setCity] = useState<MalawiCity>(pilotSettings.cityHub || 'Lilongwe');
+  const [city, setCity] = useState<MalawiCity>(() => {
+    if (pilotSettings.activeCities?.includes('Lilongwe')) return 'Lilongwe';
+    return pilotSettings.activeCities?.[0] || pilotSettings.cityHub || 'Lilongwe';
+  });
   
   // Connection status & Draft storage
   const { isOnline } = useConnectionStatus();
@@ -192,7 +209,10 @@ export function HireRunnerModal({
     if (!isFormBlank) return;
 
     setCategory(draft.category || initialCategory);
-    setCity(draft.city || pilotSettings.cityHub || 'Lilongwe');
+    const safeDraftCity = (APPROVED_PILOT_CITIES as readonly string[]).includes(draft.city)
+      ? draft.city
+      : pilotSettings.activeCities?.[0] || 'Lilongwe';
+    setCity(safeDraftCity);
     setTitle(draft.title || '');
     setDescription(draft.description || '');
     setPickupArea(draft.pickupArea || '');
@@ -337,7 +357,10 @@ export function HireRunnerModal({
   const handleLoadDraft = () => {
     if (!savedDraft) return;
     setCategory(savedDraft.category);
-    setCity(savedDraft.city);
+    const safeDraftCity = (APPROVED_PILOT_CITIES as readonly string[]).includes(savedDraft.city)
+      ? savedDraft.city
+      : pilotSettings.activeCities?.[0] || 'Lilongwe';
+    setCity(safeDraftCity);
     setTitle(savedDraft.title || '');
     setDescription(savedDraft.description || '');
     setPickupArea(savedDraft.pickupArea || '');
@@ -377,19 +400,31 @@ export function HireRunnerModal({
 
   // Step 1 to Step 2 Validation & Navigation
   const handleProceedToLocations = () => {
-    // Check category pilot availability
-    const pilotName = mapTaskCategoryToPilotName(category);
-    const isCategoryAllowed = pilotSettings.availableCategories.includes(pilotName) ||
-      (pilotName === 'Documents & Office Errands' && pilotSettings.availableCategories.includes('Documents & Office')) ||
-      (pilotName === 'Documents & Office' && pilotSettings.availableCategories.includes('Documents & Office Errands'));
+    if (
+      pilotStatusMeta.state !== 'loaded' ||
+      pilotSettings.status !== 'open' ||
+      pilotSettings.capacity === 'paused' ||
+      pilotSettings.serviceHours.includes('closed') ||
+      pilotSettings.serviceHours.length === 0
+    ) {
+      const statusCheck = PilotRegistry.evaluateRequest({ city, category });
+      setValidationError(
+        statusCheck.errorMessage || 'TUMA ordering is temporarily unavailable right now. Please check back later.'
+      );
+      return;
+    }
 
-    if (pilotSettings.availableCategories.length > 0 && !isCategoryAllowed) {
-      setValidationError(`Notice: The "${selectedCategoryDef.title}" category is not enabled for the initial Lilongwe pilot.`);
+    // Check category availability against central pilot settings
+    const isCategoryAllowed = pilotSettings.availableCategoryIds.includes(category);
+    if (!isCategoryAllowed) {
+      setValidationError(
+        `Notice: The "${selectedCategoryDef.title}" category is currently paused in this operating configuration.`
+      );
       return;
     }
 
     // Require task description
-    if (!description.trim() && !title.trim()) {
+    if (!description.trim()) {
       setValidationError('Please describe what you need done.');
       return;
     }
@@ -421,21 +456,27 @@ export function HireRunnerModal({
       setValidationError('Please provide both the Area and a recognizable Landmark for delivery destination.');
       return;
     }
-    if (!customerPhone.trim() && !profile?.phoneNumber) {
-      setValidationError('Please enter a valid Malawi contact phone number (+265).');
+
+    const effectivePhone = customerPhone.trim() || profile?.phoneNumber || '';
+    if (!isValidMalawiPhone(effectivePhone)) {
+      setValidationError('Please enter a valid Malawi phone number (e.g. +265 999 123 456 or 0999 123 456).');
       return;
     }
 
-    // Pilot coverage rules evaluation
+    // Central pilot availability, area, category, and schedule validation
     const evalResult = PilotRegistry.evaluateRequest({
       city,
       category,
+      categoryTitle: selectedCategoryDef.title,
       pickupArea,
       dropoffArea,
+      isScheduled,
+      preferredDate: isScheduled ? preferredDate : undefined,
+      preferredTime: isScheduled ? preferredTime : 'As soon as possible',
     });
 
     if (!evalResult.allowed) {
-      setValidationError(evalResult.errorMessage || 'This errand request cannot be accepted under current pilot settings.');
+      setValidationError(evalResult.errorMessage || 'This errand request cannot be accepted under current TUMA service settings.');
       return;
     }
 
@@ -451,15 +492,26 @@ export function HireRunnerModal({
       return;
     }
 
+    const effectivePhone = customerPhone.trim() || profile?.phoneNumber || '';
+    if (!isValidMalawiPhone(effectivePhone)) {
+      setValidationError('Please enter a valid Malawi phone number (e.g. +265 999 123 456 or 0999 123 456).');
+      setStep(2);
+      return;
+    }
+
     const evalResult = PilotRegistry.evaluateRequest({
       city,
       category,
+      categoryTitle: selectedCategoryDef.title,
       pickupArea,
       dropoffArea,
+      isScheduled,
+      preferredDate: isScheduled ? preferredDate : undefined,
+      preferredTime: isScheduled ? preferredTime : 'As soon as possible',
     });
 
     if (!evalResult.allowed) {
-      setValidationError(evalResult.errorMessage || 'This errand request cannot be accepted under current pilot settings.');
+      setValidationError(evalResult.errorMessage || 'This errand request cannot be accepted under current TUMA service settings.');
       setStep(2);
       return;
     }
@@ -485,13 +537,10 @@ export function HireRunnerModal({
       setIsSubmitting(true);
       setValidationError('');
 
-      // Generate random 4-digit handover PIN for this errand
-      const securityPin = Math.floor(1000 + Math.random() * 9000).toString();
-
       const creationInput: TaskCreationInput = {
         customerId: user.uid,
         customerName: profile?.fullName || user.displayName || customerName.trim() || 'Valued Customer',
-        customerPhone: customerPhone.trim() || profile?.phoneNumber || '',
+        customerPhone: effectivePhone,
         category,
         categoryTitle: selectedCategoryDef.title,
         title: title.trim() || `${selectedCategoryDef.title} (${pickupArea} to ${dropoffArea})`,
@@ -512,32 +561,24 @@ export function HireRunnerModal({
         travelDistanceRange: travelDistance,
         travelDistanceLabel: currentDistanceOpt.fullTitle,
         preferredTime: isScheduled && preferredDate ? `${preferredDate} (${preferredTime})` : preferredTime || 'Today, ASAP',
+        isScheduled,
+        preferredDate: isScheduled ? preferredDate : undefined,
         urgency,
-        estimatedFareMWK: serviceFeeTotal,
-        fareBreakdown: {
-          baseServiceFee: transparentFare.baseServiceFee,
-          travelDistanceFee: transparentFare.travelDistanceFee,
-          urgencyFee: transparentFare.urgencyFee,
-          complexityAdjustmentFee: transparentFare.complexityAdjustmentFee,
-          serviceFeeTotal: transparentFare.serviceFeeTotal,
-          runnerEstimatedEarningsMWK: transparentFare.runnerEstimatedEarningsMWK,
-          currency: 'MWK',
-        },
         paymentPreference,
         hasItemBudget: hasEffectiveItemBudget,
         itemBudgetMWK: hasEffectiveItemBudget ? effectiveItemBudget : undefined,
         itemBudgetNote: hasEffectiveItemBudget && itemBudgetNote.trim() ? itemBudgetNote.trim() : undefined,
-        securityPin,
       };
 
       try {
         const canonicalTask = await TaskFirestoreService.createTask(creationInput);
+        const resolvedPin = await TaskFirestoreService.getCustomerHandoverSecret(canonicalTask.id);
 
         TumaDraftStorage.clearCustomerDraft();
         setSavedDraft(null);
 
         setCreatedCanonicalTask(canonicalTask);
-        setCreatedDisplayPin(securityPin);
+        setCreatedDisplayPin(resolvedPin || '');
         setIsProductionTask(true);
 
         if (onTaskCreated) {
@@ -561,7 +602,7 @@ export function HireRunnerModal({
             estimatedDistanceKm: travelDistance === 'same_area' ? 2 : travelDistance === 'short_trip' ? 4 : travelDistance === 'medium_trip' ? 8 : travelDistance === 'longer_trip' ? 15 : 4.5,
           });
           legacyTask.id = canonicalTask.id;
-          legacyTask.securityPin = securityPin;
+          legacyTask.securityPin = resolvedPin || '';
           onTaskCreated(legacyTask);
         }
 
@@ -824,6 +865,24 @@ export function HireRunnerModal({
           {/* ========================================================================= */}
           {step === 1 && (
             <div className="space-y-5 animate-in fade-in">
+              {(pilotStatusMeta.state !== 'loaded' ||
+                pilotSettings.status !== 'open' ||
+                pilotSettings.capacity === 'paused' ||
+                pilotSettings.serviceHours.includes('closed') ||
+                pilotSettings.serviceHours.length === 0) && (
+                <div className="p-3.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl text-xs flex items-start space-x-2.5">
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="font-bold block">Ordering Temporarily Unavailable</strong>
+                    <span>
+                      {PilotRegistry.evaluateRequest({ city, category }).errorMessage ||
+                        pilotStatusMeta.errorMessage ||
+                        'TUMA ordering is currently paused by Operations. Please check back soon.'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
                   1. Choose an Errand Category
@@ -831,10 +890,7 @@ export function HireRunnerModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {SERVICE_CATEGORIES.map((cat) => {
                     const isSelected = category === cat.id;
-                    const pilotName = mapTaskCategoryToPilotName(cat.id);
-                    const isCategoryAllowed = pilotSettings.availableCategories.includes(pilotName) ||
-                      (pilotName === 'Documents & Office Errands' && pilotSettings.availableCategories.includes('Documents & Office')) ||
-                      (pilotName === 'Documents & Office' && pilotSettings.availableCategories.includes('Documents & Office Errands'));
+                    const isCategoryAllowed = pilotSettings.availableCategoryIds.includes(cat.id);
 
                     return (
                       <button
@@ -843,7 +899,9 @@ export function HireRunnerModal({
                         onClick={() => {
                           setCategory(cat.id);
                           if (!isCategoryAllowed) {
-                            setValidationError(`Notice: The "${cat.title}" category is not enabled for the initial Lilongwe pilot.`);
+                            setValidationError(
+                              `Notice: The "${cat.title}" category is currently paused in this operating configuration.`
+                            );
                           } else {
                             setValidationError('');
                           }
@@ -871,11 +929,11 @@ export function HireRunnerModal({
                             </span>
                             {isCategoryAllowed ? (
                               <span className="text-[10px] text-emerald-800 font-semibold">
-                                Pilot Active
+                                Available
                               </span>
                             ) : (
-                              <span className="text-[10px] text-slate-400">
-                                Post-pilot
+                              <span className="text-[10px] text-amber-700 font-semibold">
+                                Paused
                               </span>
                             )}
                           </div>
@@ -1077,7 +1135,7 @@ export function HireRunnerModal({
                       <span>Pickup Location</span>
                     </div>
 
-                    {/* Subtle City Indicator */}
+                    {/* City Selector (Approved TUMA Cities Only) */}
                     <div className="flex items-center space-x-1 text-[11px] text-slate-600">
                       <span>City:</span>
                       <select
@@ -1086,14 +1144,18 @@ export function HireRunnerModal({
                           setCity(e.target.value as MalawiCity);
                           setPickupArea('');
                           setDropoffArea('');
+                          setValidationError('');
                         }}
                         className="bg-white border border-slate-300 rounded-lg px-2 py-0.5 text-xs font-bold text-slate-800 focus:outline-hidden"
                       >
-                        {MALAWI_CITIES.map((c) => (
-                          <option key={c.city} value={c.city}>
-                            {c.city} {c.city === pilotSettings.cityHub ? '(Pilot Hub)' : ''}
-                          </option>
-                        ))}
+                        {APPROVED_PILOT_CITIES.map((cityName) => {
+                          const isCityActive = pilotSettings.activeCities.includes(cityName);
+                          return (
+                            <option key={cityName} value={cityName}>
+                              {cityName} {isCityActive ? '(Active)' : '(Closed)'}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                   </div>
@@ -1150,22 +1212,36 @@ export function HireRunnerModal({
                     </div>
                   )}
 
-                  {/* Lilongwe Area Quick Suggestions */}
-                  {city === 'Lilongwe' && (
-                    <div className="pt-1 flex flex-wrap gap-1.5 items-center">
-                      <span className="text-[10px] text-slate-400">Suggestions:</span>
-                      {['Area 47', 'City Centre', 'Area 10', 'Area 18', 'Old Town', 'Kanengo'].map((ar) => (
+                  {/* Approved Area Quick Suggestions for Selected City */}
+                  <div className="pt-1 flex flex-wrap gap-1.5 items-center">
+                    <span className="text-[10px] text-slate-500 font-semibold">Approved areas in {city}:</span>
+                    {(PILOT_CITY_AREAS[city] || []).map((ar) => {
+                      const activeAreasForCity =
+                        city !== 'Other' ? pilotSettings.activeAreasByCity?.[city] || [] : [];
+                      const isAreaOpen = pilotSettings.activeCities.includes(city as any) && activeAreasForCity.includes(ar);
+                      return (
                         <button
                           key={`pickup-sugg-${ar}`}
                           type="button"
-                          onClick={() => setPickupArea(ar)}
-                          className="text-[10px] px-2 py-0.5 rounded-md bg-white hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200 transition-colors text-slate-600 cursor-pointer"
+                          disabled={!isAreaOpen}
+                          onClick={() => {
+                            setPickupArea(ar);
+                            setValidationError('');
+                          }}
+                          title={isAreaOpen ? `Select ${ar}` : `${ar} is currently paused`}
+                          className={`text-[10px] px-2 py-0.5 rounded-md border transition-colors ${
+                            isAreaOpen
+                              ? pickupArea === ar
+                                ? 'bg-emerald-600 text-white border-emerald-600 cursor-pointer font-semibold'
+                                : 'bg-white hover:bg-emerald-50 hover:text-emerald-800 border-slate-200 text-slate-700 cursor-pointer'
+                              : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
+                          }`}
                         >
                           {ar}
                         </button>
-                      ))}
-                    </div>
-                  )}
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* 2. Destination Card */}
@@ -1229,22 +1305,36 @@ export function HireRunnerModal({
                     </div>
                   )}
 
-                  {/* Lilongwe Area Quick Suggestions */}
-                  {city === 'Lilongwe' && (
-                    <div className="pt-1 flex flex-wrap gap-1.5 items-center">
-                      <span className="text-[10px] text-slate-400">Suggestions:</span>
-                      {['Area 43', 'Area 10', 'Area 3', 'Area 47', 'Area 25', 'Area 9'].map((ar) => (
+                  {/* Approved Area Quick Suggestions for Selected City */}
+                  <div className="pt-1 flex flex-wrap gap-1.5 items-center">
+                    <span className="text-[10px] text-slate-500 font-semibold">Approved areas in {city}:</span>
+                    {(PILOT_CITY_AREAS[city] || []).map((ar) => {
+                      const activeAreasForCity =
+                        city !== 'Other' ? pilotSettings.activeAreasByCity?.[city] || [] : [];
+                      const isAreaOpen = pilotSettings.activeCities.includes(city as any) && activeAreasForCity.includes(ar);
+                      return (
                         <button
                           key={`dropoff-sugg-${ar}`}
                           type="button"
-                          onClick={() => setDropoffArea(ar)}
-                          className="text-[10px] px-2 py-0.5 rounded-md bg-white hover:bg-emerald-50 hover:text-emerald-800 border border-slate-200 transition-colors text-slate-600 cursor-pointer"
+                          disabled={!isAreaOpen}
+                          onClick={() => {
+                            setDropoffArea(ar);
+                            setValidationError('');
+                          }}
+                          title={isAreaOpen ? `Select ${ar}` : `${ar} is currently paused`}
+                          className={`text-[10px] px-2 py-0.5 rounded-md border transition-colors ${
+                            isAreaOpen
+                              ? dropoffArea === ar
+                                ? 'bg-emerald-600 text-white border-emerald-600 cursor-pointer font-semibold'
+                                : 'bg-white hover:bg-emerald-50 hover:text-emerald-800 border-slate-200 text-slate-700 cursor-pointer'
+                              : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
+                          }`}
                         >
                           {ar}
                         </button>
-                      ))}
-                    </div>
-                  )}
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -1313,38 +1403,51 @@ export function HireRunnerModal({
                       <span className="font-semibold text-slate-700">Today, as soon as possible</span>
                       <button
                         type="button"
-                        onClick={() => setIsScheduled(true)}
+                        onClick={() => {
+                          setIsScheduled(true);
+                          if (!preferredTime || preferredTime === 'As soon as possible') {
+                            setPreferredTime('10:00');
+                          }
+                        }}
                         className="text-[11px] text-emerald-700 font-bold hover:underline cursor-pointer"
                       >
                         Schedule for later
                       </button>
                     </div>
                   ) : (
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="date"
-                        value={preferredDate}
-                        onChange={(e) => setPreferredDate(e.target.value)}
-                        className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-emerald-600"
-                      />
-                      <input
-                        type="text"
-                        value={preferredTime}
-                        onChange={(e) => setPreferredTime(e.target.value)}
-                        placeholder="e.g. 10:00 AM"
-                        className="w-28 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-emerald-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsScheduled(false);
-                          setPreferredTime('As soon as possible');
-                        }}
-                        className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
-                        title="Reset to ASAP"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                    <div className="space-y-1">
+                      <div className="flex items-center space-x-2">
+                        <input
+                          type="date"
+                          required
+                          min={new Date().toISOString().split('T')[0]}
+                          value={preferredDate}
+                          onChange={(e) => setPreferredDate(e.target.value)}
+                          className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-emerald-600"
+                        />
+                        <input
+                          type="text"
+                          required
+                          value={preferredTime}
+                          onChange={(e) => setPreferredTime(e.target.value)}
+                          placeholder="e.g. 10:00"
+                          className="w-28 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:border-emerald-600"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsScheduled(false);
+                            setPreferredTime('As soon as possible');
+                          }}
+                          className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+                          title="Reset to ASAP"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <span className="text-[10px] text-slate-500 block">
+                        Enter a future date and time (e.g. 09:30 or 14:00) within active operating hours.
+                      </span>
                     </div>
                   )}
                 </div>
@@ -1728,28 +1831,36 @@ export function HireRunnerModal({
 
                 <div className="text-xs text-slate-300 pt-2 border-t border-slate-800 flex items-center justify-center space-x-2">
                   <span>Handover Security PIN:</span>
-                  <strong className="font-mono text-emerald-400 text-sm">{createdDisplayPin}</strong>
+                  {createdDisplayPin ? (
+                    <strong className="font-mono text-emerald-400 text-sm">{createdDisplayPin}</strong>
+                  ) : (
+                    <span className="text-amber-300 text-[11px] font-medium">
+                      Check &ldquo;Track this task&rdquo; for your 4-digit handover PIN
+                    </span>
+                  )}
                 </div>
 
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={handleCopyCodeAndPin}
-                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 transition-all cursor-pointer"
-                  >
-                    {copiedCode ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        <span className="text-emerald-400 font-bold">Copied Reference & PIN!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5 text-slate-400" />
-                        <span>Copy Reference & PIN</span>
-                      </>
-                    )}
-                  </button>
-                </div>
+                {createdDisplayPin && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={handleCopyCodeAndPin}
+                      className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 transition-all cursor-pointer"
+                    >
+                      {copiedCode ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span className="text-emerald-400 font-bold">Copied Reference & PIN!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Copy Reference & PIN</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
 
                 <p className="text-[10px] text-slate-400 leading-normal">
                   Never share your 4-digit PIN until your runner delivers your errand in person.
@@ -1764,7 +1875,9 @@ export function HireRunnerModal({
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>Estimated service fee:</span>
-                  <span className="font-bold text-slate-900">{formatMWK(serviceFeeTotal)}</span>
+                  <span className="font-bold text-slate-900">
+                    {formatMWK(createdCanonicalTask?.estimatedFareMWK ?? serviceFeeTotal)}
+                  </span>
                 </div>
                 {hasEffectiveItemBudget && (
                   <div className="flex justify-between text-slate-600">

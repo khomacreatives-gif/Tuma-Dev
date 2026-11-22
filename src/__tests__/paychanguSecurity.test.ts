@@ -1681,4 +1681,64 @@ describe('PayChangu Init & Webhook Security Verification', () => {
     expect(activeStore.getCol('payment_intents').size).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('fails closed with 503 on PayChangu init when task specifies location fields and /pilotConfigurations/current is missing', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    mockVerifyFirebaseToken.mockResolvedValue({
+      uid: 'cust-verified-503',
+      email: 'cust@example.mw',
+      emailVerified: true,
+      role: 'customer',
+    });
+
+    await activeStore.db.collection('users').doc('cust-verified-503').set({
+      role: 'customer',
+      accountStatus: 'active',
+    });
+
+    await activeStore.db.collection('tasks').doc('task-pay-failclosed').set({
+      id: 'task-pay-failclosed',
+      referenceCode: 'TUMA-9999',
+      customerId: 'cust-verified-503',
+      category: 'pickup_delivery',
+      cityHub: 'Lilongwe',
+      pickup: { area: 'Area 47', landmark: 'Gate 2' },
+      destination: { area: 'Old Town', landmark: 'Post Office' },
+      travelDistanceRange: 'short_trip',
+      urgency: 'standard',
+      estimatedFareMWK: 7500,
+      fareBreakdown: {
+        baseServiceFee: 5000,
+        travelDistanceFee: 2500,
+        urgencyFee: 0,
+        serviceFeeTotal: 7500,
+        runnerEstimatedEarningsMWK: 6000,
+      },
+      paymentStatus: 'pending',
+      status: 'request_received',
+    });
+
+    const res = await paychanguInitHandler(
+      new Request('https://tumamw.com/api/paychangu-init', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer verified-cust-token',
+        },
+        body: JSON.stringify({
+          paymentType: 'task_service_fee',
+          taskId: 'task-pay-failclosed',
+          customerEmail: 'cust@example.mw',
+        }),
+      })
+    );
+
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.success).toBe(false);
+    expect(activeStore.getCol('payment_intents').size).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

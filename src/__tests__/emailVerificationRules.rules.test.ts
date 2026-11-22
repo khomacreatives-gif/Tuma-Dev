@@ -125,6 +125,29 @@ describe('TUMA Firebase Auth email_verified Claim Firestore Rules', () => {
       await setDoc(doc(db, 'tasks', seededTaskId, 'secrets', 'handover'), {
         pin: '1234',
       });
+
+      await setDoc(doc(db, 'pilotConfigurations', 'current'), {
+        status: 'open',
+        cityHub: 'Lilongwe',
+        activeCities: ['Lilongwe', 'Blantyre', 'Zomba', 'Mzuzu'],
+        activeAreasByCity: {
+          Lilongwe: ['Lilongwe Town / City Centre', 'Area 3', 'Area 9', 'Area 10', 'Area 18', 'Area 25', 'Area 43', 'Area 47', 'Old Town', 'Kanengo'],
+          Blantyre: ['Central Business District (CBD)', 'Limbe Commercial District', 'Namiwawa & Sunnyside', 'Chichiri & Masauko Chipembere Hwy', 'Nyambadwe & BCA Hill', 'Mandala & Ginnery Corner', 'Kameza & Chileka Area'],
+          Zomba: ['UNIMA / Chancellor College', 'Zomba City Centre', 'Chinamwali & Matawale', 'Gymkhana & Sadzi'],
+          Mzuzu: ['Katoto & Mzuzu CBD', 'Zolozolo & Luwinga Campus', 'Chibavi & Mzuzu Central Hospital'],
+        },
+        availableCategoryIds: [
+          'grocery_market',
+          'pickup_delivery',
+          'pharmacy_medical',
+          'document_courier',
+          'queue_standing',
+          'personal_errand',
+          'custom_errand',
+        ],
+        serviceHours: ['morning', 'afternoon'],
+        capacity: 'normal',
+      });
     });
   }
 
@@ -265,9 +288,13 @@ describe('TUMA Firebase Auth email_verified Claim Firestore Rules', () => {
         id: 'verified_cust_task',
         referenceCode: 'TUMA-VER-2',
         customerId: verifiedCustomerUid,
+        customerPhone: '+265 999 123 456',
         category: 'pickup_delivery',
         cityHub: 'Lilongwe',
+        pickup: { area: 'Area 10', landmark: 'Near Crossroads Hotel' },
+        destination: { area: 'Area 3', landmark: 'Near Main Post Office' },
         estimatedFareMWK: 7500,
+        paymentStatus: 'pending',
         status: 'request_received',
       })
     );

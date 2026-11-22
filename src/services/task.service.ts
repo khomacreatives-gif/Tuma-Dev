@@ -95,25 +95,36 @@ export class TaskService {
     const cityPrefix = (input.cityHub || 'LL').slice(0, 2).toUpperCase();
     const taskId = `TUMA-${cityPrefix}-${shortRef}`;
 
+    const estimatedFareMWK = input.estimatedFareMWK ?? 5000;
+    const fareBreakdown = input.fareBreakdown ?? {
+      baseServiceFee: estimatedFareMWK,
+      travelDistanceFee: 0,
+      urgencyFee: 0,
+      complexityAdjustmentFee: 0,
+      serviceFeeTotal: estimatedFareMWK,
+      runnerEstimatedEarningsMWK: Math.round(estimatedFareMWK * 0.8),
+      currency: 'MWK' as const,
+    };
+
     return {
       id: taskId,
       referenceCode: `TUMA-${shortRef}`,
-      customerId: input.customerId,
+      customerId: input.customerId || '',
       customerName: input.customerName,
       customerPhone: input.customerPhone,
       category: input.category,
-      categoryTitle: input.categoryTitle,
+      categoryTitle: input.categoryTitle || input.category,
       title: input.title,
       description: input.description,
       cityHub: input.cityHub,
       pickup: input.pickup,
       destination: input.destination,
       travelDistanceRange: input.travelDistanceRange,
-      travelDistanceLabel: input.travelDistanceLabel,
+      travelDistanceLabel: input.travelDistanceLabel || 'Short trip — 3 to 5 km',
       preferredTime: input.preferredTime,
       urgency: input.urgency,
-      estimatedFareMWK: input.estimatedFareMWK,
-      fareBreakdown: input.fareBreakdown,
+      estimatedFareMWK,
+      fareBreakdown,
       paymentPreference: input.paymentPreference,
       paymentStatus: 'pending',
       hasItemBudget: input.hasItemBudget,

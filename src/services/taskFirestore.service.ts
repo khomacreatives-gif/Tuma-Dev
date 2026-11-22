@@ -21,7 +21,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  setDoc,
   updateDoc,
   runTransaction,
   query,
@@ -69,7 +68,11 @@ import {
   ClarificationChannel,
   UserProfile,
 } from '../types';
-import { TaskService } from './task.service';
+import { PilotConfigService } from './pilotConfig.service';
+import {
+  PilotRegistry,
+  isValidMalawiPhone,
+} from '../data/demoPilotRegistry';
 
 export interface TaskAssignmentActor {
   uid: string;
@@ -430,65 +433,126 @@ export interface TaskQueryFilterOptions {
 
 export class TaskFirestoreService {
   /**
-   * Create a new canonical task in Firestore `/tasks/{taskId}`
-   * 
+   * Create a new canonical task exclusively through the server-validated `/api/tasks-create` endpoint.
+   *
    * Strict security guarantee:
-   * - Plaintext PIN is NEVER written to the public task document.
-   * - If a securityPin is provided, its SHA-256 hash is stored on the task document,
-   *   and the plaintext secret is isolated in `/tasks/{taskId}/secrets/handover`.
+   * - Never writes `/tasks/{taskId}` or `/tasks/{taskId}/secrets/handover` directly from the browser.
+   * - Server computes authoritative fare, generates CSPRNG PIN, stores PIN hash on `/tasks/{taskId}`,
+   *   and isolates plaintext PIN strictly inside `/tasks/{taskId}/secrets/handover`.
    */
   public static async createTask(input: TaskCreationInput): Promise<TumaTask> {
     try {
-      if (!input.customerId) {
-        throw new TaskRepositoryError('INVALID_ARGUMENT', 'Task creation requires an authenticated customerId.');
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        throw new TaskRepositoryError(
+          'UNAUTHENTICATED',
+          'Please sign in with your verified Customer account before submitting an errand.'
+        );
       }
-      if (!input.pickup?.area || !input.destination?.area) {
-        throw new TaskRepositoryError('INVALID_ARGUMENT', 'Task requires both pickup area and destination area.');
+      if (input.customerId && input.customerId !== currentUser.uid) {
+        throw new TaskRepositoryError(
+          'PERMISSION_DENIED',
+          'Customer account mismatch detected. Please sign in again.'
+        );
+      }
+      if (!input.pickup?.area?.trim() || !input.pickup?.landmark?.trim()) {
+        throw new TaskRepositoryError(
+          'INVALID_ARGUMENT',
+          'Both pickup area and recognizable pickup landmark are required.'
+        );
+      }
+      if (!input.destination?.area?.trim() || !input.destination?.landmark?.trim()) {
+        throw new TaskRepositoryError(
+          'INVALID_ARGUMENT',
+          'Both destination area and recognizable destination landmark are required.'
+        );
+      }
+      if (!input.customerPhone || !isValidMalawiPhone(input.customerPhone)) {
+        throw new TaskRepositoryError(
+          'INVALID_ARGUMENT',
+          'Please enter a valid Malawi contact phone number (+265...).'
+        );
+      }
+      if (!input.description?.trim()) {
+        throw new TaskRepositoryError(
+          'INVALID_ARGUMENT',
+          'Please describe what you need done before submitting.'
+        );
       }
 
-      // Construct canonical template with standardized IDs and timeline
-      const canonical = TaskService.buildCanonicalTask(input);
-      const taskId = canonical.id;
-
-      let pinHash: string | undefined = undefined;
-
-      // Handle handover PIN isolation
-      if (input.securityPin) {
-        pinHash = await computePinHash(input.securityPin);
-        canonical.securityPinHash = pinHash;
-        canonical.securityPinVerificationMode = 'server_function';
-      }
-
-      // Prepare main document payload (NO plaintext PIN)
-      const taskDocRef = doc(db, 'tasks', taskId);
-      const docPayload = sanitizeForFirestore({
-        ...canonical,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      // Fetch live central pilot configuration and fail closed if missing, malformed, or unavailable
+      await PilotConfigService.fetchCurrent();
+      const pilotEvaluation = PilotRegistry.evaluateRequest({
+        city: input.cityHub,
+        pickupArea: input.pickup.area,
+        dropoffArea: input.destination.area,
+        category: input.category,
+        categoryTitle: input.categoryTitle,
+        preferredTime: input.preferredTime,
+        preferredDate: input.preferredDate,
+        isScheduled: input.isScheduled,
       });
 
-      // Write canonical task document first so parent exists
-      await setDoc(taskDocRef, docPayload);
-
-      // Write plaintext PIN strictly to the private secrets subcollection if provided
-      if (input.securityPin && pinHash) {
-        try {
-          const secretRef = doc(db, 'tasks', taskId, 'secrets', 'handover');
-          await setDoc(secretRef, {
-            taskId,
-            securityPin: input.securityPin,
-            securityPinHash: pinHash,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (secretErr) {
-          console.warn('[TaskFirestoreService] Warning: Could not write private handover secret document:', secretErr);
-        }
+      if (!pilotEvaluation.allowed) {
+        throw new TaskRepositoryError(
+          'INVALID_ARGUMENT',
+          pilotEvaluation.errorMessage || 'This errand location or category is unavailable under current TUMA operating settings.'
+        );
       }
 
-      return canonical;
+      const idToken = await currentUser.getIdToken();
+      const response = await fetch('/api/tasks-create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          cityHub: input.cityHub,
+          category: input.category,
+          categoryTitle: input.categoryTitle,
+          title: input.title,
+          description: input.description,
+          customerName: input.customerName,
+          customerPhone: input.customerPhone,
+          pickup: input.pickup,
+          destination: input.destination,
+          travelDistanceRange: input.travelDistanceRange,
+          travelDistanceLabel: input.travelDistanceLabel,
+          preferredTime: input.preferredTime,
+          isScheduled: input.isScheduled,
+          preferredDate: input.preferredDate,
+          urgency: input.urgency,
+          paymentPreference: input.paymentPreference,
+          hasItemBudget: input.hasItemBudget,
+          itemBudgetMWK: input.itemBudgetMWK,
+          itemBudgetNote: input.itemBudgetNote,
+        }),
+      });
+
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload?.success || !payload?.task) {
+        const message =
+          payload?.message ||
+          `Unable to submit errand (status ${response.status}). Please try again.`;
+        if (response.status === 401) {
+          throw new TaskRepositoryError('UNAUTHENTICATED', message);
+        }
+        if (response.status === 403) {
+          throw new TaskRepositoryError('PERMISSION_DENIED', message);
+        }
+        if (response.status === 400) {
+          throw new TaskRepositoryError('INVALID_ARGUMENT', message);
+        }
+        if (response.status === 503) {
+          throw new TaskRepositoryError('NETWORK_ERROR', message);
+        }
+        throw new TaskRepositoryError('FIRESTORE_ERROR', message);
+      }
+
+      return payload.task as TumaTask;
     } catch (error) {
-      throw mapFirestoreError(error, 'Failed to create task in Firestore.');
+      throw mapFirestoreError(error, 'Failed to submit task through TUMA server validation.');
     }
   }
 
@@ -610,6 +674,10 @@ export class TaskFirestoreService {
       console.warn(`[TaskFirestoreService] Could not retrieve handover secret for task ${taskId}:`, err);
       return null;
     }
+  }
+
+  public static async getHandoverPin(taskId: string): Promise<string | null> {
+    return this.getCustomerHandoverSecret(taskId);
   }
 
   /**

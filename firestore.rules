@@ -84,8 +84,157 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 2. TASK DOMAIN HELPERS
+    // 2. TASK DOMAIN & PILOT AVAILABILITY HELPERS
     // ==========================================
+
+    function isApprovedPilotCity(city) {
+      return city in ['Lilongwe', 'Blantyre', 'Zomba', 'Mzuzu'];
+    }
+
+    function isApprovedPilotCategory(category) {
+      return category in [
+        'grocery_market',
+        'pickup_delivery',
+        'pharmacy_medical',
+        'document_courier',
+        'queue_standing',
+        'personal_errand',
+        'custom_errand'
+      ];
+    }
+
+    function isApprovedAreaForCity(city, area) {
+      return (city == 'Lilongwe' && area in [
+               'Lilongwe Town / City Centre', 'Area 3', 'Area 9', 'Area 10', 'Area 18',
+               'Area 25', 'Area 43', 'Area 47', 'Old Town', 'Kanengo'
+             ]) ||
+             (city == 'Blantyre' && area in [
+               'Central Business District (CBD)', 'Limbe Commercial District', 'Namiwawa & Sunnyside',
+               'Chichiri & Masauko Chipembere Hwy', 'Nyambadwe & BCA Hill',
+               'Mandala & Ginnery Corner', 'Kameza & Chileka Area'
+             ]) ||
+             (city == 'Zomba' && area in [
+               'UNIMA / Chancellor College', 'Zomba City Centre', 'Chinamwali & Matawale', 'Gymkhana & Sadzi'
+             ]) ||
+             (city == 'Mzuzu' && area in [
+               'Katoto & Mzuzu CBD', 'Zolozolo & Luwinga Campus', 'Chibavi & Mzuzu Central Hospital'
+             ]);
+    }
+
+    function isValidCityAreasMap(areasMap) {
+      return areasMap is map &&
+        areasMap.keys().hasOnly(['Lilongwe', 'Blantyre', 'Zomba', 'Mzuzu']) &&
+        (!('Lilongwe' in areasMap) || (areasMap.Lilongwe is list && areasMap.Lilongwe.hasOnly([
+          'Lilongwe Town / City Centre', 'Area 3', 'Area 9', 'Area 10', 'Area 18',
+          'Area 25', 'Area 43', 'Area 47', 'Old Town', 'Kanengo'
+        ]))) &&
+        (!('Blantyre' in areasMap) || (areasMap.Blantyre is list && areasMap.Blantyre.hasOnly([
+          'Central Business District (CBD)', 'Limbe Commercial District', 'Namiwawa & Sunnyside',
+          'Chichiri & Masauko Chipembere Hwy', 'Nyambadwe & BCA Hill',
+          'Mandala & Ginnery Corner', 'Kameza & Chileka Area'
+        ]))) &&
+        (!('Zomba' in areasMap) || (areasMap.Zomba is list && areasMap.Zomba.hasOnly([
+          'UNIMA / Chancellor College', 'Zomba City Centre', 'Chinamwali & Matawale', 'Gymkhana & Sadzi'
+        ]))) &&
+        (!('Mzuzu' in areasMap) || (areasMap.Mzuzu is list && areasMap.Mzuzu.hasOnly([
+          'Katoto & Mzuzu CBD', 'Zolozolo & Luwinga Campus', 'Chibavi & Mzuzu Central Hospital'
+        ])));
+    }
+
+    function isValidPilotConfiguration(data) {
+      return data.keys().hasAll([
+          'status', 'cityHub', 'activeCities', 'activeAreasByCity',
+          'availableCategoryIds', 'serviceHours', 'capacity'
+        ]) &&
+        data.keys().hasOnly([
+          'status', 'cityHub', 'activeCities', 'activeAreasByCity',
+          'activeServiceAreas', 'availableCategoryIds', 'availableCategories',
+          'serviceHours', 'capacity', 'lastSaved', 'updatedByUid', 'updatedAt'
+        ]) &&
+        data.status in ['preparing', 'open', 'paused'] &&
+        data.capacity in ['normal', 'limited', 'paused'] &&
+        isApprovedPilotCity(data.cityHub) &&
+        data.activeCities is list &&
+        data.activeCities.hasOnly(['Lilongwe', 'Blantyre', 'Zomba', 'Mzuzu']) &&
+        isValidCityAreasMap(data.activeAreasByCity) &&
+        data.availableCategoryIds is list &&
+        data.availableCategoryIds.hasOnly([
+          'grocery_market', 'pickup_delivery', 'pharmacy_medical',
+          'document_courier', 'queue_standing', 'personal_errand', 'custom_errand'
+        ]) &&
+        data.serviceHours is list &&
+        data.serviceHours.size() >= 1 &&
+        data.serviceHours.hasOnly(['morning', 'afternoon', 'evening', 'closed']) &&
+        (!('closed' in data.serviceHours) || data.serviceHours.size() == 1);
+    }
+
+    function isValidTaskLocationMap(loc) {
+      return loc is map &&
+        loc.area is string &&
+        loc.area.size() > 0 &&
+        loc.landmark is string &&
+        loc.landmark.matches('.*[^ \t\r\n].*');
+    }
+
+    function isValidMalawiPhoneRule(phone) {
+      return phone is string &&
+        phone.size() >= 8 &&
+        phone.size() <= 24 &&
+        phone.matches('^[ ]*([+]?265|0)[ ()-]*(88|89|98|99|31|21|1)[0-9 ()-]{6,14}[ ]*$');
+    }
+
+    function isValidCustomerTaskSchedule(req) {
+      return !('isScheduled' in req) ||
+        req.isScheduled == false ||
+        (
+          req.isScheduled == true &&
+          req.preferredDate is string &&
+          req.preferredDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+          req.preferredTime is string &&
+          req.preferredTime.matches('.*[^ \t\r\n].*') &&
+          req.preferredTime != 'As soon as possible' &&
+          req.preferredTime != 'Today, ASAP'
+        );
+    }
+
+    function hasNoSpoofedTaskFieldsOnCreate(req) {
+      return (!('assignedRunnerId' in req) || req.assignedRunnerId == null) &&
+        (!('paymentStatus' in req) || req.paymentStatus == 'pending') &&
+        !('paymentReference' in req) &&
+        !('paymentVerifiedAt' in req) &&
+        !('securityPin' in req) &&
+        !('completedAt' in req) &&
+        !('itemSpendRecord' in req) &&
+        (!('failedPinAttempts' in req) || req.failedPinAttempts == 0) &&
+        !('clarificationAudit' in req);
+    }
+
+    function isTaskAreasPermitted(req, cfg) {
+      return isValidTaskLocationMap(req.pickup) &&
+        req.cityHub in cfg.activeAreasByCity &&
+        req.pickup.area in cfg.activeAreasByCity[req.cityHub] &&
+        isValidTaskLocationMap(req.destination) &&
+        req.destination.area in cfg.activeAreasByCity[req.cityHub];
+    }
+
+    function isTaskPermittedAgainstConfig(req, cfg) {
+      return cfg.status == 'open' &&
+        cfg.capacity != 'paused' &&
+        !('closed' in cfg.serviceHours) &&
+        cfg.serviceHours.size() > 0 &&
+        req.cityHub in cfg.activeCities &&
+        req.category in cfg.availableCategoryIds &&
+        isTaskAreasPermitted(req, cfg);
+    }
+
+    function isTaskPermittedByPilotConfig(req) {
+      let pilotPath = /databases/$(database)/documents/pilotConfigurations/current;
+      return isApprovedPilotCity(req.cityHub) &&
+        isApprovedPilotCategory(req.category) &&
+        exists(pilotPath) &&
+        isValidPilotConfiguration(get(pilotPath).data) &&
+        isTaskPermittedAgainstConfig(req, get(pilotPath).data);
+    }
 
     function isTaskCustomer(taskData) {
       return isEmailVerified() && taskData.customerId == request.auth.uid;
@@ -555,28 +704,35 @@ service cloud.firestore {
       );
 
       // Task Creation:
-      // - Verified customers can create their own task (customerId == auth.uid) with initial status 'request_received'
-      // - No runner can be pre-assigned on creation
-      // - Plaintext PIN is strictly forbidden from the task document
-      // - Operations admin can create a task on behalf of a customer
-      allow create: if (
+      // - Fails closed unless valid open /pilotConfigurations/current permits city, areas, category & hours
+      // - Requires verified email, customerPhone (+265), valid pickup/destination maps with landmarks
+      // - Prevents runner pre-assignment, plaintext PIN storage, fare below minimum, or payment spoofing
+      // - Operations admin can create a validated task on behalf of a customer
+      allow create: if isTaskPermittedByPilotConfig(request.resource.data) &&
+        isValidCustomerTaskSchedule(request.resource.data) &&
+        hasNoSpoofedTaskFieldsOnCreate(request.resource.data) &&
+        request.resource.data.estimatedFareMWK is int &&
+        request.resource.data.estimatedFareMWK >= 5000 &&
         (
-          isEmailVerified() &&
-          request.resource.data.customerId == request.auth.uid &&
-          request.resource.data.status == 'request_received' &&
-          (!('assignedRunnerId' in request.resource.data) || request.resource.data.assignedRunnerId == null) &&
-          !('securityPin' in request.resource.data) &&
-          !('clarificationAudit' in request.resource.data) &&
-          request.resource.data.keys().hasAll(['id', 'referenceCode', 'customerId', 'category', 'cityHub', 'estimatedFareMWK', 'status'])
-        ) ||
-        (
-          isAdmin() &&
-          request.resource.data.customerId is string &&
-          !('securityPin' in request.resource.data) &&
-          !('clarificationAudit' in request.resource.data) &&
-          request.resource.data.keys().hasAll(['id', 'referenceCode', 'customerId', 'category', 'cityHub', 'estimatedFareMWK', 'status'])
-        )
-      );
+          (
+            isEmailVerified() &&
+            request.resource.data.customerId == request.auth.uid &&
+            request.resource.data.status == 'request_received' &&
+            isValidMalawiPhoneRule(request.resource.data.customerPhone) &&
+            request.resource.data.keys().hasAll([
+              'id', 'referenceCode', 'customerId', 'customerPhone', 'category',
+              'cityHub', 'pickup', 'destination', 'estimatedFareMWK', 'status'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            request.resource.data.customerId is string &&
+            request.resource.data.keys().hasAll([
+              'id', 'referenceCode', 'customerId', 'category',
+              'cityHub', 'pickup', 'destination', 'estimatedFareMWK', 'status'
+            ])
+          )
+        );
 
       // Task Updates:
       // Strictly enforces immutability of creation parameters, financial figures, and identity.
@@ -590,7 +746,8 @@ service cloud.firestore {
 
       // Isolated Handover Secrets Subcollection
       // Document ID: /tasks/{taskId}/secrets/{secretId} (typically 'handover')
-      // CRITICAL: RUNNERS ARE STRICTLY FORBIDDEN FROM READING OR WRITING THIS SUBCOLLECTION.
+      // CRITICAL: ONLY SERVER ADMIN SDK / ADMINS MAY WRITE SECRETS.
+      // VERIFIED CUSTOMERS MAY ONLY READ THEIR OWN TASK'S SECRET. RUNNERS ARE STRICTLY FORBIDDEN.
       match /secrets/{secretId} {
         allow read: if (
           isEmailVerified() &&
@@ -598,13 +755,7 @@ service cloud.firestore {
           get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid
         ) || isAdmin();
 
-        allow create: if (
-          isEmailVerified() &&
-          exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid
-        ) || isAdmin();
-
-        allow update, delete: if isAdmin();
+        allow create, update, delete: if isAdmin();
       }
 
       // Clarification Audits Subcollection (Phase 7C-4 Migration)
@@ -646,6 +797,18 @@ service cloud.firestore {
     match /matchingConfigurations/{configId} {
       allow read: if isAdmin();
       allow create, update, delete: if isAdmin();
+    }
+
+    // Central Pilot Launch & Service Availability Configuration (Stage 7B.1)
+    // Publicly readable so clean browsers synchronize central operating hours, cities, areas & categories.
+    // Strictly writable only by active TUMA administrators with validated fields.
+    match /pilotConfigurations/{configId} {
+      allow get: if configId == 'current' || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if configId == 'current' &&
+        isAdmin() &&
+        isValidPilotConfiguration(request.resource.data);
+      allow delete: if false;
     }
 
     // Support Tickets Collection

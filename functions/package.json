@@ -6,8 +6,8 @@
     "node": "22"
   },
   "scripts": {
-    "check": "node --check index.js && node --check auth-claims.js && node --check admin-management.js && node --check online-catalogue.js && node --check payment-pricing.js && node --check paychangu-verification.js && node --check runner-application.js && node --check didit-session.js && node --check didit-webhook.js",
-    "test": "node --test auth-claims.test.js admin-management.test.js online-catalogue.test.js payment-pricing.test.js paychangu-verification.test.js public-runner-profile.test.js runner-application.test.js didit-session.test.js didit-webhook.test.js",
+    "check": "node --check index.js && node --check auth-claims.js && node --check admin-management.js && node --check online-catalogue.js && node --check payment-pricing.js && node --check paychangu-verification.js && node --check pilot-availability.js && node --check runner-application.js && node --check didit-session.js && node --check didit-webhook.js",
+    "test": "node --test auth-claims.test.js admin-management.test.js online-catalogue.test.js payment-pricing.test.js paychangu-verification.test.js pilot-availability.test.js public-runner-profile.test.js runner-application.test.js didit-session.test.js didit-webhook.test.js",
     "test:emulator": "node --test runner-application.emulator.test.js didit-webhook.emulator.test.js runner-approval.emulator.test.js admin-management.emulator.test.js"
   },
   "dependencies": {

@@ -86,6 +86,8 @@ import {
   PilotCapacitySetting,
   PilotServiceHourSlot,
   MalawiCity,
+  ApprovedPilotCity,
+  TaskCategory,
   DemoUpdate,
   UserProfile,
 } from '../../types';
@@ -96,15 +98,15 @@ import { UpdatesRegistry } from '../../data/demoUpdatesRegistry';
 import { UpdatesCentreView } from '../updates/UpdatesCentreView';
 import { PilotInsightsView } from './pilotInsights/PilotInsightsView';
 import { PricingRulesView } from './pricingRules/PricingRulesView';
-import { 
-  PilotRegistry, 
-  PILOT_CITY_AREAS, 
-  PILOT_TASK_CATEGORIES, 
-  PILOT_SERVICE_HOURS_CONFIG, 
-  DEFAULT_PILOT_SETTINGS,
-  LILONGWE_INITIAL_ACTIVE_ZONE,
-  LILONGWE_PLANNED_EXPANSION_AREAS
+import {
+  APPROVED_PILOT_CITIES,
+  PilotRegistry,
+  PILOT_CITY_AREAS,
+  PILOT_TASK_CATEGORIES,
+  PILOT_SERVICE_HOURS_CONFIG,
+  mapTaskCategoryToPilotName,
 } from '../../data/demoPilotRegistry';
+import { PilotConfigService } from '../../services/pilotConfig.service';
 import { ONLINE_SERVICE_CATEGORIES } from '../../services/onlineService.service';
 
 interface AdminPortalModalProps {
@@ -714,10 +716,16 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   const [pilotSettings, setPilotSettings] = useState<PilotLaunchSettings>(() => {
     return PilotRegistry.getSettings();
   });
+  const [pilotStatusMeta, setPilotStatusMeta] = useState(() => {
+    return PilotRegistry.getStatusMeta();
+  });
   const [pilotDraft, setPilotDraft] = useState<PilotLaunchSettings>(() => {
     return PilotRegistry.getSettings();
   });
+  const [inspectedPilotCity, setInspectedPilotCity] = useState<ApprovedPilotCity>('Lilongwe');
+  const [isSavingPilot, setIsSavingPilot] = useState<boolean>(false);
   const [pilotSaveSuccess, setPilotSaveSuccess] = useState<string | null>(null);
+  const [pilotSaveError, setPilotSaveError] = useState<string | null>(null);
 
   React.useEffect(() => {
     const syncPrefs = () => {
@@ -726,7 +734,18 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     const syncPilot = () => {
       const current = PilotRegistry.getSettings();
       setPilotSettings(current);
+      setPilotStatusMeta(PilotRegistry.getStatusMeta());
     };
+    const unsubscribePilotFirestore = PilotConfigService.subscribe((updated) => {
+      setPilotSettings(updated);
+      setPilotStatusMeta(PilotRegistry.getStatusMeta());
+    });
+    if (isOpen) {
+      void PilotConfigService.fetchCurrent().then((latest) => {
+        setPilotSettings(latest);
+        setPilotStatusMeta(PilotRegistry.getStatusMeta());
+      });
+    }
     const syncTrackingTasks = () => {
       setActiveTasks(getMergedOpsActiveTasks());
       setCustomerRequests(getMergedCustomerRequests());
@@ -740,20 +759,19 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     window.addEventListener('tuma_tracking_tasks_updated', syncTrackingTasks);
     window.addEventListener('tuma_support_items_updated', syncSupportItems);
     window.addEventListener('storage', syncPrefs);
-    window.addEventListener('storage', syncPilot);
     window.addEventListener('storage', syncTrackingTasks);
     window.addEventListener('storage', syncSupportItems);
     return () => {
+      unsubscribePilotFirestore();
       window.removeEventListener('tuma_runner_preferences_updated', syncPrefs);
       window.removeEventListener('tuma_pilot_settings_updated', syncPilot);
       window.removeEventListener('tuma_tracking_tasks_updated', syncTrackingTasks);
       window.removeEventListener('tuma_support_items_updated', syncSupportItems);
       window.removeEventListener('storage', syncPrefs);
-      window.removeEventListener('storage', syncPilot);
       window.removeEventListener('storage', syncTrackingTasks);
       window.removeEventListener('storage', syncSupportItems);
     };
-  }, []);
+  }, [isOpen]);
 
   // Step 2: Role-Based Authorization for Production Operations (Fail-Closed)
   const { user, profile, isAuthenticated, isPrototypeSession } = useAuth();
@@ -1875,145 +1893,215 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setTimeout(() => setSupportActionSuccess(null), 4000);
   };
 
-  // Step 9A: Handlers for Pilot Launch Settings
-  const handleCityHubChange = (newCity: MalawiCity) => {
-    const defaultAreasForCity = PILOT_CITY_AREAS[newCity] || [];
-    setPilotDraft(prev => ({
-      ...prev,
-      cityHub: newCity,
-      // Default to selecting all areas for the new city
-      activeServiceAreas: [...defaultAreasForCity]
-    }));
+  // Central Pilot Availability Handlers (4 Approved Cities, Per-City Areas, 7 Categories)
+  const handleToggleActiveCity = (targetCity: ApprovedPilotCity) => {
+    setPilotDraft((prev) => {
+      const exists = prev.activeCities.includes(targetCity);
+      const nextActiveCities = exists
+        ? prev.activeCities.filter((c) => c !== targetCity)
+        : [...prev.activeCities, targetCity];
+      const nextHub: ApprovedPilotCity = nextActiveCities.includes(prev.cityHub as ApprovedPilotCity)
+        ? (prev.cityHub as ApprovedPilotCity)
+        : nextActiveCities[0] || 'Lilongwe';
+      return {
+        ...prev,
+        cityHub: nextHub,
+        activeCities: nextActiveCities,
+        activeServiceAreas: [...(prev.activeAreasByCity?.[nextHub] || [])],
+      };
+    });
   };
 
   const handleToggleArea = (area: string) => {
-    setPilotDraft(prev => {
-      const exists = prev.activeServiceAreas.includes(area);
-      const newAreas = exists
-        ? prev.activeServiceAreas.filter(a => a !== area)
-        : [...prev.activeServiceAreas, area];
+    setPilotDraft((prev) => {
+      const currentForCity = prev.activeAreasByCity?.[inspectedPilotCity] || [];
+      const exists = currentForCity.includes(area);
+      const nextCityAreas = exists
+        ? currentForCity.filter((a) => a !== area)
+        : [...currentForCity, area];
+      const nextAreasByCity = {
+        ...prev.activeAreasByCity,
+        [inspectedPilotCity]: nextCityAreas,
+      };
       return {
         ...prev,
-        activeServiceAreas: newAreas
+        activeAreasByCity: nextAreasByCity,
+        activeServiceAreas:
+          inspectedPilotCity === prev.cityHub ? nextCityAreas : prev.activeServiceAreas,
       };
     });
   };
 
   const handleSelectAllAreas = () => {
-    const allAreas = PILOT_CITY_AREAS[pilotDraft.cityHub] || [];
-    setPilotDraft(prev => ({
-      ...prev,
-      activeServiceAreas: [...allAreas]
-    }));
+    const allAreas = PILOT_CITY_AREAS[inspectedPilotCity] || [];
+    setPilotDraft((prev) => {
+      const nextAreasByCity = {
+        ...prev.activeAreasByCity,
+        [inspectedPilotCity]: [...allAreas],
+      };
+      return {
+        ...prev,
+        activeAreasByCity: nextAreasByCity,
+        activeServiceAreas:
+          inspectedPilotCity === prev.cityHub ? [...allAreas] : prev.activeServiceAreas,
+      };
+    });
   };
 
   const handleClearAllAreas = () => {
-    setPilotDraft(prev => ({
-      ...prev,
-      activeServiceAreas: []
-    }));
-  };
-
-  const handleToggleCategory = (category: string) => {
-    setPilotDraft(prev => {
-      const exists = prev.availableCategories.includes(category);
-      const newCats = exists
-        ? prev.availableCategories.filter(c => c !== category)
-        : [...prev.availableCategories, category];
+    setPilotDraft((prev) => {
+      const nextAreasByCity = {
+        ...prev.activeAreasByCity,
+        [inspectedPilotCity]: [],
+      };
       return {
         ...prev,
-        availableCategories: newCats
+        activeAreasByCity: nextAreasByCity,
+        activeServiceAreas: inspectedPilotCity === prev.cityHub ? [] : prev.activeServiceAreas,
+      };
+    });
+  };
+
+  const handleToggleCategory = (categoryId: TaskCategory) => {
+    setPilotDraft((prev) => {
+      const exists = prev.availableCategoryIds.includes(categoryId);
+      const nextIds = exists
+        ? prev.availableCategoryIds.filter((c) => c !== categoryId)
+        : [...prev.availableCategoryIds, categoryId];
+      return {
+        ...prev,
+        availableCategoryIds: nextIds,
+        availableCategories: nextIds.map((id) => mapTaskCategoryToPilotName(id)),
       };
     });
   };
 
   const handleSelectAllCategories = () => {
-    const all = PILOT_TASK_CATEGORIES.map(c => c.id);
-    setPilotDraft(prev => ({
+    const allIds = PILOT_TASK_CATEGORIES.map((c) => c.id);
+    setPilotDraft((prev) => ({
       ...prev,
-      availableCategories: all
+      availableCategoryIds: allIds,
+      availableCategories: allIds.map((id) => mapTaskCategoryToPilotName(id)),
     }));
   };
 
   const handleClearAllCategories = () => {
-    setPilotDraft(prev => ({
+    setPilotDraft((prev) => ({
       ...prev,
-      availableCategories: []
+      availableCategoryIds: [],
+      availableCategories: [],
     }));
   };
 
   const handleToggleServiceHourSlot = (slotId: PilotServiceHourSlot) => {
-    setPilotDraft(prev => {
+    setPilotDraft((prev) => {
       if (slotId === 'closed') {
         const isClosed = prev.serviceHours.includes('closed');
         return {
           ...prev,
-          serviceHours: isClosed ? ['morning', 'afternoon', 'evening'] : ['closed']
+          serviceHours: isClosed ? ['morning', 'afternoon'] : ['closed'],
         };
       }
-      
-      const withoutClosed = prev.serviceHours.filter(s => s !== 'closed');
+
+      const withoutClosed = prev.serviceHours.filter((s) => s !== 'closed');
       const exists = withoutClosed.includes(slotId);
-      const updated = exists 
-        ? withoutClosed.filter(s => s !== slotId) 
+      const updated = exists
+        ? withoutClosed.filter((s) => s !== slotId)
         : [...withoutClosed, slotId];
 
       return {
         ...prev,
-        serviceHours: updated.length === 0 ? ['closed'] : updated
+        serviceHours: updated.length === 0 ? ['closed'] : updated,
       };
     });
   };
 
-  const handleSavePilotSettings = () => {
-    PilotRegistry.saveSettings(pilotDraft);
-    setPilotSettings(pilotDraft);
-    setPilotSaveSuccess('Pilot launch settings saved successfully. Changes take effect across customer requests, runner demo, and dispatcher views.');
+  const handleSavePilotSettings = async () => {
+    if (isSavingPilot) return;
+    setPilotSaveError(null);
+    setPilotSaveSuccess(null);
 
-    // In-App Updates Dispatching
-    UpdatesRegistry.notifyOps({
-      title: 'Pilot launch parameters updated',
-      message: `Status: ${pilotDraft.status.toUpperCase()} (${pilotDraft.cityHub}, ${pilotDraft.activeServiceAreas.length} zones, ${pilotDraft.capacity} capacity).`,
-      category: 'pilot',
-    });
+    if (!isAuthorizedOps) {
+      setPilotSaveError('Only active Operations administrators can save central pilot settings.');
+      return;
+    }
 
-    // Activity feed log
-    setActivityFeed(prev => [
-      {
-        id: `ACT-${Date.now()}`,
-        time: 'Just now',
-        text: `Pilot launch settings updated: ${pilotDraft.status.toUpperCase()} (${pilotDraft.cityHub}, ${pilotDraft.activeServiceAreas.length} areas, ${pilotDraft.capacity} capacity)`,
-        type: 'support'
-      },
-      ...prev
-    ]);
+    setIsSavingPilot(true);
+    try {
+      const saved = await PilotConfigService.saveSettings(pilotDraft, profile?.uid);
+      setPilotSettings(saved);
+      setPilotDraft(saved);
+      setPilotSaveSuccess(
+        `Central pilot settings saved (${saved.status.toUpperCase()}, ${saved.activeCities.length} active cities, ${saved.availableCategoryIds.length} categories). All new customer requests now enforce this configuration.`
+      );
 
-    setTimeout(() => {
-      setPilotSaveSuccess(null);
-    }, 6000);
+      UpdatesRegistry.notifyOps({
+        title: 'Central pilot configuration updated',
+        message: `Status: ${saved.status.toUpperCase()} (${saved.activeCities.join(', ') || 'No active cities'}, ${saved.availableCategoryIds.length} categories, ${saved.capacity} capacity).`,
+        category: 'pilot',
+      });
+
+      setActivityFeed((prev) => [
+        {
+          id: `ACT-${Date.now()}`,
+          time: 'Just now',
+          text: `Central pilot settings saved: ${saved.status.toUpperCase()} (${saved.activeCities.length} cities, ${saved.availableCategoryIds.length} categories)`,
+          type: 'support',
+        },
+        ...prev,
+      ]);
+
+      setTimeout(() => {
+        setPilotSaveSuccess(null);
+      }, 6000);
+    } catch (err) {
+      setPilotSaveError(
+        err instanceof Error ? err.message : 'Unable to save central pilot settings to Firestore.'
+      );
+    } finally {
+      setIsSavingPilot(false);
+    }
   };
 
-  const handleResetPilotSettings = () => {
-    PilotRegistry.resetToDefaults();
-    const defaults = PilotRegistry.getSettings();
-    setPilotDraft(defaults);
-    setPilotSettings(defaults);
-    setPilotSaveSuccess('Pilot settings reset to default Lilongwe configuration.');
+  const handleResetPilotSettings = async () => {
+    if (isSavingPilot) return;
+    setPilotSaveError(null);
+    setPilotSaveSuccess(null);
 
-    // Activity feed log
-    setActivityFeed(prev => [
-      {
-        id: `ACT-${Date.now()}`,
-        time: 'Just now',
-        text: 'Pilot launch settings reset to default Lilongwe setup',
-        type: 'support'
-      },
-      ...prev
-    ]);
+    if (!isAuthorizedOps) {
+      setPilotSaveError('Only active Operations administrators can reset central pilot settings.');
+      return;
+    }
 
-    setTimeout(() => {
-      setPilotSaveSuccess(null);
-    }, 4000);
+    setIsSavingPilot(true);
+    try {
+      const defaults = await PilotConfigService.resetToDefaults(profile?.uid);
+      setPilotDraft(defaults);
+      setPilotSettings(defaults);
+      setPilotSaveSuccess(
+        'Central pilot settings reset to default open configuration across all 4 Malawi cities and 7 categories.'
+      );
+
+      setActivityFeed((prev) => [
+        {
+          id: `ACT-${Date.now()}`,
+          time: 'Just now',
+          text: 'Central pilot settings reset to default 4-city configuration',
+          type: 'support',
+        },
+        ...prev,
+      ]);
+
+      setTimeout(() => {
+        setPilotSaveSuccess(null);
+      }, 4000);
+    } catch (err) {
+      setPilotSaveError(
+        err instanceof Error ? err.message : 'Unable to reset central pilot settings in Firestore.'
+      );
+    } finally {
+      setIsSavingPilot(false);
+    }
   };
 
   // Filtered requests
@@ -2491,7 +2579,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400">
-                        Front-end simulation controls for single-city launch and neighborhood area boundaries.
+                        Central server-controlled availability across Malawi cities, operating areas, hours, and errand categories.
                       </p>
                     </div>
                   </div>
@@ -2501,6 +2589,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                       setActiveTab('pilot');
                       setPilotDraft(PilotRegistry.getSettings());
                       setPilotSaveSuccess(null);
+                      setPilotSaveError(null);
                     }}
                     className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs self-start sm:self-auto"
                   >
@@ -2512,13 +2601,13 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
                   <div className="bg-slate-900 rounded-xl p-3 border border-slate-800 space-y-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                      Pilot City Hub
+                      Active Pilot Cities
                     </span>
                     <strong className="text-white text-sm font-bold block">
-                      {pilotSettings.cityHub}
+                      {pilotSettings.activeCities.length} / 4 Cities
                     </strong>
-                    <span className="text-[10px] text-emerald-400">
-                      Primary launch city
+                    <span className="text-[10px] text-emerald-400 truncate block">
+                      {pilotSettings.activeCities.length > 0 ? pilotSettings.activeCities.join(', ') : 'None active'}
                     </span>
                   </div>
 
@@ -2527,10 +2616,14 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                       Active Service Areas
                     </span>
                     <strong className="text-white text-sm font-bold block">
-                      {pilotSettings.activeServiceAreas.length} Areas
+                      {APPROVED_PILOT_CITIES.reduce(
+                        (sum, cityName) => sum + (pilotSettings.activeAreasByCity?.[cityName]?.length || 0),
+                        0
+                      )}{' '}
+                      Areas
                     </strong>
                     <span className="text-[10px] text-slate-400 truncate block">
-                      {pilotSettings.activeServiceAreas.length > 0 ? pilotSettings.activeServiceAreas.slice(0, 2).join(', ') + (pilotSettings.activeServiceAreas.length > 2 ? '...' : '') : 'None active'}
+                      Lilongwe: {pilotSettings.activeAreasByCity?.Lilongwe?.length || 0} zones
                     </span>
                   </div>
 
@@ -2539,16 +2632,16 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                       Enabled Categories
                     </span>
                     <strong className="text-white text-sm font-bold block">
-                      {pilotSettings.availableCategories.length} Categories
+                      {pilotSettings.availableCategoryIds.length} / 7 Categories
                     </strong>
                     <span className="text-[10px] text-slate-400">
-                      {pilotSettings.availableCategories.length === 7 ? 'All task types enabled' : 'Restricted scope'}
+                      {pilotSettings.availableCategoryIds.length === 7 ? 'All task types enabled' : 'Selective scope'}
                     </span>
                   </div>
 
                   <div className="bg-slate-900 rounded-xl p-3 border border-slate-800 space-y-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                      Demo Capacity
+                      Operational Capacity
                     </span>
                     <strong className={`text-sm font-bold block ${
                       pilotSettings.capacity === 'normal' ? 'text-emerald-400' :
@@ -2564,7 +2657,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
 
                   <div className="bg-slate-900 rounded-xl p-3 border border-slate-800 space-y-1 col-span-2 sm:col-span-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                      Demo Service Hours
+                      Service Hours
                     </span>
                     <strong className="text-white text-xs font-bold block truncate">
                       {pilotSettings.serviceHours.includes('closed') 
@@ -3824,41 +3917,82 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
           )}
 
           {/* ========================================================================= */}
-          {/* TAB 6: PILOT LAUNCH SETTINGS (Step 9A)                                    */}
+          {/* TAB 6: CENTRAL PILOT LAUNCH SETTINGS                                      */}
           {/* ========================================================================= */}
           {activeTab === 'pilot' && (
             <div className="space-y-6 animate-in fade-in duration-150">
               
-              {/* Header & Mandatory Notice Banner */}
+              {/* Header & Central Operations Banner */}
               <div className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
                   <div>
                     <h3 className="text-lg font-bold text-white font-heading flex items-center space-x-2">
                       <Compass className="w-5 h-5 text-emerald-400" />
-                      <span>Pilot launch settings</span>
+                      <span>Central Pilot Availability Controls</span>
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Configure pilot launch controls, primary city hub, neighborhood boundaries, service hours, and demo capacity.
+                      Authoritative Operations configuration enforced centrally across customer ordering, Firestore security rules, and backend validation.
                     </p>
                   </div>
 
                   <span className="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20 self-start sm:self-auto">
-                    Prototype Session Controls
+                    Firestore Central Policy
                   </span>
                 </div>
 
-                {/* Mandatory Notice */}
-                <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-xs text-amber-200 flex items-start space-x-3">
-                  <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                {/* Fail-Closed Missing / Malformed Central Policy Alert */}
+                {pilotStatusMeta.state !== 'loaded' && (
+                  <div className="p-4 bg-amber-500/15 border border-amber-500/40 rounded-2xl text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start space-x-3">
+                      <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <strong className="text-amber-300 font-bold block">
+                          Central Pilot Configuration {pilotStatusMeta.state === 'missing' ? 'Not Initialized' : pilotStatusMeta.state === 'malformed' ? 'Invalid' : 'Unavailable'} — Ordering Paused
+                        </strong>
+                        <p className="text-[11px] leading-relaxed text-amber-100/90">
+                          {pilotStatusMeta.errorMessage || 'Customer ordering is paused safely until Operations saves or initializes the central `/pilotConfigurations/current` document.'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSavingPilot}
+                      onClick={() => void handleResetPilotSettings()}
+                      className="px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl text-xs shrink-0 cursor-pointer disabled:opacity-60"
+                    >
+                      Initialize Open 4-City Pilot
+                    </button>
+                  </div>
+                )}
+
+                {/* Governance Notice */}
+                <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-xs text-emerald-200 flex items-start space-x-3">
+                  <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
                   <div className="space-y-1">
-                    <strong className="text-amber-300 font-bold block">
-                      Prototype Simulation Notice
+                    <strong className="text-emerald-300 font-bold block">
+                      Server-Controlled Customer Access
                     </strong>
-                    <p className="text-[11px] leading-relaxed text-amber-200/90">
-                      These settings are simulation controls for the TUMA prototype. They do not activate a real public service.
+                    <p className="text-[11px] leading-relaxed text-emerald-100/85">
+                      Changes saved here update the live central configuration immediately for all customers across devices. Opening pilot status will never automatically enable disabled cities, areas, or categories.
                     </p>
                   </div>
                 </div>
+
+                {/* Error Feedback Banner */}
+                {pilotSaveError && (
+                  <div className="p-4 bg-red-500/15 border border-red-500/30 rounded-2xl text-xs text-red-300 flex items-center justify-between animate-in fade-in shadow-md">
+                    <div className="flex items-center space-x-2.5">
+                      <AlertCircle className="w-5 h-5 text-red-400 shrink-0" />
+                      <span className="font-semibold">{pilotSaveError}</span>
+                    </div>
+                    <button
+                      onClick={() => setPilotSaveError(null)}
+                      className="text-red-300 hover:text-white text-xs underline cursor-pointer ml-3"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
 
                 {/* Save Feedback Banner */}
                 {pilotSaveSuccess && (
@@ -3884,7 +4018,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                     1. Pilot Status
                   </h4>
                   <p className="text-[11px] text-slate-400">
-                    Controls overall errand acceptance across the prototype.
+                    Controls overall customer errand acceptance. Selecting Open respects the specific cities, areas, and categories enabled below.
                   </p>
                 </div>
 
@@ -3892,22 +4026,22 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                   {[
                     {
                       id: 'open' as PilotStatus,
-                      label: 'Open for demo requests',
-                      desc: 'Accepts customer requests matching active pilot areas and operational categories.',
-                      badge: 'Active Hub',
+                      label: 'Open for customer requests',
+                      desc: 'Accepts customer requests matching enabled cities, areas, hours, and categories.',
+                      badge: 'Live Service',
                       color: 'border-emerald-500/60 bg-emerald-950/40 text-emerald-300'
                     },
                     {
                       id: 'preparing' as PilotStatus,
                       label: 'Preparing',
-                      desc: 'Pilot is in operational onboarding. Customer errand requests are blocked.',
+                      desc: 'Operational preparation mode. Customer errand submissions are blocked.',
                       badge: 'Pre-Launch',
                       color: 'border-blue-500/60 bg-blue-950/40 text-blue-300'
                     },
                     {
                       id: 'paused' as PilotStatus,
                       label: 'Paused',
-                      desc: 'Temporarily suspends new errand requests while keeping active demo tasks accessible.',
+                      desc: 'Temporarily suspends new errand requests while keeping active tasks accessible.',
                       badge: 'Standby',
                       color: 'border-amber-500/60 bg-amber-950/40 text-amber-300'
                     }
@@ -3948,49 +4082,71 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                 </div>
               </div>
 
-              {/* CONTROL 2: PILOT CITY HUB & ACTIVE SERVICE AREAS */}
+              {/* CONTROL 2: APPROVED PILOT CITIES & PER-CITY SERVICE AREAS */}
               <div className="bg-slate-950 rounded-2xl border border-slate-800 p-5 space-y-5">
                 <div className="border-b border-slate-800 pb-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200 font-heading">
-                      2. Pilot City Hub & Service Areas
+                      2. Approved Pilot Cities & Operating Areas
                     </h4>
                     <p className="text-[11px] text-slate-400">
-                      Model launching in one city first, then select active coverage zones for that city.
+                      Enable or pause each approved Malawi city, then configure exact active neighborhoods per city.
                     </p>
                   </div>
                   <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                    {pilotDraft.activeServiceAreas.length} Areas Active in {pilotDraft.cityHub}
+                    {(pilotDraft.activeAreasByCity?.[inspectedPilotCity] || []).length} / {(PILOT_CITY_AREAS[inspectedPilotCity] || []).length} Areas in {inspectedPilotCity}
                   </span>
                 </div>
 
-                {/* City Hub Radio Cards */}
+                {/* City Active Toggles + Inspector Selection */}
                 <div className="space-y-2">
                   <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider block">
-                    Select Launch City Hub:
+                    Approved Operating Cities (Toggle Active Status & Select to Edit Areas):
                   </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    {(['Lilongwe', 'Blantyre', 'Mzuzu', 'Zomba'] as MalawiCity[]).map((city) => {
-                      const isSelected = pilotDraft.cityHub === city;
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {APPROVED_PILOT_CITIES.map((city) => {
+                      const isCityActive = pilotDraft.activeCities.includes(city);
+                      const isInspected = inspectedPilotCity === city;
+                      const cityAreasCount = pilotDraft.activeAreasByCity?.[city]?.length || 0;
+                      const totalCityAreas = PILOT_CITY_AREAS[city]?.length || 0;
                       return (
-                        <button
+                        <div
                           key={city}
-                          type="button"
-                          onClick={() => handleCityHubChange(city)}
-                          className={`p-3 rounded-xl border text-center transition-all cursor-pointer ${
-                            isSelected
-                              ? 'border-emerald-500 bg-emerald-950/60 text-emerald-200 ring-2 ring-emerald-500/30'
-                              : 'border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-400'
+                          className={`p-3 rounded-xl border transition-all flex flex-col justify-between space-y-2 ${
+                            isInspected
+                              ? 'border-emerald-500 bg-emerald-950/50 ring-2 ring-emerald-500/30'
+                              : 'border-slate-800 bg-slate-900'
                           }`}
                         >
-                          <div className="font-bold text-xs text-white flex items-center justify-center space-x-1.5">
-                            <MapPin className={`w-3.5 h-3.5 ${isSelected ? 'text-emerald-400' : 'text-slate-500'}`} />
-                            <span>{city}</span>
+                          <div className="flex items-center justify-between">
+                            <button
+                              type="button"
+                              onClick={() => setInspectedPilotCity(city)}
+                              className="font-bold text-xs text-white flex items-center space-x-1.5 cursor-pointer text-left"
+                            >
+                              <MapPin className={`w-3.5 h-3.5 ${isCityActive ? 'text-emerald-400' : 'text-slate-500'}`} />
+                              <span>{city}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleActiveCity(city)}
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border cursor-pointer transition-colors ${
+                                isCityActive
+                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                  : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              {isCityActive ? 'Active' : 'Closed'}
+                            </button>
                           </div>
-                          <span className="text-[10px] text-slate-400 block mt-1">
-                            {city === 'Lilongwe' ? 'Central Hub' : city === 'Blantyre' ? 'Commercial Hub' : city === 'Mzuzu' ? 'Northern Hub' : 'Eastern Hub'}
-                          </span>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => setInspectedPilotCity(city)}
+                            className="text-[10px] text-slate-400 hover:text-slate-200 text-left cursor-pointer"
+                          >
+                            {cityAreasCount}/{totalCityAreas} approved zones active {isInspected ? '• Editing' : '• Edit zones'}
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -4001,13 +4157,13 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider block">
-                        Service Areas in {pilotDraft.cityHub}:
+                        Approved Service Areas in {inspectedPilotCity}:
                       </label>
-                      {pilotDraft.cityHub === 'Lilongwe' && (
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          Controlled rollout: <strong className="text-emerald-400">Lilongwe Town / City Centre</strong> is the approved initial active demo pilot area. Areas 47, 15, 43, 17, and 9 are planned expansion areas.
-                        </p>
-                      )}
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {inspectedPilotCity === 'Lilongwe'
+                          ? 'All 10 approved Lilongwe operating areas (Lilongwe Town / City Centre, Area 3, Area 9, Area 10, Area 18, Area 25, Area 43, Area 47, Old Town, Kanengo).'
+                          : `Verified operating zones for ${inspectedPilotCity}.`}
+                      </p>
                     </div>
                     <div className="flex items-center space-x-2 shrink-0">
                       <button
@@ -4029,10 +4185,8 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                    {(PILOT_CITY_AREAS[pilotDraft.cityHub] || []).map((area) => {
-                      const isSelected = pilotDraft.activeServiceAreas.includes(area);
-                      const isInitialActiveZone = pilotDraft.cityHub === 'Lilongwe' && area === LILONGWE_INITIAL_ACTIVE_ZONE;
-                      const isPlannedExpansion = pilotDraft.cityHub === 'Lilongwe' && LILONGWE_PLANNED_EXPANSION_AREAS.includes(area);
+                    {(PILOT_CITY_AREAS[inspectedPilotCity] || []).map((area) => {
+                      const isSelected = (pilotDraft.activeAreasByCity?.[inspectedPilotCity] || []).includes(area);
 
                       return (
                         <button
@@ -4056,13 +4210,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                             </span>
                           </div>
                           <span className={`text-[9px] px-1.5 py-0.5 rounded shrink-0 font-mono ${
-                            isInitialActiveZone
+                            isSelected
                               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                              : isPlannedExpansion
-                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                               : 'bg-slate-800 text-slate-400'
                           }`}>
-                            {isInitialActiveZone ? 'Active Pilot' : isPlannedExpansion ? 'Planned' : 'Zone'}
+                            {isSelected ? 'Open' : 'Paused'}
                           </span>
                         </button>
                       );
@@ -4071,15 +4223,15 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                 </div>
               </div>
 
-              {/* CONTROL 3: DEMO SERVICE HOURS */}
+              {/* CONTROL 3: OPERATING HOURS */}
               <div className="bg-slate-950 rounded-2xl border border-slate-800 p-5 space-y-4">
                 <div className="border-b border-slate-800 pb-2.5 flex items-center justify-between">
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200 font-heading">
-                      3. Demo Service Hours (Approved Initial Pilot: 07:00–17:00)
+                      3. Operating Service Hours (CAT)
                     </h4>
                     <p className="text-[11px] text-slate-400">
-                      Standard pilot runs daylight hours (Morning 07:00–12:00 + Afternoon 12:00–17:00). Evening hours remain inactive for initial pilot safety.
+                      Default daylight operations run 07:00–17:00 CAT (Morning + Afternoon). Scheduled requests outside enabled windows are rejected.
                     </p>
                   </div>
                   <Clock className="w-4 h-4 text-emerald-400" />
@@ -4128,10 +4280,10 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                 <div className="border-b border-slate-800 pb-2.5 flex items-center justify-between">
                   <div>
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200 font-heading">
-                      4. Available Task Categories
+                      4. Available Errand Categories (All 7 Supported Categories)
                     </h4>
                     <p className="text-[11px] text-slate-400">
-                      Initial pilot includes: Pickups & Deliveries, Shopping & Groceries, and Documents & Office Errands. Other categories are deferred post-pilot.
+                      Control which end-to-end TUMA categories customers can book. Disabled categories are rejected both in the UI and backend.
                     </p>
                   </div>
                   <div className="flex items-center space-x-2">
@@ -4155,7 +4307,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
                   {PILOT_TASK_CATEGORIES.map((cat) => {
-                    const isSelected = pilotDraft.availableCategories.includes(cat.id);
+                    const isSelected = pilotDraft.availableCategoryIds.includes(cat.id);
                     return (
                       <button
                         key={cat.id}
@@ -4181,13 +4333,13 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                           {cat.desc}
                         </p>
                         <div className="pt-1">
-                          {cat.isInitialPilot ? (
+                          {isSelected ? (
                             <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                              Approved Initial Pilot
+                              Enabled
                             </span>
                           ) : (
                             <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
-                              Deferred Post-Pilot
+                              Disabled
                             </span>
                           )}
                         </div>
@@ -4212,14 +4364,14 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                   {[
                     {
                       id: 'normal' as PilotCapacitySetting,
-                      label: 'Normal demo availability',
+                      label: 'Normal availability',
                       desc: 'Full dispatch capacity with standard turnaround estimates.',
                       color: 'border-emerald-500/60 bg-emerald-950/40'
                     },
                     {
                       id: 'limited' as PilotCapacitySetting,
                       label: 'Limited availability',
-                      desc: 'Shows high-demand warning on customer requests and restricts runner task volume.',
+                      desc: 'Shows high-demand warning on customer requests while allowing orders.',
                       color: 'border-amber-500/60 bg-amber-950/40'
                     },
                     {
@@ -4264,16 +4416,17 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
               <div className="bg-slate-950 rounded-2xl border border-slate-800 p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
                 <div className="text-xs text-slate-400 text-center sm:text-left">
                   <span className="font-semibold text-slate-300 block">
-                    Cross-tab session synchronization (Demo):
+                    Central Server Configuration (/pilotConfigurations/current):
                   </span>
-                  <span>Saving applies immediately to customer errand requests, runner task boards, and tracking views.</span>
+                  <span>Saving publishes immediately to Firestore for all customer sessions and backend checks.</span>
                 </div>
 
                 <div className="flex items-center space-x-3 w-full sm:w-auto">
                   <button
                     type="button"
-                    onClick={handleResetPilotSettings}
-                    className="flex-1 sm:flex-none px-4 py-3 bg-slate-900 hover:bg-slate-850 border border-slate-700 text-slate-300 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center space-x-1.5"
+                    disabled={isSavingPilot}
+                    onClick={() => void handleResetPilotSettings()}
+                    className="flex-1 sm:flex-none px-4 py-3 bg-slate-900 hover:bg-slate-850 border border-slate-700 text-slate-300 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center space-x-1.5"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Reset to Defaults</span>
@@ -4282,11 +4435,12 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                   <button
                     type="button"
                     id="save-pilot-settings-btn"
-                    onClick={handleSavePilotSettings}
-                    className="flex-1 sm:flex-none px-6 py-3 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-md flex items-center justify-center space-x-2"
+                    disabled={isSavingPilot}
+                    onClick={() => void handleSavePilotSettings()}
+                    className="flex-1 sm:flex-none px-6 py-3 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-60 shadow-md flex items-center justify-center space-x-2"
                   >
                     <Check className="w-4 h-4" />
-                    <span>Save Pilot Settings</span>
+                    <span>{isSavingPilot ? 'Saving...' : 'Save Pilot Settings'}</span>
                   </button>
                 </div>
               </div>

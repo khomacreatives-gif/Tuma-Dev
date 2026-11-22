@@ -34,7 +34,7 @@
         "categoryTitle": { "type": "string" },
         "title": { "type": "string" },
         "description": { "type": "string" },
-        "cityHub": { "type": "string", "enum": ["Lilongwe", "Blantyre", "Zomba", "Mzuzu", "Other"] },
+        "cityHub": { "type": "string", "enum": ["Lilongwe", "Blantyre", "Zomba", "Mzuzu"] },
         "preferredTime": { "type": "string" },
         "urgency": { "type": "string", "enum": ["standard", "express", "same_day", "scheduled"] },
         "estimatedFareMWK": { "type": "number" },
@@ -198,6 +198,26 @@
         "createdAt": { "type": "string" }
       },
       "required": ["id", "action", "actorUid", "targetUid"]
+    },
+    "PilotConfiguration": {
+      "title": "Central Pilot Launch Configuration",
+      "description": "Server-controlled availability settings for approved Malawi cities, operating areas, service hours, and errand categories",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["preparing", "open", "paused"] },
+        "cityHub": { "type": "string", "enum": ["Lilongwe", "Blantyre", "Zomba", "Mzuzu"] },
+        "activeCities": { "type": "array" },
+        "activeAreasByCity": { "type": "object" },
+        "activeServiceAreas": { "type": "array" },
+        "availableCategoryIds": { "type": "array" },
+        "availableCategories": { "type": "array" },
+        "serviceHours": { "type": "array" },
+        "capacity": { "type": "string", "enum": ["normal", "limited", "paused"] },
+        "lastSaved": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["status", "cityHub", "activeCities", "activeAreasByCity", "availableCategoryIds", "serviceHours", "capacity"]
     }
   },
   "firestore": {
@@ -244,6 +264,10 @@
     "/admin_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AdminAuditLog" },
       "description": "Immutable audit logs for super_admin role and account status actions"
+    },
+    "/pilotConfigurations/{configId}": {
+      "schema": { "$ref": "#/entities/PilotConfiguration" },
+      "description": "Central server-controlled TUMA pilot availability configuration (canonical document: current)"
     }
   }
 }

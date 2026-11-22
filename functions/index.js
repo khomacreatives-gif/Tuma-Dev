@@ -32,6 +32,13 @@ const {
   recoverOnlineProviderListings,
 } = require('./online-catalogue');
 const { requireVerifiedEmailClaim } = require('./auth-claims');
+const {
+  FAIL_CLOSED_PILOT_CONFIGURATION,
+  parseStrictPilotConfiguration,
+  validatePilotConfigurationUpdate,
+  evaluatePilotAvailability,
+  isValidMalawiPhone,
+} = require('./pilot-availability');
 
 initializeApp();
 const db = getFirestore();
@@ -1770,7 +1777,86 @@ exports.reassignSupportTicket = onCall(async (request) => {
   });
 });
 
+exports.getPilotConfiguration = onCall(async () => {
+  const snap = await db.collection('pilotConfigurations').doc('current').get();
+  if (!snap.exists) {
+    return {
+      success: true,
+      initialized: false,
+      source: 'missing',
+      errorCode: 'PILOT_CONFIG_MISSING',
+      message: 'Central TUMA pilot configuration is not initialized. Customer ordering is currently paused.',
+      config: FAIL_CLOSED_PILOT_CONFIGURATION,
+    };
+  }
+  const parsed = parseStrictPilotConfiguration(snap.data());
+  if (!parsed.valid) {
+    return {
+      success: true,
+      initialized: false,
+      source: 'malformed',
+      errorCode: parsed.errorCode,
+      message: parsed.errorMessage,
+      config: parsed.config,
+    };
+  }
+  return { success: true, initialized: true, source: 'firestore', config: parsed.config };
+});
 
+exports.savePilotConfiguration = onCall(async (request) => {
+  const actorUid = await requireOperationsAdmin(request);
+  const validation = validatePilotConfigurationUpdate(request.data);
+  if (!validation.valid) {
+    throw new HttpsError('invalid-argument', validation.message);
+  }
 
+  const nowIso = new Date().toISOString();
+  const configDoc = {
+    ...validation.normalized,
+    lastSaved: `Updated by Operations (${nowIso.slice(0, 16).replace('T', ' ')} UTC)`,
+    updatedByUid: actorUid,
+    updatedAt: nowIso,
+  };
 
+  await db.collection('pilotConfigurations').doc('current').set(configDoc);
+  return { success: true, config: configDoc };
+});
 
+exports.validateErrandAvailability = onCall(async (request) => {
+  const snap = await db.collection('pilotConfigurations').doc('current').get();
+  if (!snap.exists) {
+    return {
+      allowed: false,
+      errorCode: 'PILOT_CONFIG_MISSING',
+      errorMessage: 'Central TUMA pilot configuration is not initialized. Ordering is currently paused.',
+    };
+  }
+  const parsed = parseStrictPilotConfiguration(snap.data());
+  if (!parsed.valid) {
+    return {
+      allowed: false,
+      errorCode: parsed.errorCode,
+      errorMessage: parsed.errorMessage,
+    };
+  }
+
+  const data = request.data && typeof request.data === 'object' ? request.data : {};
+  if (typeof data.customerPhone === 'string' && data.customerPhone.trim() && !isValidMalawiPhone(data.customerPhone)) {
+    return {
+      allowed: false,
+      errorCode: 'INVALID_PHONE',
+      errorMessage: 'Please enter a valid Malawi contact phone number (+265...).',
+    };
+  }
+
+  return evaluatePilotAvailability(parsed.config, {
+    city: data.cityHub || data.city,
+    pickupArea: data.pickupArea,
+    dropoffArea: data.dropoffArea,
+    category: data.category,
+    categoryTitle: data.categoryTitle,
+    preferredTime: data.preferredTime,
+    preferredDate: data.preferredDate,
+    isScheduled: Boolean(data.isScheduled),
+  });
+});

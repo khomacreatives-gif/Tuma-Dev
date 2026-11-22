@@ -37,7 +37,9 @@ export interface UserProfile {
   updatedAt?: any;
 }
 
-export type MalawiCity = 'Lilongwe' | 'Blantyre' | 'Zomba' | 'Mzuzu' | 'Other';
+export type ApprovedPilotCity = 'Lilongwe' | 'Blantyre' | 'Zomba' | 'Mzuzu';
+
+export type MalawiCity = ApprovedPilotCity | 'Other';
 
 export type TaskCategory = 
   | 'grocery_market'
@@ -666,11 +668,16 @@ export type PilotServiceHourSlot = 'morning' | 'afternoon' | 'evening' | 'closed
 export interface PilotLaunchSettings {
   status: PilotStatus;
   cityHub: MalawiCity;
+  activeCities: ApprovedPilotCity[];
+  activeAreasByCity: Record<ApprovedPilotCity, string[]>;
   activeServiceAreas: string[];
   serviceHours: PilotServiceHourSlot[];
+  availableCategoryIds: TaskCategory[];
   availableCategories: string[];
   capacity: PilotCapacitySetting;
   lastSaved?: string;
+  updatedAt?: string;
+  updatedByUid?: string;
 }
 
 // ==========================================

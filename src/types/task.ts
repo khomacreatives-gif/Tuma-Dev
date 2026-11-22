@@ -391,27 +391,29 @@ export interface TumaTask {
  * Distinguishes required initial user input from system/lifecycle fields
  */
 export interface TaskCreationInput {
-  customerId: string;
+  customerId?: string;
   customerName: string;
   customerPhone: string;
   category: TaskCategory;
-  categoryTitle: string;
+  categoryTitle?: string;
   title: string;
   description: string;
   cityHub: MalawiCity;
   pickup: TaskLocation;
   destination: TaskLocation;
   travelDistanceRange: TravelDistanceRange;
-  travelDistanceLabel: string;
+  travelDistanceLabel?: string;
   preferredTime: string;
+  isScheduled?: boolean;
+  preferredDate?: string;
   urgency: TaskUrgency;
-  estimatedFareMWK: number;
-  fareBreakdown: TaskFareBreakdown;
+  estimatedFareMWK?: number;
+  fareBreakdown?: TaskFareBreakdown;
   paymentPreference: CustomerPaymentPreference;
   hasItemBudget: boolean;
   itemBudgetMWK?: number;
   itemBudgetNote?: string;
-  securityPin?: string; // Passed at creation to generate hash & store secret, never exposed in public doc
+  securityPin?: string;
 }
 
 /**
