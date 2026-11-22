@@ -406,6 +406,8 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
         hasItemBudget: false,
         status: 'request_received',
         assignedRunnerId: null,
+        paymentPreference: 'mobile_money',
+        paymentStatus: 'verified',
         timeline: [],
       });
     });
@@ -469,6 +471,8 @@ describe('TUMA Clarification Audit Security Rules & Migration', () => {
           hasItemBudget: false,
           status: 'request_received',
           assignedRunnerId: null,
+          paymentPreference: 'mobile_money',
+          paymentStatus: 'verified',
           timeline: [],
         });
       });

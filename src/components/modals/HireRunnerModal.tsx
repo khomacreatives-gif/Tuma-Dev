@@ -1389,7 +1389,7 @@ export function HireRunnerModal({
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-hidden focus:border-emerald-600"
                   >
                     <option value="standard">Standard (1-2 Hours) (+K0)</option>
-                    <option value="express">Express (&lt; 45 Mins) (+K2,000)</option>
+                    <option value="express">Express (&lt; 45 Mins) (+K2,500)</option>
                     <option value="same_day">Urgent Same-Day (+K1,000)</option>
                   </select>
                 </div>

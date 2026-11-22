@@ -346,16 +346,15 @@ service cloud.firestore {
       let req = request.resource.data;
       let res = resource.data;
       let diff = req.diff(res).affectedKeys();
+
       return isEmailVerified() &&
         exists(userPath) &&
         isEligibleRunnerClaimantData(get(userPath).data, res.cityHub) &&
-        // Task must be available and unassigned
         res.status == 'request_received' &&
         (!('assignedRunnerId' in res) || res.assignedRunnerId == null) &&
-        (!('paymentStatus' in res) || !(res.paymentStatus in ['refunded', 'reversed', 'chargeback', 'disputed'])) &&
-        // Runner can only assign their own authenticated UID
+        (res.get('paymentPreference', 'mobile_money') == 'cash_on_completion' ||
+         res.get('paymentStatus', 'pending') == 'verified') &&
         req.assignedRunnerId == request.auth.uid &&
-        // Target status must be runner_assigned
         req.status == 'runner_assigned' &&
         diff.hasOnly([
           'status',

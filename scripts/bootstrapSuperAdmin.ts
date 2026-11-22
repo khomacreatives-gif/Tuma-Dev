@@ -2,15 +2,15 @@
  * TUMA One-Time Idempotent Super Administrator Bootstrap Script
  *
  * Usage (requires Firebase Admin credentials via GOOGLE_APPLICATION_CREDENTIALS or FIREBASE_SERVICE_ACCOUNT_JSON):
- *   npm run bootstrap:super-admin -- --dry-run
- *   npm run bootstrap:super-admin -- --create-if-missing
+ *   npm run bootstrap:super-admin -- --project tuma-staging --confirm --dry-run
+ *   npm run bootstrap:super-admin -- --project tuma-staging --confirm --create-if-missing
  *
  * Security invariants:
  * - Never sets or hardcodes a default password.
  * - Never generates or logs password reset links/tokens to stdout or files.
  * - Idempotent: safe to re-run without overwriting non-role profile fields or creating duplicates.
- * - After running, the Super Admin uses Firebase Console password-reset email or the login screen's
- *   "Forgot password?" flow (sendPasswordResetEmail) to set their own private password.
+ * - Production lockout: Programmatically blocks execution against tumaapp-2dbae.
+ * - Explicit staging targeting & confirmation required.
  */
 
 import crypto from 'node:crypto';
@@ -19,11 +19,14 @@ import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 
 export const DEFAULT_SUPER_ADMIN_EMAIL = 'info@tumamw.com';
+export const PRODUCTION_PROJECT_ID = 'tumaapp-2dbae';
 
 export interface BootstrapOptions {
   email?: string;
   createIfMissing?: boolean;
   dryRun?: boolean;
+  targetProjectId?: string;
+  confirm?: boolean;
 }
 
 export interface BootstrapResult {
@@ -60,17 +63,51 @@ export async function runSuperAdminBootstrap(
     db: {
       collection: (name: string) => any;
       runTransaction: <T>(fn: (tx: any) => Promise<T>) => Promise<T>;
+      app?: { options?: { projectId?: string } };
     };
     serverTimestamp: () => unknown;
   },
   options: BootstrapOptions = {}
 ): Promise<BootstrapResult> {
+  const targetProjectId = (options.targetProjectId || '').trim();
+  const credentialsProjectId = deps.db?.app?.options?.projectId || process.env.GCLOUD_PROJECT || process.env.FIREBASE_PROJECT_ID || '';
+  const resolvedProjectId = credentialsProjectId || targetProjectId;
+
+  if (resolvedProjectId === PRODUCTION_PROJECT_ID || targetProjectId === PRODUCTION_PROJECT_ID) {
+    throw new Error(
+      `CRITICAL SAFETY LOCKOUT: Attempted to run Super Admin bootstrap against production Firebase project (${PRODUCTION_PROJECT_ID}). Operations against production are strictly prohibited.`
+    );
+  }
+
+  if (!targetProjectId) {
+    throw new Error(
+      'Explicit target project ID is required (e.g. --project tuma-staging).'
+    );
+  }
+
+  if (credentialsProjectId && credentialsProjectId !== targetProjectId) {
+    throw new Error(
+      `Project ID mismatch: Credentials resolved to "${credentialsProjectId}" but explicit target project is "${targetProjectId}".`
+    );
+  }
+
+  if (!options.confirm && !options.dryRun) {
+    throw new Error(
+      'Explicit confirmation flag (--confirm) is required to execute Super Admin bootstrap.'
+    );
+  }
+
   const targetEmail = (options.email || DEFAULT_SUPER_ADMIN_EMAIL).trim().toLowerCase();
   if (targetEmail !== DEFAULT_SUPER_ADMIN_EMAIL) {
     throw new Error(
       `Initial bootstrap is restricted to ${DEFAULT_SUPER_ADMIN_EMAIL}. Additional administrators must be assigned through super_admin tools.`
     );
   }
+
+  console.log(`[TUMA Bootstrap] Target Firebase Project ID: ${targetProjectId}`);
+  console.log(`[TUMA Bootstrap] Bootstrap Email: ${DEFAULT_SUPER_ADMIN_EMAIL}`);
+  console.log(`[TUMA Bootstrap] Operation Mode: ${options.dryRun ? 'DRY RUN' : 'EXECUTE'}`);
+  console.log(`[TUMA Bootstrap] Production Protection: Active (${PRODUCTION_PROJECT_ID} blocked)`);
 
   let authUser: {
     uid: string;
@@ -231,15 +268,25 @@ const isDirectExecution =
   process.argv[1]?.endsWith('bootstrapSuperAdmin.ts');
 
 if (isDirectExecution) {
-  const args = new Set(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const args = new Set(argv);
   const dryRun = args.has('--dry-run');
   const createIfMissing = args.has('--create-if-missing');
+  const confirm = args.has('--confirm');
+
+  let targetProjectId = '';
+  const projIdx = argv.indexOf('--project');
+  if (projIdx !== -1 && argv[projIdx + 1]) {
+    targetProjectId = argv[projIdx + 1].trim();
+  }
 
   const deps = initAdmin();
   runSuperAdminBootstrap(deps, {
     email: DEFAULT_SUPER_ADMIN_EMAIL,
     dryRun,
     createIfMissing,
+    targetProjectId,
+    confirm,
   })
     .then((result) => {
       console.log('[TUMA Bootstrap] Completed:', JSON.stringify(result));

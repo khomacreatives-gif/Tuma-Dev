@@ -314,6 +314,21 @@ export function Navbar({
               <span>Services</span>
               <ChevronRight className="w-4 h-4 text-slate-400" />
             </button>
+            {onOpenOnlineServices && (
+              <button
+                onClick={() => {
+                  setIsMobileMenuOpen(false);
+                  onOpenOnlineServices();
+                }}
+                className="w-full text-left min-h-[44px] py-2.5 px-3 rounded-xl hover:bg-purple-50 active:bg-purple-100 flex items-center justify-between text-purple-800 font-bold bg-purple-50/60 border border-purple-200"
+              >
+                <div className="flex items-center space-x-2">
+                  <Briefcase className="w-4 h-4 text-purple-600" />
+                  <span>Online Services</span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-purple-400" />
+              </button>
+            )}
             {onOpenTrackModal && (
               <button
                 onClick={() => {

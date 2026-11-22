@@ -1051,6 +1051,22 @@ export class TaskFirestoreService {
           );
         }
 
+        // Invariant 5: Payment verification check for Mobile Money tasks
+        const paymentPreference = currentData.paymentPreference || 'mobile_money';
+        const paymentStatus = currentData.paymentStatus || 'pending';
+        if (paymentPreference === 'mobile_money' && paymentStatus !== 'verified') {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            'This Mobile Money errand cannot be claimed until payment has been successfully verified by TUMA.'
+          );
+        }
+        if (['refunded', 'reversed', 'chargeback', 'disputed'].includes(paymentStatus)) {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            'This errand cannot be claimed due to a payment dispute or reversal.'
+          );
+        }
+
         const activeTasksQuery = query(
           collection(db, 'tasks'),
           where('assignedRunnerId', '==', runner.uid),
@@ -1247,6 +1263,22 @@ export class TaskFirestoreService {
           throw new TaskRepositoryError(
             'ALREADY_EXISTS',
             `Errand ${taskData.referenceCode || taskId} is already assigned to runner (${taskData.assignedRunnerName || taskData.assignedRunnerId}). Phase 7B strictly supports initial assignment of unassigned tasks; reassignment is not supported.`
+          );
+        }
+
+        // 2b. Validate Payment Eligibility (Mobile Money requires verified payment)
+        const paymentPreference = taskData.paymentPreference || 'mobile_money';
+        const paymentStatus = taskData.paymentStatus || 'pending';
+        if (paymentPreference === 'mobile_money' && paymentStatus !== 'verified') {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            `Errand ${taskData.referenceCode || taskId} cannot be assigned because its Mobile Money payment status is "${paymentStatus}" (verified payment required).`
+          );
+        }
+        if (['refunded', 'reversed', 'chargeback', 'disputed'].includes(paymentStatus)) {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            `Errand ${taskData.referenceCode || taskId} cannot be assigned due to a payment dispute or reversal (${paymentStatus}).`
           );
         }
 

@@ -132,6 +132,13 @@ export class OnlineServiceService {
         throw new Error('Unable to reach the online service catalogue right now. Please check your connection and try again.');
       }
 
+      const contentType = response.headers.get('content-type') || '';
+      if (response.ok && !contentType.toLowerCase().includes('application/json')) {
+        throw new Error(
+          'Online service catalogue backend is unavailable. Please ensure the local Firebase Functions Emulator is running on port 5001.'
+        );
+      }
+
       const rawBody = await response.text();
       let payload: Record<string, unknown> | null = null;
       if (rawBody.trim()) {
