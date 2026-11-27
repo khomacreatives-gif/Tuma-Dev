@@ -49,6 +49,7 @@ import {
 } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
+import { TaskApiService } from '../../services/taskApi.service';
 import { toRunnerDashboardTask } from '../../services/taskAdapters';
 import { RunnerPreferencesRegistry } from '../../data/demoRunnerPreferences';
 import { RunnerPreferencesModal } from '../modals/RunnerPreferencesModal';
@@ -397,19 +398,16 @@ export function RunnerPortalModal({
     setIsClaiming(true);
     setClaimError(null);
     try {
-      await TaskFirestoreService.claimTask(selectedDetailTask.id, {
-        uid: user.uid,
-        fullName: profile?.fullName || user.displayName || 'TUMA Runner',
-        phoneNumber: profile?.phoneNumber || undefined,
-        transport: runnerPrefs.transportType || 'Motorbike (Kabaza)',
-        cityHub: runnerCityHub,
+      await TaskApiService.claimTask({
+        taskId: selectedDetailTask.id,
+        transportMethod: runnerPrefs.transportType || 'Motorbike (Kabaza)',
       });
 
       setShowAcceptConfirmModal(false);
       setSelectedDetailTask(null);
       setActiveTab('my_tasks');
     } catch (err: any) {
-      console.error('[RunnerPortalModal] Claim task failed:', err);
+      console.error('[RunnerPortalModal] Claim task failed via API:', err);
       setClaimError(err.message || 'Failed to claim errand. It may have already been claimed by another runner.');
     } finally {
       setIsClaiming(false);
@@ -444,15 +442,12 @@ export function RunnerPortalModal({
         ? 'in_progress'
         : 'runner_assigned';
 
-      await TaskFirestoreService.advanceRunnerStatus(
-        activeTask.id,
-        canonicalStatus,
-        canonicalStatus === 'heading_to_pickup'
-          ? 'Runner heading to pickup'
-          : 'In progress'
-      );
+      await TaskApiService.advanceTask({
+        taskId: activeTask.id,
+        nextStatus: canonicalStatus as 'heading_to_pickup' | 'in_progress',
+      });
     } catch (err: any) {
-      console.error('[RunnerPortalModal] Failed to advance status in Firestore:', err);
+      console.error('[RunnerPortalModal] Failed to advance status via API:', err);
     } finally {
       setIsAdvancingStatus(false);
     }
@@ -463,17 +458,16 @@ export function RunnerPortalModal({
     if (!activeTask) return;
     setIsAdvancingStatus(true);
     try {
-      await TaskFirestoreService.advanceRunnerStatus(
-        activeTask.id,
-        'ready_for_handover',
-        'Ready for handover'
-      );
+      await TaskApiService.advanceTask({
+        taskId: activeTask.id,
+        nextStatus: 'ready_for_handover',
+      });
       setShowReadyForHandoverModal(false);
       setPinInput('');
       setPinError(null);
       setPinSuccess(null);
     } catch (err: any) {
-      console.error('[RunnerPortalModal] Failed to mark ready for handover in Firestore:', err);
+      console.error('[RunnerPortalModal] Failed to mark ready for handover via API:', err);
     } finally {
       setIsAdvancingStatus(false);
     }
@@ -488,27 +482,32 @@ export function RunnerPortalModal({
     setPinError(null);
     setPinSuccess(null);
     try {
-      const result = await TaskFirestoreService.verifyHandoverPin(activeTask.id, pinInput);
-      if (result.success) {
-        setPinSuccess('Handover confirmed — errand completed!');
-        setPinError(null);
-        setPinInput('');
+      await TaskApiService.verifyHandoverPin({
+        taskId: activeTask.id,
+        pin: pinInput,
+      });
 
-        setTimeout(() => {
-          setCompletionSuccessInfo({
-            task: activeTask,
-            amount: activeTask.earningsMWK,
-          });
-          setShowCompleteConfirmModal(false);
-          setPinSuccess(null);
-        }, 600);
-      } else {
-        setPinError(result.error || 'The handover PIN could not be confirmed.');
-        setFailedPinAttempts(result.locked ? 3 : (failedPinAttempts + 1));
-        setPinInput('');
-      }
+      setPinSuccess('Handover confirmed — errand completed!');
+      setPinError(null);
+      setPinInput('');
+
+      setTimeout(() => {
+        setCompletionSuccessInfo({
+          task: activeTask,
+          amount: activeTask.earningsMWK,
+        });
+        setShowCompleteConfirmModal(false);
+        setPinSuccess(null);
+      }, 600);
     } catch (err: any) {
-      setPinError(err.message || 'Error verifying handover PIN.');
+      const msg = err.message || 'The handover PIN could not be confirmed.';
+      setPinError(msg);
+      if (msg.includes('locked') || err.code === 'HANDOVER_LOCKED') {
+        setFailedPinAttempts(3);
+      } else {
+        setFailedPinAttempts((prev) => Math.min(prev + 1, 3));
+      }
+      setPinInput('');
     } finally {
       setIsVerifyingPin(false);
     }

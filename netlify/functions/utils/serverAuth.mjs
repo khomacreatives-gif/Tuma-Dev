@@ -9,15 +9,103 @@ import { getFirestore } from 'firebase-admin/firestore';
 
 let adminApp = null;
 
+/**
+ * Validates strict local emulator and project constraints when TUMA_EMULATOR_INTEGRATION_TEST_MODE is enabled.
+ * Prevents accidental connection to live Firebase services during local integration testing.
+ */
+export function validateEmulatorIntegrationTestGuard() {
+  if (process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE !== 'true') {
+    return;
+  }
+
+  const gcloudProject = process.env.GCLOUD_PROJECT?.trim();
+  const googleCloudProject = process.env.GOOGLE_CLOUD_PROJECT?.trim();
+  const gcpProject = process.env.GCP_PROJECT?.trim();
+  const authEmulator = process.env.FIREBASE_AUTH_EMULATOR_HOST?.trim();
+  const firestoreEmulator = process.env.FIRESTORE_EMULATOR_HOST?.trim();
+  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  const appCredentials = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  const firebaseConfig = process.env.FIREBASE_CONFIG?.trim();
+
+  if (gcloudProject !== 'demo-tumaapp') {
+    throw new Error(
+      `[TUMA Security Guard] Invalid or missing GCLOUD_PROJECT for integration test mode. Expected 'demo-tumaapp', got '${gcloudProject || 'undefined'}'.`
+    );
+  }
+
+  if (googleCloudProject && googleCloudProject !== 'demo-tumaapp') {
+    throw new Error(
+      `[TUMA Security Guard] Conflicting GOOGLE_CLOUD_PROJECT detected: '${googleCloudProject}'. Expected 'demo-tumaapp'.`
+    );
+  }
+
+  if (gcpProject && gcpProject !== 'demo-tumaapp') {
+    throw new Error(
+      `[TUMA Security Guard] Conflicting GCP_PROJECT detected: '${gcpProject}'. Expected 'demo-tumaapp'.`
+    );
+  }
+
+  if (authEmulator !== '127.0.0.1:9099' && authEmulator !== 'localhost:9099') {
+    throw new Error(
+      `[TUMA Security Guard] Invalid or missing FIREBASE_AUTH_EMULATOR_HOST. Expected '127.0.0.1:9099', got '${authEmulator || 'undefined'}'.`
+    );
+  }
+
+  if (firestoreEmulator !== '127.0.0.1:8088' && firestoreEmulator !== 'localhost:8088') {
+    throw new Error(
+      `[TUMA Security Guard] Invalid or missing FIRESTORE_EMULATOR_HOST. Expected '127.0.0.1:8088', got '${firestoreEmulator || 'undefined'}'.`
+    );
+  }
+
+  if (serviceAccountJson) {
+    throw new Error(
+      '[TUMA Security Guard] FIREBASE_SERVICE_ACCOUNT_JSON is prohibited in emulator integration test mode.'
+    );
+  }
+
+  if (appCredentials) {
+    throw new Error(
+      '[TUMA Security Guard] GOOGLE_APPLICATION_CREDENTIALS is prohibited in emulator integration test mode.'
+    );
+  }
+
+  if (firebaseConfig) {
+    try {
+      const parsed = JSON.parse(firebaseConfig);
+      if (parsed.projectId && parsed.projectId !== 'demo-tumaapp') {
+        throw new Error(
+          `[TUMA Security Guard] Conflicting project ID in FIREBASE_CONFIG: '${parsed.projectId}'. Expected 'demo-tumaapp'.`
+        );
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.includes('[TUMA Security Guard]')) {
+        throw e;
+      }
+      // If not valid JSON, ignore or let admin sdk handle, but here we require clean config or none
+    }
+  }
+}
+
 export function getAdminApp() {
   if (!adminApp) {
+    validateEmulatorIntegrationTestGuard();
     const apps = getApps();
     if (apps.length > 0) {
       adminApp = apps[0];
     } else {
       const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
       if (rawServiceAccount) {
-        const parsed = JSON.parse(rawServiceAccount);
+        let parsed;
+        try {
+          parsed = JSON.parse(rawServiceAccount);
+        } catch (err) {
+          throw new ServerAuthError(
+            503,
+            'config-error',
+            `FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON: ${err instanceof Error ? err.message : 'parse error'}. ` +
+              'Verify the service account secret contains the raw JSON of the Firebase service account key.'
+          );
+        }
         adminApp = initializeApp({ credential: cert(parsed) });
       } else {
         adminApp = initializeApp();

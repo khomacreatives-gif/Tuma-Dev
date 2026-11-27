@@ -15,12 +15,11 @@ import type { TrustCentreTab } from './components/modals/TrustCentreModal';
 import { TaskCategory, TaskUrgency, Task, OnlineServiceListing, UserProfile } from './types';
 import { AdminDashboardView } from './components/views/AdminDashboardView';
 import { AskTumaAssistant } from './components/common/AskTumaAssistant';
-import { isActiveOpsAdminProfile } from './lib/opsAuthorization';
 import {
-  canAccessCustomerWorkspace,
-  canAccessRunnerDispatchPortal,
-  canAccessRunnerWorkspace,
-} from './lib/workspaceAccess';
+  useWorkspaceRouting,
+  type PostAuthTarget,
+} from './lib/useWorkspaceRouting';
+import { isActiveOpsAdminProfile } from './lib/opsAuthorization';
 
 // Performance Optimization: Lazy-load modal overlays to drastically reduce initial bundle size for low-data conditions
 const HireRunnerModal = lazy(() =>
@@ -75,17 +74,43 @@ const OnlineServiceDetailModal = lazy(() =>
   import('./components/modals/OnlineServiceDetailModal').then((m) => ({ default: m.OnlineServiceDetailModal }))
 );
 
-type PostAuthTarget =
-  | 'customer_workspace'
-  | 'runner_workspace'
-  | 'hire_runner'
-  | 'online_provider_apply'
-  | 'online_service_detail'
-  | 'runner_apply'
-  | null;
+
 
 function AppContent() {
   const { user, profile, loading, isAuthenticated, isPrototypeSession, emailVerified } = useAuth();
+
+  const workspaceRouting = useWorkspaceRouting({
+    user,
+    profile,
+    isAuthenticated,
+    isPrototypeSession,
+    emailVerified,
+    loading,
+  });
+  const {
+    openPortalModal: handleOpenPortalModal,
+    openRunnerWorkspace: handleOpenRunnerWorkspace,
+    openRunnerPortalFromWorkspace: handleOpenRunnerPortalFromWorkspace,
+    openAuthModal: handleOpenAuthModal,
+    isAuthModalOpen,
+    setIsAuthModalOpen,
+    authModalMode,
+    setAuthModalMode,
+    authModalRole,
+    setAuthModalRole,
+    postAuthTarget,
+    setPostAuthTarget,
+    runnerPortalInitialTab,
+    setRunnerPortalInitialTab,
+    activePortalModal,
+    setActivePortalModal,
+    isRunnerWorkspaceOpen,
+    setIsRunnerWorkspaceOpen,
+    isWorkspaceChoiceOpen,
+    setIsWorkspaceChoiceOpen,
+    isAdminRoute,
+    setIsAdminRoute,
+  } = workspaceRouting;
 
   const [isHowItWorksOpen, setIsHowItWorksOpen] = useState(false);
   const [isHireModalOpen, setIsHireModalOpen] = useState(false);
@@ -97,68 +122,13 @@ function AppContent() {
   const [trustCentreTab, setTrustCentreTab] = useState<TrustCentreTab>('how_it_works');
   const [trackingInitialRef, setTrackingInitialRef] = useState<string | undefined>(undefined);
   const [trackingInitialPin, setTrackingInitialPin] = useState<string | undefined>(undefined);
-  const [activePortalModal, setActivePortalModal] = useState<'customer' | 'runner' | 'admin' | null>(null);
-  const [isWorkspaceChoiceOpen, setIsWorkspaceChoiceOpen] = useState(false);
-  const [isRunnerWorkspaceOpen, setIsRunnerWorkspaceOpen] = useState(false);
-  const [isRunnerPreferencesOpen, setIsRunnerPreferencesOpen] = useState(false);
-  const [runnerPortalInitialTab, setRunnerPortalInitialTab] = useState<'available' | 'my_tasks' | 'updates' | 'earnings'>('available');
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
-  const [authModalRole, setAuthModalRole] = useState<'customer' | 'runner'>('customer');
-  const [postAuthTarget, setPostAuthTarget] = useState<PostAuthTarget>(null);
   const [activeDivision, setActiveDivision] = useState<'local' | 'online'>('local');
   const [isOnlineProviderApplyOpen, setIsOnlineProviderApplyOpen] = useState(false);
   const [selectedOnlineListing, setSelectedOnlineListing] = useState<OnlineServiceListing | null>(null);
   const [isOnlineDetailOpen, setIsOnlineDetailOpen] = useState(false);
-  const [isAdminRoute, setIsAdminRoute] = useState(false);
   const [isKhomaModalOpen, setIsKhomaModalOpen] = useState(false);
+  const [isRunnerPreferencesOpen, setIsRunnerPreferencesOpen] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
-  const [initialRouteHandled, setInitialRouteHandled] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const path = window.location.pathname;
-      if (path === '/login_admin' || path === '/admin') {
-        setIsAdminRoute(true);
-      }
-    }
-  }, []);
-
-  // Reopen the appropriate role workspace when returning from PayChangu redirect (/customer or /runner)
-  useEffect(() => {
-    if (typeof window === 'undefined' || loading || initialRouteHandled) return;
-    const path = window.location.pathname;
-    const accessParams = { user, profile, isAuthenticated, isPrototypeSession, emailVerified };
-    if (path === '/customer') {
-      setInitialRouteHandled(true);
-      if (
-        canAccessCustomerWorkspace(accessParams) ||
-        (isAuthenticated && !isPrototypeSession && profile?.role === 'customer' && !emailVerified)
-      ) {
-        setActivePortalModal('customer');
-      } else if (!isAuthenticated) {
-        setAuthModalMode('login');
-        setAuthModalRole('customer');
-        setPostAuthTarget('customer_workspace');
-        setIsAuthModalOpen(true);
-      }
-    } else if (path === '/runner') {
-      setInitialRouteHandled(true);
-      if (
-        canAccessRunnerWorkspace(accessParams) ||
-        (isAuthenticated && !isPrototypeSession && profile?.role === 'runner' && !emailVerified)
-      ) {
-        setIsRunnerWorkspaceOpen(true);
-      } else if (!isAuthenticated) {
-        setAuthModalMode('login');
-        setAuthModalRole('runner');
-        setPostAuthTarget('runner_workspace');
-        setIsAuthModalOpen(true);
-      }
-    } else {
-      setInitialRouteHandled(true);
-    }
-  }, [loading, initialRouteHandled, user, profile, isAuthenticated, isPrototypeSession, emailVerified]);
 
   if (isAdminRoute) {
     return (
@@ -170,17 +140,6 @@ function AppContent() {
       />
     );
   }
-
-  const handleOpenAuthModal = (
-    mode: 'login' | 'register' = 'login',
-    defaultRole: 'customer' | 'runner' = 'customer',
-    nextTarget: PostAuthTarget = null
-  ) => {
-    setAuthModalMode(mode);
-    setAuthModalRole(defaultRole);
-    setPostAuthTarget(nextTarget);
-    setIsAuthModalOpen(true);
-  };
 
   const handleOpenHireModal = (category?: TaskCategory) => {
     if (category) {
@@ -204,69 +163,6 @@ function AppContent() {
     setSelectedCategory(category);
     setIsEstimatorModalOpen(false);
     setIsHireModalOpen(true);
-  };
-
-  const handleOpenRunnerWorkspace = () => {
-    const accessParams = { user, profile, isAuthenticated, isPrototypeSession, emailVerified };
-    if (!isAuthenticated || isPrototypeSession) {
-      handleOpenAuthModal('login', 'runner', 'runner_workspace');
-      return;
-    }
-    if (
-      canAccessRunnerWorkspace(accessParams) ||
-      (profile?.role === 'runner' && !emailVerified)
-    ) {
-      setIsRunnerWorkspaceOpen(true);
-    } else {
-      setIsWorkspaceChoiceOpen(true);
-    }
-  };
-
-  const handleOpenPortalModal = (portal: 'customer' | 'runner' | 'admin') => {
-    const accessParams = { user, profile, isAuthenticated, isPrototypeSession, emailVerified };
-
-    if (portal === 'admin') {
-      if (isActiveOpsAdminProfile(profile) && isAuthenticated && !isPrototypeSession) {
-        window.history.pushState({}, '', '/admin');
-        setIsAdminRoute(true);
-      } else {
-        setActivePortalModal('admin');
-      }
-      return;
-    }
-
-    if (portal === 'runner') {
-      if (canAccessRunnerDispatchPortal(accessParams)) {
-        setRunnerPortalInitialTab('available');
-        setActivePortalModal('runner');
-      } else if (
-        canAccessRunnerWorkspace(accessParams) ||
-        (isAuthenticated && !isPrototypeSession && profile?.role === 'runner' && !emailVerified)
-      ) {
-        // Pending, unverified, or not-yet-approved runners land in their workspace / verification gate, never live dispatch
-        setIsRunnerWorkspaceOpen(true);
-      } else {
-        handleOpenAuthModal('login', 'runner', 'runner_workspace');
-      }
-      return;
-    }
-
-    // Customer portal
-    if (!isAuthenticated || isPrototypeSession) {
-      handleOpenAuthModal('login', 'customer', 'customer_workspace');
-      return;
-    }
-    setActivePortalModal('customer');
-  };
-
-  const handleOpenRunnerPortalFromWorkspace = (tab: 'available' | 'my_tasks' | 'updates' | 'earnings' = 'available') => {
-    const accessParams = { user, profile, isAuthenticated, isPrototypeSession, emailVerified };
-    if (canAccessRunnerDispatchPortal(accessParams)) {
-      setRunnerPortalInitialTab(tab);
-      setActivePortalModal('runner');
-    } else {
-      setIsRunnerWorkspaceOpen(true);
-    }
   };
 
   return (

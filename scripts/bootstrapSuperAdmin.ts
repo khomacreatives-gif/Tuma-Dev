@@ -79,6 +79,13 @@ export async function runSuperAdminBootstrap(
     );
   }
 
+  const targetEmail = (options.email || DEFAULT_SUPER_ADMIN_EMAIL).trim().toLowerCase();
+  if (targetEmail !== DEFAULT_SUPER_ADMIN_EMAIL) {
+    throw new Error(
+      `Initial bootstrap is restricted to ${DEFAULT_SUPER_ADMIN_EMAIL}. Additional administrators must be assigned through super_admin tools.`
+    );
+  }
+
   if (!targetProjectId) {
     throw new Error(
       'Explicit target project ID is required (e.g. --project tuma-staging).'
@@ -94,13 +101,6 @@ export async function runSuperAdminBootstrap(
   if (!options.confirm && !options.dryRun) {
     throw new Error(
       'Explicit confirmation flag (--confirm) is required to execute Super Admin bootstrap.'
-    );
-  }
-
-  const targetEmail = (options.email || DEFAULT_SUPER_ADMIN_EMAIL).trim().toLowerCase();
-  if (targetEmail !== DEFAULT_SUPER_ADMIN_EMAIL) {
-    throw new Error(
-      `Initial bootstrap is restricted to ${DEFAULT_SUPER_ADMIN_EMAIL}. Additional administrators must be assigned through super_admin tools.`
     );
   }
 

@@ -42,4 +42,6 @@ export function verifyFirebaseToken(
   options?: VerifyFirebaseTokenOptions
 ): Promise<VerifiedTokenResult>;
 
+export function validateEmulatorIntegrationTestGuard(): void;
+
 export function jsonResponse(status: number, payload: unknown): Response;

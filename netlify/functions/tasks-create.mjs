@@ -401,6 +401,59 @@ export function createTasksCreateHandler({
   };
 }
 
-export const handler = createTasksCreateHandler();
+/**
+ * Netlify CLI 27 invokes v1 functions with a Lambda event and requires a
+ * { statusCode, headers, body } result. Keep the Web Request/Response handler
+ * above for focused unit tests and adapt only at the deployed function boundary.
+ */
+export function createTasksCreateNetlifyHandler(deps) {
+  const handleRequest = createTasksCreateHandler(deps);
+
+  return async function handleTasksCreateEvent(event) {
+    try {
+      if (!event || typeof event.httpMethod !== 'string') {
+        return {
+          statusCode: 400,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+          body: JSON.stringify({ success: false, message: 'Invalid request.' }),
+        };
+      }
+
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(event.headers || {})) {
+        if (value !== undefined && value !== null) headers.set(name, String(value));
+      }
+      const body = event.body == null
+        ? undefined
+        : event.isBase64Encoded
+          ? Buffer.from(event.body, 'base64')
+          : event.body;
+      const request = new Request(event.rawUrl || `http://localhost${event.path || '/'}`, {
+        method: event.httpMethod,
+        headers,
+        body: ['GET', 'HEAD'].includes(event.httpMethod.toUpperCase()) ? undefined : body,
+      });
+      const response = await handleRequest(request);
+      return {
+        statusCode: response.status,
+        headers: Object.fromEntries(response.headers.entries()),
+        body: await response.text(),
+      };
+    } catch (err) {
+      console.error('[TasksCreate] Failed to construct or serialize function response:', err);
+      return {
+        statusCode: 500,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+        body: JSON.stringify({
+          success: false,
+          error: 'internal',
+          message: 'Could not create task right now. Please try again.',
+        }),
+      };
+    }
+  };
+}
+
+export const handler = createTasksCreateNetlifyHandler();
 export const config = { path: '/api/tasks-create' };
 export default handler;

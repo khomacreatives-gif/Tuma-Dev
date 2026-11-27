@@ -11,7 +11,9 @@ service cloud.firestore {
     }
 
     function isEmailVerified() {
-      return isAuthenticated() && request.auth.token.email_verified == true;
+      return isAuthenticated() &&
+        ('email_verified' in request.auth.token) &&
+        request.auth.token.email_verified == true;
     }
 
     function isVerifiedOrAdmin() {
@@ -341,15 +343,15 @@ service cloud.firestore {
         (!('availability' in userData) || userData.availability == 'available');
     }
 
-    function isRunnerClaimTask() {
-      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+    // userData is passed in by the caller (fetched once) to avoid redundant
+    // get() evaluations, which count against the per-request rules budget.
+    function isRunnerClaimTask(userData) {
       let req = request.resource.data;
       let res = resource.data;
       let diff = req.diff(res).affectedKeys();
 
       return isEmailVerified() &&
-        exists(userPath) &&
-        isEligibleRunnerClaimantData(get(userPath).data, res.cityHub) &&
+        isEligibleRunnerClaimantData(userData, res.cityHub) &&
         res.status == 'request_received' &&
         (!('assignedRunnerId' in res) || res.assignedRunnerId == null) &&
         (res.get('paymentPreference', 'mobile_money') == 'cash_on_completion' ||
@@ -392,7 +394,7 @@ service cloud.firestore {
         // Runner CANNOT reassign task to another runner
         req.assignedRunnerId == res.assignedRunnerId &&
         // Validate status progression if status is updated
-        (!diff.contains('status') || isValidRunnerStatusTransition(res.status, req.status)) &&
+        (!diff.hasAny(['status']) || isValidRunnerStatusTransition(res.status, req.status)) &&
         diff.hasOnly([
           'status',
           'statusLabel',
@@ -534,32 +536,32 @@ service cloud.firestore {
       let req = request.resource.data;
       let res = resource.data;
       let diff = req.diff(res).affectedKeys();
-      return (!diff.contains('assignedRunnerId') ||
+      return (!diff.hasAny(['assignedRunnerId']) ||
           !('assignedRunnerId' in req) ||
           req.assignedRunnerId == null ||
           isEligibleRunnerProfile(req.assignedRunnerId, res.cityHub)) &&
-        (!diff.contains('assignmentAudit') || (
+        (!diff.hasAny(['assignmentAudit']) || (
           (!('assignmentAudit' in res) || res.assignmentAudit == null) &&
           req.assignmentAudit.assignedByUid == request.auth.uid
         )) &&
-        (!diff.contains('cancellationAudit') || (
+        (!diff.hasAny(['cancellationAudit']) || (
           (!('cancellationAudit' in res) || res.cancellationAudit == null) &&
           req.cancellationAudit.cancelledByUid == request.auth.uid
         )) &&
-        (!diff.contains('assignmentHistory') || (
+        (!diff.hasAny(['assignmentHistory']) || (
           (!('assignmentHistory' in res) && isValidInitialAssignmentHistory()) ||
           (('assignmentHistory' in res) &&
              res.assignmentHistory is list &&
              req.assignmentHistory is list &&
              isValidAssignmentHistoryAppend())
         )) &&
-        (!diff.contains('handoverOverrideAudit') || (
-          !diff.contains('assignedRunnerId') &&
-          !diff.contains('assignedRunnerName') &&
-          !diff.contains('assignedRunnerPhone') &&
-          !diff.contains('assignedRunnerTransport') &&
-          !diff.contains('assignmentHistory') &&
-          !diff.contains('cancellationAudit') &&
+        (!diff.hasAny(['handoverOverrideAudit']) || (
+          !diff.hasAny(['assignedRunnerId']) &&
+          !diff.hasAny(['assignedRunnerName']) &&
+          !diff.hasAny(['assignedRunnerPhone']) &&
+          !diff.hasAny(['assignedRunnerTransport']) &&
+          !diff.hasAny(['assignmentHistory']) &&
+          !diff.hasAny(['cancellationAudit']) &&
           res.status == 'ready_for_handover' &&
           res.handoverStatus == 'needs_ops_review' &&
           res.failedPinAttempts >= 3 &&
@@ -569,7 +571,7 @@ service cloud.firestore {
              req.handoverOverrideAudit is list &&
              isValidHandoverOverrideAuditAppend()))
         )) &&
-        (!diff.contains('handoverEvents') || (
+        (!diff.hasAny(['handoverEvents']) || (
           !('handoverEvents' in res) ||
           (res.handoverEvents is list &&
            req.handoverEvents is list &&
@@ -613,18 +615,42 @@ service cloud.firestore {
     }
 
     function canUpdateTask() {
-      let admin = isAdmin();
-      return (admin && (
-        isAdminClarificationMediationUpdateBody() ||
-        (immutableTaskFieldsUnchanged() && isAdminTaskUpdateBody())
-      )) || (
-        !admin &&
-        immutableTaskFieldsUnchanged() &&
-        (
-          isCustomerClarificationResponse() ||
-          isCustomerTaskUpdate() ||
-          isRunnerClaimTask() ||
-          isRunnerTaskUpdate()
+      let res = resource.data;
+      let req = request.resource.data;
+      let callerUserPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let callerUserData = exists(callerUserPath) ? get(callerUserPath).data : null;
+      let admin = callerUserData != null && isActiveAdminData(callerUserData);
+      // isAuthenticated() first: fails cleanly (no evaluation error) for unauthenticated
+      // callers before request.auth.uid is dereferenced. The caller's user document is
+      // fetched exactly once and shared across the admin check and the runner-claim
+      // path; fetching it inside each helper caused redundant get() evaluations that
+      // tripped the per-request rules evaluation limit on complex task updates.
+      return isAuthenticated() && (
+        (admin && (
+          isAdminClarificationMediationUpdateBody() ||
+          (immutableTaskFieldsUnchanged() && isAdminTaskUpdateBody())
+        )) || (
+          !admin &&
+          isEmailVerified() &&
+          (
+            // Customer path: caller must be the task's customer
+            (res.customerId == request.auth.uid &&
+             immutableTaskFieldsUnchanged() &&
+             (isCustomerClarificationResponse() || isCustomerTaskUpdate())) ||
+            // Runner claim path: caller claims unassigned request_received task
+            (res.status == 'request_received' &&
+             (!('assignedRunnerId' in res) || res.assignedRunnerId == null) &&
+             req.status == 'runner_assigned' &&
+             req.assignedRunnerId == request.auth.uid &&
+             immutableTaskFieldsUnchanged() &&
+             callerUserData != null &&
+             isRunnerClaimTask(callerUserData)) ||
+            // Assigned runner path: caller is the currently assigned runner
+            (('assignedRunnerId' in res) &&
+             res.assignedRunnerId == request.auth.uid &&
+             immutableTaskFieldsUnchanged() &&
+             isRunnerTaskUpdate())
+          )
         )
       );
     }
@@ -736,7 +762,12 @@ service cloud.firestore {
       // Task Updates:
       // Strictly enforces immutability of creation parameters, financial figures, and identity.
       // Modifiable fields are partitioned into strictly delineated role actions.
-      allow update: if isVerifiedOrAdmin() && canUpdateTask();
+      // The caller's user document is fetched once inside canUpdateTask(); re-running
+      // isVerifiedOrAdmin()'s isAdmin() here caused a second get() and tripped the
+      // per-request rules evaluation limit on complex task updates.
+      // Email verification is enforced per-path inside canUpdateTask(): admins do not
+      // require a verified email, customers and runners do.
+      allow update: if canUpdateTask();
 
       // Task Deletion:
       // Customers and runners CANNOT delete tasks (auditing & financial record integrity).

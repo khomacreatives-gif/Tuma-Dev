@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
   ServerAuthError,
   verifyFirebaseToken,
+  validateEmulatorIntegrationTestGuard,
 } from '@netlify-functions/utils/serverAuth.mjs';
 import { createAdminManagementHandler } from '@netlify-functions/admin-management.mjs';
 
@@ -360,4 +361,97 @@ describe('Netlify serverAuth middleware (verifyFirebaseToken)', () => {
     const res503 = await handler503(makeRequest('super-jwt'));
     expect(res503.status).toBe(503);
   });
+
+  describe('TUMA Emulator Integration Test Safety Guard (validateEmulatorIntegrationTestGuard)', () => {
+    const originalEnv = { ...process.env };
+
+    afterEach(() => {
+      process.env = { ...originalEnv };
+      vi.unstubAllEnvs();
+    });
+
+    it('passes when all required emulator integration test environment variables are valid', () => {
+      process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
+      process.env.GCLOUD_PROJECT = 'demo-tumaapp';
+      process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+      process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+      delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
+      expect(() => validateEmulatorIntegrationTestGuard()).not.toThrow();
+    });
+
+    it('rejects when GCLOUD_PROJECT is missing or incorrect', () => {
+      process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
+      process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+      process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+
+      delete process.env.GCLOUD_PROJECT;
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/GCLOUD_PROJECT/);
+
+      process.env.GCLOUD_PROJECT = 'production-project-123';
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/GCLOUD_PROJECT/);
+    });
+
+    it('rejects when conflicting GOOGLE_CLOUD_PROJECT or GCP_PROJECT is present', () => {
+      process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
+      process.env.GCLOUD_PROJECT = 'demo-tumaapp';
+      process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+      process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+
+      process.env.GOOGLE_CLOUD_PROJECT = 'other-project';
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/GOOGLE_CLOUD_PROJECT/);
+
+      delete process.env.GOOGLE_CLOUD_PROJECT;
+      process.env.GCP_PROJECT = 'other-project';
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/GCP_PROJECT/);
+    });
+
+    it('rejects when Auth or Firestore emulator hosts are missing or incorrect', () => {
+      process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
+      process.env.GCLOUD_PROJECT = 'demo-tumaapp';
+
+      delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+      process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/FIREBASE_AUTH_EMULATOR_HOST/);
+
+      process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+      process.env.FIRESTORE_EMULATOR_HOST = 'live-db.firebaseio.com';
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/FIRESTORE_EMULATOR_HOST/);
+    });
+
+    it('rejects when service account JSON or application credentials are present', () => {
+      process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
+      process.env.GCLOUD_PROJECT = 'demo-tumaapp';
+      process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+      process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '{"project_id":"demo"}';
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/FIREBASE_SERVICE_ACCOUNT_JSON/);
+
+      delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      process.env.GOOGLE_APPLICATION_CREDENTIALS = '/path/to/key.json';
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/GOOGLE_APPLICATION_CREDENTIALS/);
+    });
+
+    it('rejects when conflicting FIREBASE_CONFIG is present', () => {
+      process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
+      process.env.GCLOUD_PROJECT = 'demo-tumaapp';
+      process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+      process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+      process.env.FIREBASE_CONFIG = JSON.stringify({ projectId: 'live-prod-project' });
+
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/FIREBASE_CONFIG/);
+    });
+
+    it('allows normal production/non-protected mode when TUMA_EMULATOR_INTEGRATION_TEST_MODE is not true', () => {
+      delete process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE;
+      delete process.env.GCLOUD_PROJECT;
+      delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+      delete process.env.FIRESTORE_EMULATOR_HOST;
+
+      expect(() => validateEmulatorIntegrationTestGuard()).not.toThrow();
+    });
+  });
 });
+

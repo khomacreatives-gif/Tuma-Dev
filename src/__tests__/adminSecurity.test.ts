@@ -270,6 +270,10 @@ describe('Super Admin Authorization, Session Hardening & Bootstrap', () => {
         },
       },
       db: {
+        // Match the emulators:exec environment (GCLOUD_PROJECT=demo-tumaapp):
+        // the credentials-vs-target project check requires the mocked app's
+        // projectId to equal the explicit target project.
+        app: { options: { projectId: 'tuma-staging' } },
         collection: (name: string) => ({
           doc: (id: string) => ({
             _col: name,
@@ -318,6 +322,7 @@ describe('Super Admin Authorization, Session Hardening & Bootstrap', () => {
     // Dry run when missing
     const dryMissing = await runSuperAdminBootstrap(deps, {
       email: DEFAULT_SUPER_ADMIN_EMAIL,
+      targetProjectId: 'tuma-staging',
       dryRun: true,
     });
     expect(dryMissing.status).toBe('dry_run_missing_auth');
@@ -339,7 +344,11 @@ describe('Super Admin Authorization, Session Hardening & Bootstrap', () => {
       cityHub: 'Blantyre',
     });
 
-    const firstRun = await runSuperAdminBootstrap(deps, { email: DEFAULT_SUPER_ADMIN_EMAIL });
+    const firstRun = await runSuperAdminBootstrap(deps, {
+      email: DEFAULT_SUPER_ADMIN_EMAIL,
+      targetProjectId: 'tuma-staging',
+      confirm: true,
+    });
     expect(firstRun.status).toBe('bootstrapped');
     expect(firstRun.updatedProfileDoc).toBe(true);
     expect(users.get('owner-uid-1')?.role).toBe('super_admin');
@@ -350,7 +359,11 @@ describe('Super Admin Authorization, Session Hardening & Bootstrap', () => {
     expect(audits.size).toBe(1);
 
     // Re-running is strictly idempotent
-    const secondRun = await runSuperAdminBootstrap(deps, { email: DEFAULT_SUPER_ADMIN_EMAIL });
+    const secondRun = await runSuperAdminBootstrap(deps, {
+      email: DEFAULT_SUPER_ADMIN_EMAIL,
+      targetProjectId: 'tuma-staging',
+      confirm: true,
+    });
     expect(secondRun.status).toBe('already_bootstrapped');
     expect(audits.size).toBe(1);
   });

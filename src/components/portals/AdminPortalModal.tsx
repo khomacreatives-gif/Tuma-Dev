@@ -54,6 +54,7 @@ import {
   resolveAuthorizedOpsActor,
 } from '../../lib/opsAuthorization';
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
+import { TaskApiService } from '../../services/taskApi.service';
 import { RunnerApplicationReviewAction, VerificationService } from '../../services/verification.service';
 import { toOpsActiveTask, toOpsCustomerRequest } from '../../services/taskAdapters';
 import { 
@@ -965,27 +966,15 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setAssignRunnerError(null);
 
     try {
-      const { actor } = opsAuthResult;
-      const updatedTask = await TaskFirestoreService.assignTaskToRunner(
-        productionAssignTask.id,
-        {
-          uid: runner.uid,
-          fullName: runner.fullName,
-          phoneNumber: runner.phoneNumber,
-          transport: runner.transportMethod || 'Motorbike (Kabaza)',
-          cityHub: runner.cityHub || productionAssignTask.cityHub,
-        },
-        {
-          uid: actor.uid,
-          fullName: actor.fullName,
-          role: actor.role,
-        },
-        assignmentDispatchNote
-      );
+      const updatedTask = await TaskApiService.assignTask({
+        taskId: productionAssignTask.id,
+        runnerUid: runner.uid,
+        assignmentNote: assignmentDispatchNote || undefined,
+      });
 
       const refCode = productionAssignTask.referenceCode || productionAssignTask.id;
       setAssignRunnerSuccessMsg(
-        `Runner "${runner.fullName}" successfully assigned to errand ${refCode}. Task transitioned to "Runner assigned" in Firestore.`
+        `Runner "${runner.fullName}" successfully assigned to errand ${refCode}. Task transitioned to "Runner assigned" via server API.`
       );
       setProductionAssignTask(null);
 
@@ -1051,24 +1040,16 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setCancelTaskError(null);
 
     try {
-      const { actor } = opsAuthResult;
-      const updatedTask = await TaskFirestoreService.cancelTaskByOperations(
-        productionCancelTask.id,
-        {
-          category: cancelCategory,
-          reason: trimmedReason,
-          note: cancelNote.trim() || undefined,
-        },
-        {
-          uid: actor.uid,
-          fullName: actor.fullName,
-          role: actor.role,
-        }
-      );
+      const updatedTask = await TaskApiService.cancelTask({
+        taskId: productionCancelTask.id,
+        category: cancelCategory,
+        reason: trimmedReason,
+        note: cancelNote.trim() || undefined,
+      });
 
       const refCode = productionCancelTask.referenceCode || productionCancelTask.id;
       setCancelTaskSuccessMsg(
-        `Errand ${refCode} successfully cancelled in Firestore. Status set to "Cancelled" with permanent audit trail.`
+        `Errand ${refCode} successfully cancelled via server API. Status set to "Cancelled" with permanent audit trail.`
       );
       setProductionCancelTask(null);
 
@@ -1084,7 +1065,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
         setSelectedProductionTask(updatedTask);
       }
     } catch (err: any) {
-      setCancelTaskError(err.message || 'Failed to cancel task in Firestore.');
+      setCancelTaskError(err.message || 'Failed to cancel task via API.');
     } finally {
       setIsCancellingTask(false);
     }
@@ -1173,31 +1154,17 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setReassignRunnerError(null);
 
     try {
-      const { actor } = opsAuthResult;
-      const updatedTask = await TaskFirestoreService.reassignTaskToRunner(
-        productionReassignTask.id,
-        {
-          uid: runner.uid,
-          fullName: runner.fullName,
-          phoneNumber: runner.phoneNumber,
-          transport: runner.transportMethod || 'Motorbike (Kabaza)',
-          cityHub: runner.cityHub || productionReassignTask.cityHub,
-        },
-        {
-          uid: actor.uid,
-          fullName: actor.fullName,
-          role: actor.role,
-        },
-        {
-          category: reassignCategory,
-          reason: trimmedReason,
-          note: reassignNote.trim() || undefined,
-        }
-      );
+      const updatedTask = await TaskApiService.reassignTask({
+        taskId: productionReassignTask.id,
+        runnerUid: runner.uid,
+        category: reassignCategory,
+        reason: trimmedReason,
+        note: reassignNote.trim() || undefined,
+      });
 
       const refCode = productionReassignTask.referenceCode || productionReassignTask.id;
       setReassignRunnerSuccessMsg(
-        `Runner successfully reassigned to "${runner.fullName}" for errand ${refCode}. Previous runner preserved in audit history.`
+        `Runner successfully reassigned to "${runner.fullName}" for errand ${refCode} via server API.`
       );
       setProductionReassignTask(null);
 
@@ -1213,7 +1180,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
         setSelectedProductionTask(updatedTask);
       }
     } catch (err: any) {
-      setReassignRunnerError(err.message || 'Failed to reassign runner in Firestore.');
+      setReassignRunnerError(err.message || 'Failed to reassign runner via API.');
     } finally {
       setIsReassigningRunner(false);
     }
@@ -1280,29 +1247,13 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     setHandoverResolveError(null);
 
     try {
-      const { actor: authorizedActor } = opsAuthResult;
-      const actor = {
-        uid: authorizedActor.uid,
-        role: authorizedActor.role,
-        fullName: authorizedActor.fullName,
-      };
-
-      const params: TaskHandoverOverrideParams = {
+      const updatedTask = await TaskApiService.resolveHandoverLockout({
+        taskId: productionHandoverOverrideTask.id,
         action: handoverAction,
+        verificationMethod: handoverAction === 'override_complete' ? handoverVerificationMethod : undefined,
+        customerConfirmed: handoverAction === 'override_complete' ? true : undefined,
         reason: trimmedReason,
-        ...(handoverAction === 'override_complete'
-          ? {
-              verificationMethod: handoverVerificationMethod,
-              customerConfirmed: true,
-            }
-          : {}),
-      };
-
-      const updatedTask = await TaskFirestoreService.resolveHandoverLockout(
-        productionHandoverOverrideTask.id,
-        actor,
-        params
-      );
+      });
 
       // Update state collections in memory
       setProductionTasks((prev) =>
@@ -1330,7 +1281,7 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
         setSelectedProductionTask(updatedTask);
       }
     } catch (err: any) {
-      setHandoverResolveError(err.message || 'Failed to resolve handover lockout in Firestore.');
+      setHandoverResolveError(err.message || 'Failed to resolve handover lockout via API.');
     } finally {
       setIsResolvingHandover(false);
     }

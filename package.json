@@ -7,10 +7,13 @@
     "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "tsc && vite build",
     "lint": "tsc --noEmit",
+    "typecheck:integration-runner": "tsc --noEmit -p tsconfig.integration-runner.json",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "firebase:check": "tsx scripts/firebaseHealthCheck.ts",
     "bootstrap:super-admin": "tsx scripts/bootstrapSuperAdmin.ts",
-    "test": "firebase emulators:exec --project demo-tumaapp --only firestore \"vitest run\""
+    "test": "firebase emulators:exec --project demo-tumaapp --only firestore \"vitest run --no-file-parallelism\"",
+    "test:rules": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-emulator-tests.ps1 -Group rules -Emulators firestore",
+    "test:integration": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-emulator-tests.ps1 -Group integration -Emulators firestore,auth -Integration"
   },
   "dependencies": {
     "@didit-protocol/sdk-web": "^0.6.0",
@@ -32,6 +35,7 @@
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "jsdom": "^31.0.1",
     "netlify-cli": "^27.20.0",
     "postcss": "^8.5.3",
     "tailwindcss": "^4.0.9",

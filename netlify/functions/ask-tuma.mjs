@@ -260,6 +260,11 @@ export function createAskTumaHandler({
         }, timeoutMs);
       });
 
+      // Attach no-op catches so whichever promise loses Promise.race does not
+      // surface its rejection as an unhandledRejection that could crash the function.
+      generatePromise.catch(() => {});
+      timeoutPromise.catch(() => {});
+
       const response = await Promise.race([generatePromise, timeoutPromise]);
       const replyText = typeof response?.text === 'string' ? response.text.trim() : '';
 

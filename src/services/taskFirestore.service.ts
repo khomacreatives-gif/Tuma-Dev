@@ -143,6 +143,20 @@ function isEligibleRunnerProfile(profile: Partial<UserProfile>): boolean {
     profile.operationalApprovalStatus === 'approved';
 }
 
+function getRunnerReleasePayload(runnerData: Record<string, any>, taskId: string): Record<string, any> | null {
+  if (runnerData.activeTaskId !== taskId) {
+    return null;
+  }
+  const payload: Record<string, any> = {
+    activeTaskId: null,
+    updatedAt: serverTimestamp(),
+  };
+  if (isEligibleRunnerProfile(runnerData as UserProfile) && runnerData.availability === 'busy') {
+    payload.availability = 'available';
+  }
+  return payload;
+}
+
 function mapFirestoreError(err: unknown, defaultMsg: string): TaskRepositoryError {
   if (err instanceof TaskRepositoryError) {
     return err;
@@ -1043,7 +1057,14 @@ export class TaskFirestoreService {
           );
         }
 
-        // Invariant 4: Runner cannot have another active task in progress at the same time
+        // Invariant 4: Runner availability must explicitly be 'available' & cannot have another active task
+        if ((runnerData as any).availability !== 'available') {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            'You are currently not marked available for errands.'
+          );
+        }
+
         if (runnerData.activeTaskId && runnerData.activeTaskId !== taskId) {
           throw new TaskRepositoryError(
             'ABORTED',
@@ -1119,6 +1140,11 @@ export class TaskFirestoreService {
         };
 
         transaction.update(taskRef, updatePayload);
+        transaction.update(runnerRef, sanitizeForFirestore({
+          activeTaskId: taskId,
+          availability: 'busy',
+          updatedAt: serverTimestamp(),
+        }));
       });
 
       // Read back the fresh canonical task
@@ -1299,6 +1325,13 @@ export class TaskFirestoreService {
           );
         }
 
+        if (runnerData.availability !== 'available') {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            'Runner is currently not available for assignment.'
+          );
+        }
+
         if (runnerData.activeTaskId && runnerData.activeTaskId !== taskId) {
           throw new TaskRepositoryError(
             'ABORTED',
@@ -1376,6 +1409,11 @@ export class TaskFirestoreService {
         };
 
         transaction.update(taskRef, sanitizeForFirestore(updatePayload));
+        transaction.update(runnerRef, sanitizeForFirestore({
+          activeTaskId: taskId,
+          availability: 'busy',
+          updatedAt: serverTimestamp(),
+        }));
       });
 
       // Read back and return fresh canonical task
@@ -1528,9 +1566,16 @@ export class TaskFirestoreService {
           );
         }
 
-        // 3. Capture Runner Assignment Context (Preserve without alteration)
+        // 3. Capture Runner Assignment Context & Read Profile for Atomic Release
         const existingRunnerId = taskData.assignedRunnerId || null;
         const existingRunnerName = taskData.assignedRunnerName || null;
+
+        let runnerSnap: DocumentSnapshot | null = null;
+        let runnerRef: ReturnType<typeof doc> | null = null;
+        if (existingRunnerId) {
+          runnerRef = doc(db, 'users', existingRunnerId);
+          runnerSnap = await transaction.get(runnerRef);
+        }
 
         // 4. Construct Milestone Timeline
         const nowIso = new Date().toISOString();
@@ -1583,6 +1628,12 @@ export class TaskFirestoreService {
         };
 
         transaction.update(taskRef, sanitizeForFirestore(updatePayload));
+        if (runnerRef && runnerSnap && runnerSnap.exists()) {
+          const releasePayload = getRunnerReleasePayload(runnerSnap.data() as Record<string, any>, taskId);
+          if (releasePayload) {
+            transaction.update(runnerRef, sanitizeForFirestore(releasePayload));
+          }
+        }
       });
 
       // 7. Read back fresh canonical task document
@@ -1767,7 +1818,15 @@ export class TaskFirestoreService {
           );
         }
 
-        // 6. Read & Validate New Runner Document within transaction
+        // 6. Read & Validate New Runner & Old Runner Documents within transaction (All reads before writes)
+        const previousRunnerId = taskData.assignedRunnerId;
+        let oldRunnerSnap: DocumentSnapshot | null = null;
+        let oldRunnerRef: ReturnType<typeof doc> | null = null;
+        if (previousRunnerId) {
+          oldRunnerRef = doc(db, 'users', previousRunnerId);
+          oldRunnerSnap = await transaction.get(oldRunnerRef);
+        }
+
         const runnerSnap = await transaction.get(runnerRef);
         if (!runnerSnap.exists()) {
           throw new TaskRepositoryError(
@@ -1781,6 +1840,20 @@ export class TaskFirestoreService {
           throw new TaskRepositoryError(
             'PERMISSION_DENIED',
             'Runner account, Didit identity verification, and TUMA operational approval must all be approved before reassignment.'
+          );
+        }
+
+        if (runnerData.availability !== 'available') {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            'New runner is currently not available for assignment.'
+          );
+        }
+
+        if (runnerData.activeTaskId && runnerData.activeTaskId !== taskId) {
+          throw new TaskRepositoryError(
+            'ABORTED',
+            `New runner already has active task "${runnerData.activeTaskId}".`
           );
         }
 
@@ -1801,7 +1874,6 @@ export class TaskFirestoreService {
         }
 
         // 8. Capture Previous Runner Identity
-        const previousRunnerId = taskData.assignedRunnerId;
         const previousRunnerName = taskData.assignedRunnerName || 'Previous Runner';
         const previousRunnerPhone = taskData.assignedRunnerPhone || null;
         const previousRunnerTransport = taskData.assignedRunnerTransport || null;
@@ -1901,6 +1973,17 @@ export class TaskFirestoreService {
         };
 
         transaction.update(taskRef, sanitizeForFirestore(updatePayload));
+        transaction.update(runnerRef, sanitizeForFirestore({
+          activeTaskId: taskId,
+          availability: 'busy',
+          updatedAt: serverTimestamp(),
+        }));
+        if (oldRunnerRef && oldRunnerSnap && oldRunnerSnap.exists()) {
+          const releasePayload = getRunnerReleasePayload(oldRunnerSnap.data() as Record<string, any>, taskId);
+          if (releasePayload) {
+            transaction.update(oldRunnerRef, sanitizeForFirestore(releasePayload));
+          }
+        }
       });
 
       // 12. Read back fresh canonical task document
@@ -1992,7 +2075,36 @@ export class TaskFirestoreService {
       updates.handoverStatus = 'handover_confirmed';
     }
 
-    await this.updateTask(taskId, updates);
+    if (nextStatus === 'completed') {
+      const taskRef = doc(db, 'tasks', taskId);
+      await runTransaction(db, async (transaction) => {
+        const taskSnap = await transaction.get(taskRef);
+        if (!taskSnap.exists()) {
+          throw new TaskRepositoryError('NOT_FOUND', `Task ${taskId} not found.`);
+        }
+        const taskData = taskSnap.data();
+        let runnerSnap: DocumentSnapshot | null = null;
+        let runnerRef: ReturnType<typeof doc> | null = null;
+        if (taskData.assignedRunnerId) {
+          runnerRef = doc(db, 'users', taskData.assignedRunnerId);
+          runnerSnap = await transaction.get(runnerRef);
+        }
+
+        transaction.update(taskRef, sanitizeForFirestore({
+          ...updates,
+          updatedAt: serverTimestamp(),
+        } as Record<string, any>));
+
+        if (runnerRef && runnerSnap && runnerSnap.exists()) {
+          const releasePayload = getRunnerReleasePayload(runnerSnap.data() as Record<string, any>, taskId);
+          if (releasePayload) {
+            transaction.update(runnerRef, sanitizeForFirestore(releasePayload));
+          }
+        }
+      });
+    } else {
+      await this.updateTask(taskId, updates);
+    }
   }
 
   /**
@@ -2046,13 +2158,38 @@ export class TaskFirestoreService {
         return t;
       });
 
-      await this.updateTask(taskId, {
-        status: 'completed',
-        statusLabel: 'Completed',
-        handoverStatus: 'handover_confirmed',
-        handoverEvents: updatedEvents,
-        completedAt: new Date().toISOString(),
-        timeline: updatedTimeline,
+      const taskRef = doc(db, 'tasks', taskId);
+      await runTransaction(db, async (transaction) => {
+        const taskSnap = await transaction.get(taskRef);
+        if (!taskSnap.exists()) {
+          throw new TaskRepositoryError('NOT_FOUND', `Task ${taskId} not found.`);
+        }
+        const taskData = taskSnap.data();
+        let runnerSnap: DocumentSnapshot | null = null;
+        let runnerRef: ReturnType<typeof doc> | null = null;
+        if (taskData.assignedRunnerId) {
+          runnerRef = doc(db, 'users', taskData.assignedRunnerId);
+          runnerSnap = await transaction.get(runnerRef);
+        }
+
+        const taskUpdate = {
+          status: 'completed',
+          statusLabel: 'Completed',
+          handoverStatus: 'handover_confirmed',
+          handoverEvents: updatedEvents,
+          completedAt: new Date().toISOString(),
+          timeline: updatedTimeline,
+          updatedAt: serverTimestamp(),
+        };
+
+        transaction.update(taskRef, sanitizeForFirestore(taskUpdate));
+
+        if (runnerRef && runnerSnap && runnerSnap.exists()) {
+          const releasePayload = getRunnerReleasePayload(runnerSnap.data() as Record<string, any>, taskId);
+          if (releasePayload) {
+            transaction.update(runnerRef, sanitizeForFirestore(releasePayload));
+          }
+        }
       });
 
       return { success: true };
@@ -2328,6 +2465,13 @@ export class TaskFirestoreService {
         }
         const taskData = taskSnap.data();
 
+        let runnerSnap: DocumentSnapshot | null = null;
+        let runnerRef: ReturnType<typeof doc> | null = null;
+        if (params.action === 'override_complete' && taskData.assignedRunnerId) {
+          runnerRef = doc(db, 'users', taskData.assignedRunnerId);
+          runnerSnap = await transaction.get(runnerRef);
+        }
+
         // Check starting lifecycle state
         if (taskData.status !== 'ready_for_handover') {
           throw new TaskRepositoryError(
@@ -2465,6 +2609,12 @@ export class TaskFirestoreService {
         }
 
         transaction.update(taskRef, sanitizeForFirestore(updatePayload));
+        if (params.action === 'override_complete' && runnerRef && runnerSnap && runnerSnap.exists()) {
+          const releasePayload = getRunnerReleasePayload(runnerSnap.data() as Record<string, any>, taskId);
+          if (releasePayload) {
+            transaction.update(runnerRef, sanitizeForFirestore(releasePayload));
+          }
+        }
       });
 
       const updatedSnap = await getDoc(taskRef);
