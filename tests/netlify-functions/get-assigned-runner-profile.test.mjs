@@ -4,8 +4,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createGetAssignedRunnerProfileHandler } from './get-assigned-runner-profile.mjs';
-import { ServerAuthError } from './utils/serverAuth.mjs';
+import { createGetAssignedRunnerProfileHandler } from '@netlify-functions/get-assigned-runner-profile.mjs';
+import { ServerAuthError } from '@netlify-functions/utils/serverAuth.mjs';
 
 const defaultAuthUser = {
   uid: 'customer-uid',

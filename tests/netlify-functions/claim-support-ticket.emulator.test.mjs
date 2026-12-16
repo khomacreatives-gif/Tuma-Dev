@@ -3,7 +3,7 @@
  *
  * Run with:
  *   firebase emulators:exec --project demo-tumaapp --only firestore \
- *     "vitest run --no-file-parallelism netlify/functions/claim-support-ticket.emulator.test.mjs"
+ *     "vitest run --no-file-parallelism tests/netlify-functions/claim-support-ticket.emulator.test.mjs"
  *
  * Uses the genuine Firebase Admin SDK Firestore transaction implementation
  * from claim-support-ticket.mjs. verifyFirebaseToken is injected as a mock
@@ -12,8 +12,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createClaimSupportTicketHandler } from './claim-support-ticket.mjs';
-import { ServerAuthError, getAdminDbAdminSDK } from './utils/serverAuth.mjs';
+import { createClaimSupportTicketHandler } from '@netlify-functions/claim-support-ticket.mjs';
+import { ServerAuthError, getAdminDbAdminSDK } from '@netlify-functions/utils/serverAuth.mjs';
 
 const PROJECT_ID = 'demo-tumaapp';
 const VALID_CLAIM_ROLES = ['super_admin', 'admin', 'operations_admin', 'financial_admin'];

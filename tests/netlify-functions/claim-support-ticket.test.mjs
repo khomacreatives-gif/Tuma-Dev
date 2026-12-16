@@ -4,8 +4,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createClaimSupportTicketHandler } from './claim-support-ticket.mjs';
-import { ServerAuthError } from './utils/serverAuth.mjs';
+import { createClaimSupportTicketHandler } from '@netlify-functions/claim-support-ticket.mjs';
+import { ServerAuthError } from '@netlify-functions/utils/serverAuth.mjs';
 
 vi.mock('firebase-admin/firestore', () => ({
   FieldValue: {
