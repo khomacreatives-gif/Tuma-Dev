@@ -298,7 +298,7 @@ describe('TUMA Stage 7B.1 Pilot Configuration & Task Creation Firestore Security
     });
   });
 
-  describe('Part 2 — Customer Task Creation (/tasks/{taskId}) Rules (12 cases)', () => {
+  describe('Part 2 — Server-authoritative Task Creation (/tasks/{taskId}) Rules (13 cases)', () => {
     it('1. Fails closed when /pilotConfigurations/current does not exist', async () => {
       await seedUsersAndPilot(null);
       const custDb = testEnv.authenticatedContext(customerVerifiedUid, { email_verified: true }).firestore();
@@ -501,17 +501,17 @@ describe('TUMA Stage 7B.1 Pilot Configuration & Task Creation Firestore Security
       );
     });
 
-    it('11. Allows verified customer task creation across active cities when central pilot config permits it', async () => {
+    it('11. Denies customer direct task creation, including forged fare or ownership fields', async () => {
       await seedUsersAndPilot();
       const custDb = testEnv.authenticatedContext(customerVerifiedUid, { email_verified: true }).firestore();
 
-      await assertSucceeds(
+      await assertFails(
         setDoc(
           doc(custDb, 'tasks', 'task_valid_lilongwe'),
           buildValidTaskPayload(customerVerifiedUid, { id: 'task_valid_lilongwe' })
         )
       );
-      await assertSucceeds(
+      await assertFails(
         setDoc(
           doc(custDb, 'tasks', 'task_valid_blantyre'),
           buildValidTaskPayload(customerVerifiedUid, {
@@ -524,9 +524,32 @@ describe('TUMA Stage 7B.1 Pilot Configuration & Task Creation Firestore Security
           })
         )
       );
+      await assertFails(
+        setDoc(
+          doc(custDb, 'tasks', 'task_forged_fare_owner'),
+          buildValidTaskPayload(customerVerifiedUid, {
+            id: 'task_forged_fare_owner',
+            customerId: 'another_customer',
+            estimatedFareMWK: 1,
+          })
+        )
+      );
     });
 
-    it('12. Denies direct client writes to /tasks/{taskId}/secrets/handover while allowing verified owner read', async () => {
+    it('12. Denies runner and unauthenticated direct task creation', async () => {
+      await seedUsersAndPilot();
+      const runnerDb = testEnv.authenticatedContext(runnerUid, { email_verified: true }).firestore();
+      const anonDb = testEnv.unauthenticatedContext().firestore();
+
+      await assertFails(
+        setDoc(doc(runnerDb, 'tasks', 'task_runner_direct'), buildValidTaskPayload(runnerUid, { id: 'task_runner_direct' }))
+      );
+      await assertFails(
+        setDoc(doc(anonDb, 'tasks', 'task_anon_direct'), buildValidTaskPayload(customerVerifiedUid, { id: 'task_anon_direct' }))
+      );
+    });
+
+    it('13. Denies direct client writes to /tasks/{taskId}/secrets/handover while allowing verified owner read', async () => {
       await seedUsersAndPilot();
       await testEnv.withSecurityRulesDisabled(async (context) => {
         const db = context.firestore();
@@ -535,9 +558,17 @@ describe('TUMA Stage 7B.1 Pilot Configuration & Task Creation Firestore Security
           taskId: 'task_secret_check',
           securityPin: '4821',
         });
+        await setDoc(doc(db, 'tasks', 'task_secret_check', 'secrets', 'handover_verification'), {
+          taskId: 'task_secret_check',
+          securityPinHash: '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4',
+        });
       });
 
       const custDb = testEnv.authenticatedContext(customerVerifiedUid, { email_verified: true }).firestore();
+      const otherCustDb = testEnv.authenticatedContext(customerUnverifiedUid, { email_verified: true }).firestore();
+      const runnerDb = testEnv.authenticatedContext(runnerUid, { email_verified: true }).firestore();
+      const opsDb = testEnv.authenticatedContext(opsAdminUid, { email_verified: true }).firestore();
+      const anonDb = testEnv.unauthenticatedContext().firestore();
       await assertFails(
         setDoc(doc(custDb, 'tasks', 'task_secret_check', 'secrets', 'handover'), {
           taskId: 'task_secret_check',
@@ -545,6 +576,20 @@ describe('TUMA Stage 7B.1 Pilot Configuration & Task Creation Firestore Security
         })
       );
       await assertSucceeds(getDoc(doc(custDb, 'tasks', 'task_secret_check', 'secrets', 'handover')));
+      await assertFails(getDoc(doc(otherCustDb, 'tasks', 'task_secret_check', 'secrets', 'handover')));
+      await assertFails(getDoc(doc(runnerDb, 'tasks', 'task_secret_check', 'secrets', 'handover')));
+      await assertFails(getDoc(doc(opsDb, 'tasks', 'task_secret_check', 'secrets', 'handover')));
+      await assertFails(getDoc(doc(anonDb, 'tasks', 'task_secret_check', 'secrets', 'handover')));
+      await assertFails(getDoc(doc(custDb, 'tasks', 'task_secret_check', 'secrets', 'handover_verification')));
+      await assertFails(getDoc(doc(runnerDb, 'tasks', 'task_secret_check', 'secrets', 'handover_verification')));
+      await assertFails(getDoc(doc(opsDb, 'tasks', 'task_secret_check', 'secrets', 'handover_verification')));
+      await assertFails(getDoc(doc(anonDb, 'tasks', 'task_secret_check', 'secrets', 'handover_verification')));
+      await assertFails(
+        setDoc(doc(custDb, 'tasks', 'task_secret_check', 'secrets', 'handover_verification'), {
+          taskId: 'task_secret_check',
+          securityPinHash: 'forged',
+        })
+      );
     });
   });
 });

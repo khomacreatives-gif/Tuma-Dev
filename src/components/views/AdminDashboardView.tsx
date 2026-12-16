@@ -43,21 +43,23 @@ import {
 import { OnlineServiceService } from '../../services/onlineService.service';
 import { OnlineProviderApplicationStatus, OnlineServiceProviderProfile } from '../../types';
 import { SharedAuthPanel } from '../auth/SharedAuthPanel';
-import { httpsCallable } from 'firebase/functions';
 import { arrayUnion, collection, doc, getDocs, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-import { db, functions } from '../../lib/firebase';
+import { auth, db } from '../../lib/firebase';
 
 interface AdminDashboardViewProps {
   onReturnToHome: () => void;
+  /** Opens the existing runner-applications management UI (AdminPortalModal). */
+  onOpenRunnerApplications?: () => void;
 }
 
 const ROLE_LABELS: Record<OpsAdminRole, string> = {
   operations_admin: 'Operations Admin',
   admin: 'Admin',
   super_admin: 'Super Admin',
+  financial_admin: 'Financial Admin',
 };
 
-export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) {
+export function AdminDashboardView({ onReturnToHome, onOpenRunnerApplications }: AdminDashboardViewProps) {
   const { user, profile, loading, isAuthenticated, isPrototypeSession, signOut, refreshProfile } =
     useAuth();
 
@@ -141,6 +143,12 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
         }
       } catch (err) {
         console.warn('[AdminDashboardView] Firestore collections read note:', err);
+        if (active) {
+          setReplyFeedback({
+            type: 'error',
+            message: 'Could not load dashboard data. Check your connection and permissions, then reopen this dashboard.',
+          });
+        }
       }
     };
 
@@ -271,12 +279,20 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
     if (!opsAuth.ok) return;
     setReplyFeedback(null);
     try {
-      const callable = httpsCallable<{ ticketId: string }, { success: boolean; claimedByName: string }>(
-        functions,
-        'claimSupportTicket'
-      );
-      const res = await callable({ ticketId: ticket.id });
-      const claimedName = res.data.claimedByName || opsAuth.actor.fullName;
+      const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+      const res = await fetch('/api/claim-support-ticket', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ ticketId: ticket.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(typeof data.message === 'string' && data.message ? data.message : 'Failed to claim support ticket.');
+      }
+      const claimedName = data.claimedByName || opsAuth.actor.fullName;
       setSupportTickets((prev) =>
         prev.map((t) =>
           t.id === ticket.id
@@ -662,6 +678,17 @@ export function AdminDashboardView({ onReturnToHome }: AdminDashboardViewProps) 
           >
             <Briefcase className="h-4 w-4 text-emerald-600" />
             <span>Online Providers ({providerApps.length})</span>
+          </button>
+        )}
+
+        {isAuthorizedAdmin && onOpenRunnerApplications && (
+          <button
+            type="button"
+            onClick={onOpenRunnerApplications}
+            className="py-3.5 px-4 border-b-2 whitespace-nowrap cursor-pointer transition-all flex items-center gap-2 border-transparent text-slate-600 hover:text-slate-900"
+          >
+            <UserCheck className="h-4 w-4 text-emerald-600" />
+            <span>Runner Applications</span>
           </button>
         )}
 

@@ -113,6 +113,8 @@ import { ONLINE_SERVICE_CATEGORIES } from '../../services/onlineService.service'
 interface AdminPortalModalProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Tab shown when the modal mounts (defaults to 'overview'). */
+  initialTab?: 'overview' | 'applications';
 }
 
 
@@ -566,9 +568,9 @@ const FICTIONAL_APPROVED_RUNNERS = [
   { id: 'RUN-004', name: 'Limbani Zgambo', hub: 'Lilongwe (Old Town)', vehicle: 'Motorbike', rating: '5.0 ★', tasksDone: 54 },
 ];
 
-export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
+export function AdminPortalModal({ isOpen, onClose, initialTab }: AdminPortalModalProps) {
   // Navigation tab
-  const [activeTab, setActiveTab] = useState<'overview' | 'requests' | 'applications' | 'active_tasks' | 'support' | 'pilot' | 'updates' | 'insights' | 'pricing_rules' | 'online_services'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'requests' | 'applications' | 'active_tasks' | 'support' | 'pilot' | 'updates' | 'insights' | 'pricing_rules' | 'online_services'>(initialTab ?? 'overview');
 
   // Step 11B: Helper to merge static customer requests with live tasks from TrackingRegistry
   const getMergedCustomerRequests = (): OpsCustomerRequest[] => {
@@ -633,6 +635,11 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
   const [runnerApplications, setRunnerApplications] = useState<OpsRunnerApplication[]>([]);
   const [applicationsLoading, setApplicationsLoading] = useState(false);
   const [applicationsError, setApplicationsError] = useState<string | null>(null);
+  const [applicationsNextCursor, setApplicationsNextCursor] = useState<string | null>(null);
+  const [applicationsLoadingMore, setApplicationsLoadingMore] = useState(false);
+  const [applicationsLoadMoreError, setApplicationsLoadMoreError] = useState<string | null>(null);
+  const applicationsLoadingMoreRef = React.useRef(false);
+  const applicationsGenerationRef = React.useRef(0);
   const [applicationActionError, setApplicationActionError] = useState<string | null>(null);
   const [isUpdatingApplication, setIsUpdatingApplication] = useState(false);
 
@@ -794,6 +801,12 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
 
   React.useEffect(() => {
     if (!isOpen) return;
+    // Invalidate any in-flight "load more" from a previous session/open.
+    applicationsGenerationRef.current += 1;
+    applicationsLoadingMoreRef.current = false;
+    setApplicationsLoadingMore(false);
+    setApplicationsLoadMoreError(null);
+    setApplicationsNextCursor(null);
     if (!isAuthorizedOps) {
       setRunnerApplications(isPrototypeSession && isOpsRole ? INITIAL_RUNNER_APPLICATIONS : []);
       setApplicationsError(null);
@@ -804,13 +817,17 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
     let active = true;
     setApplicationsLoading(true);
     setApplicationsError(null);
-    VerificationService.listRunnerApplications()
-      .then((applications) => {
-        if (active) setRunnerApplications(applications);
+    VerificationService.listRunnerApplicationsPage()
+      .then((page) => {
+        if (active) {
+          setRunnerApplications(page.applications);
+          setApplicationsNextCursor(page.nextCursor);
+        }
       })
       .catch((error: unknown) => {
         if (active) {
           setRunnerApplications([]);
+          setApplicationsNextCursor(null);
           setApplicationsError(error instanceof Error
             ? error.message
             : 'Could not load runner applications.');
@@ -824,6 +841,48 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
       active = false;
     };
   }, [isOpen, isAuthorizedOps, isPrototypeSession, isOpsRole]);
+
+  // Append the next page. The ref guard is set synchronously so a double
+  // click (or rapid re-render) cannot fire concurrent page requests; the
+  // generation guard discards a response that lands after the list was
+  // reset/reloaded, so pages can never arrive out of order or duplicated.
+  const handleLoadMoreApplications = React.useCallback(async () => {
+    const cursor = applicationsNextCursor;
+    if (!isAuthorizedOps || !cursor || applicationsLoadingMoreRef.current || applicationsLoading) {
+      return;
+    }
+    const generation = applicationsGenerationRef.current;
+    applicationsLoadingMoreRef.current = true;
+    setApplicationsLoadingMore(true);
+    setApplicationsLoadMoreError(null);
+    try {
+      const page = await VerificationService.listRunnerApplicationsPage({ cursor });
+      if (applicationsGenerationRef.current !== generation) return;
+      setRunnerApplications((previous) => {
+        const seen = new Set(previous.map((app) => app.runnerUid || app.id));
+        const merged = [...previous];
+        for (const application of page.applications) {
+          const key = application.runnerUid || application.id;
+          if (key) {
+            if (seen.has(key)) continue;
+            seen.add(key);
+          }
+          merged.push(application);
+        }
+        return merged;
+      });
+      setApplicationsNextCursor(page.nextCursor);
+    } catch (error: unknown) {
+      if (applicationsGenerationRef.current === generation) {
+        setApplicationsLoadMoreError(error instanceof Error
+          ? error.message
+          : 'Could not load more runner applications.');
+      }
+    } finally {
+      applicationsLoadingMoreRef.current = false;
+      setApplicationsLoadingMore(false);
+    }
+  }, [isAuthorizedOps, applicationsNextCursor, applicationsLoading]);
 
   // Step 3 & 4: Real-Time Production Firestore Task Stream
   const [productionTasks, setProductionTasks] = useState<TumaTask[]>([]);
@@ -3366,6 +3425,27 @@ export function AdminPortalModal({ isOpen, onClose }: AdminPortalModalProps) {
                   {isAuthorizedOps
                     ? 'No persistent Runner applications match this filter.'
                     : 'No demo applications match this filter.'}
+                </div>
+              )}
+              {isAuthorizedOps && applicationsNextCursor && (
+                <div className="space-y-2">
+                  <p className="text-[11px] text-slate-400 text-center">
+                    Showing {runnerApplications.length} loaded applications — more are available.
+                  </p>
+                  {applicationsLoadMoreError && (
+                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300" role="alert">
+                      Could not load more Runner applications: {applicationsLoadMoreError}
+                    </div>
+                  )}
+                  <div className="flex justify-center">
+                    <button
+                      onClick={() => void handleLoadMoreApplications()}
+                      disabled={applicationsLoadingMore || applicationsLoading}
+                      className="px-4 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed text-slate-100 rounded-xl text-xs font-semibold cursor-pointer"
+                    >
+                      {applicationsLoadingMore ? 'Loading more…' : 'Load more applications'}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

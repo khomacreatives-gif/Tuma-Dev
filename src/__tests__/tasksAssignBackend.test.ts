@@ -13,7 +13,7 @@ describe('Server-Authoritative Operations Assignment (/api/tasks-assign)', () =>
   let mockTransactionUpdates: Array<{ refPath: string; data: Record<string, unknown> }>;
 
   const mockVerifyToken = vi.fn();
-  let mockGetDb: () => unknown;
+  let mockGetAdminTransactionDb: () => unknown;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -90,7 +90,7 @@ describe('Server-Authoritative Operations Assignment (/api/tasks-assign)', () =>
       }),
     };
 
-    mockGetDb = () => mockDb;
+    mockGetAdminTransactionDb = () => mockDb;
 
     mockVerifyToken.mockResolvedValue({
       uid: opsUid,
@@ -116,7 +116,7 @@ describe('Server-Authoritative Operations Assignment (/api/tasks-assign)', () =>
   it('successfully assigns task to eligible runner and updates runner activeTaskId and busy availability', async () => {
     const handler = createTaskAssignHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId, runnerUid, assignmentNote: 'Test dispatch' }));
@@ -138,7 +138,7 @@ describe('Server-Authoritative Operations Assignment (/api/tasks-assign)', () =>
     if (mockOpsDoc) mockOpsDoc.role = 'financial_admin';
     const handler = createTaskAssignHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId, runnerUid }));
@@ -153,7 +153,7 @@ describe('Server-Authoritative Operations Assignment (/api/tasks-assign)', () =>
     if (mockRunnerDoc) mockRunnerDoc.activeTaskId = 'other_task_999';
     const handler = createTaskAssignHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId, runnerUid }));
@@ -168,7 +168,7 @@ describe('Server-Authoritative Operations Assignment (/api/tasks-assign)', () =>
     if (mockRunnerDoc) mockRunnerDoc.cityHub = 'Blantyre';
     const handler = createTaskAssignHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId, runnerUid }));
@@ -176,6 +176,26 @@ describe('Server-Authoritative Operations Assignment (/api/tasks-assign)', () =>
 
     expect(res.status).toBe(403);
     expect(data.error).toBe('CITY_HUB_MISMATCH');
+    expect(mockTransactionUpdates).toHaveLength(0);
+  });
+
+  it('repeating an exact successful assignment is a replay without duplicate writes', async () => {
+    const handler = createTaskAssignHandler({
+      verifyToken: mockVerifyToken,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
+    });
+
+    const first = await handler(makeRequest({ taskId, runnerUid, assignmentNote: 'Test dispatch' }));
+    expect(first.status).toBe(200);
+    expect(mockTransactionUpdates).toHaveLength(2);
+
+    mockTransactionUpdates = [];
+    const second = await handler(makeRequest({ taskId, runnerUid, assignmentNote: 'Test dispatch' }));
+    const data = await second.json();
+
+    expect(second.status).toBe(200);
+    expect(data.success).toBe(true);
+    expect(data.task.replayed).toBe(true);
     expect(mockTransactionUpdates).toHaveLength(0);
   });
 });

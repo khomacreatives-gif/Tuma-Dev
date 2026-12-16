@@ -356,8 +356,8 @@ describe('OnlineServiceCatalogueView loading, error, empty, populated, and retry
   });
 });
 
-describe('Vite development proxy isolation for /api/online-catalogue', () => {
-  it('routes only /api/online-catalogue in dev mode to local Functions Emulator (demo-tumaapp) with no production fallback', async () => {
+describe('Vite development proxy isolation for /api/*', () => {
+  it('routes every /api/* route in dev mode to the local Netlify Dev server, with no production fallback', async () => {
     const configFn = viteConfig as (env: { command: 'serve' | 'build'; mode: string }) => {
       server?: {
         proxy?: Record<
@@ -388,28 +388,34 @@ describe('Vite development proxy isolation for /api/online-catalogue', () => {
     const proxyRule = proxyMap[proxyKey];
     const matcher = new RegExp(proxyKey);
 
-    expect(proxyRule.target).toBe('http://127.0.0.1:5001');
+    // The migrated Netlify function stack is the only local API server; the
+    // legacy Firebase Functions emulator on :5001 is not started by `npm run dev`.
+    expect(proxyRule.target).toBe('http://127.0.0.1:8888');
     expect(JSON.stringify(devConfig)).not.toContain('tumaapp-2dbae');
     expect(JSON.stringify(devConfig)).not.toContain('tumamw.com');
+    expect(JSON.stringify(devConfig)).not.toContain('127.0.0.1:5001');
 
-    // Matches /api/online-catalogue with or without query string
+    // Every /api/* route the client calls must be covered.
     expect(matcher.test('/api/online-catalogue')).toBe(true);
     expect(matcher.test('/api/online-catalogue?limit=50')).toBe(true);
     expect(matcher.test('/api/online-catalogue?categoryId=design_creative&limit=50&cursor=ols_1')).toBe(true);
+    expect(matcher.test('/api/online-provider-status')).toBe(true);
+    expect(matcher.test('/api/ask-tuma')).toBe(true);
+    expect(matcher.test('/api/paychangu-init')).toBe(true);
+    expect(matcher.test('/api/didit-session')).toBe(true);
+    expect(matcher.test('/api/admin-management')).toBe(true);
+    expect(matcher.test('/api/tasks-create')).toBe(true);
+    expect(matcher.test('/api/pilot-config')).toBe(true);
 
-    // Unrelated /api/* routes are untouched
-    expect(matcher.test('/api/online-provider-status')).toBe(false);
-    expect(matcher.test('/api/ask-tuma')).toBe(false);
-    expect(matcher.test('/api/paychangu-init')).toBe(false);
-    expect(matcher.test('/api/didit-session')).toBe(false);
-    expect(matcher.test('/api/admin-management')).toBe(false);
+    // Non-API routes (Vite client, assets, HMR) must NOT be proxied.
+    expect(matcher.test('/@vite/client')).toBe(false);
+    expect(matcher.test('/src/main.tsx')).toBe(false);
+    expect(matcher.test('/')).toBe(false);
 
-    // Preserves query parameters during rewrite
-    expect(proxyRule.rewrite?.('/api/online-catalogue?categoryId=design_creative&limit=50')).toBe(
-      '/demo-tumaapp/us-central1/onlineServiceCatalogue?categoryId=design_creative&limit=50'
-    );
+    // The path is forwarded verbatim — no emulator-style rewrite.
+    expect(proxyRule.rewrite).toBeUndefined();
 
-    // Unavailable local emulator produces explicit 503 JSON error instead of production fallback
+    // Unavailable local API server produces an explicit 503 JSON error instead of production fallback
     const listeners: Record<string, (...args: unknown[]) => void> = {};
     proxyRule.configure?.({
       on: (event, cb) => {
@@ -421,7 +427,7 @@ describe('Vite development proxy isolation for /api/online-catalogue', () => {
     let statusCode = 0;
     let headersWritten: Record<string, string> = {};
     let bodyWritten = '';
-    listeners.error(new Error('connect ECONNREFUSED 127.0.0.1:5001'), {}, {
+    listeners.error(new Error('connect ECONNREFUSED 127.0.0.1:8888'), {}, {
       headersSent: false,
       writeHead: (status: number, headers: Record<string, string>) => {
         statusCode = status;
@@ -435,7 +441,7 @@ describe('Vite development proxy isolation for /api/online-catalogue', () => {
     expect(headersWritten['Content-Type']).toBe('application/json');
     expect(JSON.parse(bodyWritten)).toMatchObject({
       success: false,
-      error: 'emulator-unavailable',
+      error: 'api-server-unavailable',
     });
   });
 });

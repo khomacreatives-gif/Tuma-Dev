@@ -2,6 +2,7 @@ import { type ClassValue, clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { MalawiCity, TaskCategory, TaskUrgency, TravelDistanceRange, TransparentFareBreakdown } from '../types';
 import { PricingRulesRegistry } from '../data/demoPricingRulesRegistry';
+import { APPROVED_DISTANCE_BANDS_MWK } from '../services/pricing.service';
 export { MINIMUM_SERVICE_FEE_MWK } from '../services/pricing.service';
 
 export function cn(...inputs: ClassValue[]) {
@@ -54,7 +55,7 @@ export const TRAVEL_DISTANCE_OPTIONS: TravelDistanceOption[] = [
     distanceDesc: 'up to 2 km',
     fullTitle: 'Same area / nearby — up to 2 km',
     rangeKm: '0 – 2 km',
-    feeMWK: 1000,
+    feeMWK: APPROVED_DISTANCE_BANDS_MWK.same_area,
   },
   {
     id: 'short_trip',
@@ -62,7 +63,7 @@ export const TRAVEL_DISTANCE_OPTIONS: TravelDistanceOption[] = [
     distanceDesc: '3 to 5 km',
     fullTitle: 'Short trip — 3 to 5 km',
     rangeKm: '3 – 5 km',
-    feeMWK: 1800,
+    feeMWK: APPROVED_DISTANCE_BANDS_MWK.short_trip,
   },
   {
     id: 'medium_trip',
@@ -70,7 +71,7 @@ export const TRAVEL_DISTANCE_OPTIONS: TravelDistanceOption[] = [
     distanceDesc: '6 to 10 km',
     fullTitle: 'Medium trip — 6 to 10 km',
     rangeKm: '6 – 10 km',
-    feeMWK: 3000,
+    feeMWK: APPROVED_DISTANCE_BANDS_MWK.medium_trip,
   },
   {
     id: 'longer_trip',
@@ -78,7 +79,7 @@ export const TRAVEL_DISTANCE_OPTIONS: TravelDistanceOption[] = [
     distanceDesc: '11 to 20 km',
     fullTitle: 'Longer trip — 11 to 20 km',
     rangeKm: '11 – 20 km',
-    feeMWK: 4800,
+    feeMWK: APPROVED_DISTANCE_BANDS_MWK.longer_trip,
   },
   {
     id: 'not_sure',
@@ -86,7 +87,7 @@ export const TRAVEL_DISTANCE_OPTIONS: TravelDistanceOption[] = [
     distanceDesc: 'Standard demo estimate (approx. 4 km)',
     fullTitle: 'I am not sure (default ~4 km estimate)',
     rangeKm: 'Default estimate (~4 km)',
-    feeMWK: 2000,
+    feeMWK: APPROVED_DISTANCE_BANDS_MWK.not_sure,
     isDefault: true,
   },
 ];

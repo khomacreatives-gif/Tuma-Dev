@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { BRAND } from '../../data/tumaData';
 import { EmailService } from '../../services/email.service';
+import { isDemoModeAllowed } from '../../lib/workspaceAccess';
 
 interface KhomaCreativesModalProps {
   isOpen: boolean;
@@ -35,7 +36,9 @@ export function KhomaCreativesModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
 
-  if (!isOpen) return null;
+  // Prototype-only: the inquiry form's EmailService does not send mail yet.
+  // Hidden in production until a real delivery path exists.
+  if (!isOpen || !isDemoModeAllowed()) return null;
 
   const handleSubmitInquiry = async (e: React.FormEvent) => {
     e.preventDefault();

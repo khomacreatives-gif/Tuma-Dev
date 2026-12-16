@@ -20,44 +20,41 @@ import {
   MalawiCity,
 } from '../types';
 import { TaskFareBreakdown } from '../types/task';
+// Named imports, not a default import: the source is a CommonJS module, which
+// Rollup cannot synthesise a default export from. Named imports work under
+// both the Vite/Rollup browser build and the Netlify esbuild bundler.
+import {
+  MINIMUM_SERVICE_FEE_MWK as SHARED_MINIMUM_SERVICE_FEE_MWK,
+  RUNNER_LABOUR_SHARE_PERCENT as SHARED_RUNNER_LABOUR_SHARE_PERCENT,
+  TUMA_LABOUR_COMMISSION_PERCENT as SHARED_TUMA_LABOUR_COMMISSION_PERCENT,
+  LILONGWE_ZONE_TARIFFS as SHARED_LILONGWE_ZONE_TARIFFS,
+  DISTANCE_FEES_MWK as SHARED_DISTANCE_FEES_MWK,
+  URGENCY_FEES_MWK as SHARED_URGENCY_FEES_MWK,
+  HANDLING_SURCHARGES_MWK as SHARED_HANDLING_SURCHARGES_MWK,
+} from '../../functions/pricing-config.js';
 
-export const MINIMUM_SERVICE_FEE_MWK = 5000;
-export const RUNNER_LABOUR_SHARE_PERCENT = 80;
-export const TUMA_LABOUR_COMMISSION_PERCENT = 20;
+/**
+ * SINGLE SOURCE OF TRUTH
+ *
+ * Every fare number below is re-exported from functions/pricing-config.js,
+ * which the server engine (functions/payment-pricing.js) also reads. Do not
+ * hardcode a fare in this file — a second table is exactly how the customer
+ * came to be quoted 300–2,200 MWK less than the server charged.
+ *
+ * src/__tests__/pricingSingleSourceOfTruth.test.ts asserts that this engine
+ * and the server engine agree for every category × distance × urgency.
+ */
+export const MINIMUM_SERVICE_FEE_MWK: number = SHARED_MINIMUM_SERVICE_FEE_MWK;
+export const RUNNER_LABOUR_SHARE_PERCENT: number = SHARED_RUNNER_LABOUR_SHARE_PERCENT;
+export const TUMA_LABOUR_COMMISSION_PERCENT: number = SHARED_TUMA_LABOUR_COMMISSION_PERCENT;
 
-export const LILONGWE_ZONE_TARIFFS: Record<string, Record<string, number>> = {
-  'Area 22_Lilongwe Town': {
-    public_transport: 2000,
-    boda_boda: 5000,
-  },
-  'Area 25_Lilongwe Town': {
-    public_transport: 5000,
-    boda_boda: 15000,
-  },
-};
+export const LILONGWE_ZONE_TARIFFS: Record<string, Record<string, number>> = SHARED_LILONGWE_ZONE_TARIFFS;
 
-export const APPROVED_DISTANCE_BANDS_MWK: Record<TravelDistanceRange, number> = {
-  same_area: 1500,
-  short_trip: 2500,
-  medium_trip: 4000,
-  longer_trip: 6500,
-  not_sure: 2500,
-};
+export const APPROVED_DISTANCE_BANDS_MWK: Record<TravelDistanceRange, number> = SHARED_DISTANCE_FEES_MWK;
 
-export const HANDLING_SURCHARGES_MWK = {
-  standardUnder5kg: 0,
-  medium5to15kg: 2500,
-  heavy15to30kg: 6250,
-  fragileCare: 2500,
-  additionalStopPerPoint: 3750,
-};
+export const HANDLING_SURCHARGES_MWK = SHARED_HANDLING_SURCHARGES_MWK;
 
-export const URGENCY_SURCHARGES_MWK: Record<TaskUrgency, number> = {
-  standard: 0,
-  scheduled: 0,
-  same_day: 1000,
-  express: 2500,
-};
+export const URGENCY_SURCHARGES_MWK: Record<TaskUrgency, number> = SHARED_URGENCY_FEES_MWK;
 
 export interface AuthoritativePricingParams {
   category?: TaskCategory | string;
@@ -211,6 +208,14 @@ export class PricingEngine {
     originArea?: string;
     destinationArea?: string;
     transportMode?: 'public_transport' | 'boda_boda';
+    /**
+     * IGNORED — retained only for call-site compatibility.
+     *
+     * The server prices the base service fee at MINIMUM_SERVICE_FEE_MWK and
+     * does not accept a per-category base from the client. Passing a category
+     * base here is what made the quote differ from the charge, so it is
+     * deliberately dropped. Remove it from call sites when convenient.
+     */
     categoryBasePriceMWK?: number;
     complexityType?: 'none' | 'queue_standing' | 'bulky_items' | 'multi_stop' | 'delicate_items';
   }): TransparentFareBreakdown {
@@ -218,6 +223,8 @@ export class PricingEngine {
     const isFragile = options.complexityType === 'delicate_items';
     const isMultiStop = options.complexityType === 'multi_stop';
 
+    // Note: options.categoryBasePriceMWK is intentionally not forwarded.
+    // See the doc comment on this method.
     const result = this.calculateAuthoritativeFare({
       category: options.category,
       city: options.city,

@@ -12,13 +12,12 @@
 
 ---
 
-## 2. Controlled Internet Information Retrieval (Google Search Grounding)
-* **Integration:** Implemented via Google's native Search Grounding (`tools: [{ googleSearch: {} }]`) using the `@google/genai` SDK on the server-side (`netlify/functions/ask-tuma.mjs`).
-* **Retrieval Hierarchy:** 
-  1. **Priority 1 (Official TUMA Information):** TUMA platform facts, pricing rules, and safety protocols always take precedence over external search results.
-  2. **Priority 2 (Reliable External Sources):** Official government, regulatory, and authoritative public sources (e.g. Reserve Bank of Malawi, Government of Malawi) are preferred when answering public Malawian questions.
-* **Source Validation:** All returned URLs are validated server-side. Only valid HTTPS schemes and recognized chunks are passed to the frontend for citation display.
-* **Privacy & Security:** Private TUMA records (task statuses, account balances, runner GPS, payout statuses) never trigger external web searches; users are directed to authenticated human support.
+## 2. Offline Information Retrieval
+* **Integration:** `netlify/functions/ask-tuma.mjs` is fully self-contained — answers come from its built-in deterministic responder only. It calls no external AI service (no Ollama, no Gemini, no Google Search, no API keys or `TUMA_AI_*` env vars) and needs no model warm-up.
+* **Retrieval Hierarchy:**
+  1. **Priority 1 (Official TUMA Information):** TUMA platform facts, pricing rules, and safety protocols take precedence.
+  2. **Priority 2 (Human Support):** Account-specific or live-record questions are routed to authenticated Operations support or `support@tumamw.com`.
+* **Privacy & Security:** Private TUMA records (task statuses, account balances, runner GPS, payout statuses) are never sent to an external provider.
 
 ---
 

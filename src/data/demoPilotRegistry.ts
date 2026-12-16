@@ -752,6 +752,17 @@ function formatHoursRangeMessage(serviceHours: PilotServiceHourSlot[]): string {
   return ranges.join(', ');
 }
 
+// Mirror of functions/pilot-availability.js: Monday–Saturday operating
+// days. Sunday is closed (playbook commitment); keep both in lockstep.
+const PILOT_OPERATING_WEEKDAYS = [1, 2, 3, 4, 5, 6];
+
+function isPilotOperatingDay(dateObj: Date): boolean {
+  return PILOT_OPERATING_WEEKDAYS.includes(dateObj.getDay());
+}
+
+const CLOSED_DAY_MESSAGE =
+  'TUMA does not take orders on Sundays. The pilot operates Monday to Saturday, 07:00–17:00 CAT.';
+
 export function validateScheduledTiming(params: {
   isScheduled?: boolean;
   preferredDate?: string;
@@ -768,6 +779,15 @@ export function validateScheduledTiming(params: {
       valid: false,
       errorCode: 'SERVICE_HOURS_CLOSED',
       errorMessage: 'TUMA service hours are currently closed for new errand submissions.',
+    };
+  }
+
+  // ASAP orders have no date to check, so the reference day stands in.
+  if (!params.isScheduled && !isPilotOperatingDay(refNow)) {
+    return {
+      valid: false,
+      errorCode: 'OUTSIDE_OPERATING_DAYS',
+      errorMessage: CLOSED_DAY_MESSAGE,
     };
   }
 
@@ -807,6 +827,14 @@ export function validateScheduledTiming(params: {
         valid: false,
         errorCode: 'PAST_SCHEDULE_DATE',
         errorMessage: 'Scheduled date cannot be in the past. Please choose today or a future date.',
+      };
+    }
+
+    if (!isPilotOperatingDay(parsedDate)) {
+      return {
+        valid: false,
+        errorCode: 'OUTSIDE_OPERATING_DAYS',
+        errorMessage: CLOSED_DAY_MESSAGE,
       };
     }
 

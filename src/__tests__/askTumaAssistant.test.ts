@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  GEMINI_MODEL,
+  AI_MODEL_DEFAULT,
   MAX_MESSAGE_LENGTH,
   buildTumaSystemInstruction,
   createAskTumaHandler,
   sanitizeConversationHistory,
 } from '@netlify-functions/ask-tuma.mjs';
+
+// Ask Tuma is fully independent: the handler answers from its built-in
+// deterministic responder. No model stub is needed (or accepted) anymore.
 
 const mockAddDoc = vi.fn(async () => ({ id: 'ticket-123' }));
 const mockCollection = vi.fn((_db: unknown, name: string) => ({ name }));
@@ -47,16 +50,8 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     vi.clearAllMocks();
   });
 
-  it('sends a TUMA question to Gemini (gemini-4-hydrogen) with grounded system instruction and returns the reply (mocked)', async () => {
-    const generateContent = vi.fn(async () => ({
-      text: 'TUMA service fees start at MWK 5,000 plus a distance allowance, and payments are completed through PayChangu.',
-    }));
-    const createClient = vi.fn(() => ({ models: { generateContent } }));
-
-    const handler = createAskTumaHandler({
-      getApiKey: () => 'test-gemini-key',
-      createClient,
-    });
+  it('answers via the built-in responder (no external model)', async () => {
+    const handler = createAskTumaHandler();
 
     const res = await handler(
       makePostRequest({
@@ -68,64 +63,48 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
 
     expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data).toEqual({
-      success: true,
-      reply: 'TUMA service fees start at MWK 5,000 plus a distance allowance, and payments are completed through PayChangu.',
-      sources: [],
-      model: GEMINI_MODEL,
-    });
-    expect(createClient).toHaveBeenCalledWith('test-gemini-key');
-    expect(generateContent).toHaveBeenCalledTimes(1);
-
-    const callArg = (generateContent.mock.calls[0] as unknown as [Record<string, unknown>])[0];
-    expect(callArg.model).toBe('gemini-4-hydrogen');
-    const sysInstruction = (callArg.config as { systemInstruction: string }).systemInstruction;
-    expect(sysInstruction).toContain('MWK 5,000');
-    expect(sysInstruction).toContain('PayChangu');
-    expect(sysInstruction).toContain('Didit');
-    expect(sysInstruction).toContain('Digital wallet top-ups are NOT active');
-    expect(sysInstruction).toContain('NO access to live databases');
+    expect(data.success).toBe(true);
+    expect(data.reply).toContain('MWK 5,000');
+    expect(data.sources).toEqual([]);
+    expect(data.model).toBe(AI_MODEL_DEFAULT);
+    expect(data.degraded).toBe(false);
   });
 
-  it('maintains follow-up conversation context while dropping leading greeting and invalid roles', async () => {
-    const generateContent = vi.fn(async () => ({
-      text: 'Yes, express errands add a MWK 2,500 surcharge on top of the base and distance fees.',
-    }));
-    const handler = createAskTumaHandler({
-      getApiKey: () => 'test-gemini-key',
-      createClient: () => ({ models: { generateContent } }),
-    });
-
-    const history = [
-      { sender: 'ai', text: 'Moni! Welcome to Ask Tuma.' },
-      { sender: 'user', text: 'What is the base service fee?' },
-      { sender: 'ai', text: 'The minimum base service fee is MWK 5,000.' },
-      { sender: 'admin', text: 'Internal note that must be stripped' },
-    ];
-
+  it('answers express questions from built-in facts regardless of history', async () => {
+    const handler = createAskTumaHandler();
     const res = await handler(
       makePostRequest({
         message: 'What if I choose express delivery?',
         userRole: 'customer',
-        history,
+        history: [
+          { sender: 'ai', text: 'Moni! Welcome to Ask Tuma.' },
+          { sender: 'user', text: 'What is the base service fee?' },
+          { sender: 'ai', text: 'The minimum base service fee is MWK 5,000.' },
+        ],
       })
     );
 
     expect(res.status).toBe(200);
-    const callArg = (generateContent.mock.calls[0] as unknown as [Record<string, unknown>])[0];
-    expect(callArg.contents).toEqual([
-      { role: 'user', parts: [{ text: 'What is the base service fee?' }] },
-      { role: 'model', parts: [{ text: 'The minimum base service fee is MWK 5,000.' }] },
-      { role: 'user', parts: [{ text: 'What if I choose express delivery?' }] },
-    ]);
+    const data = await res.json();
+    expect(data.reply).toContain('MWK 2,500');
+    expect(data.degraded).toBe(false);
+  });
+
+  it('always answers offline — there is no unreachable-model path', async () => {
+    const handler = createAskTumaHandler();
+
+    const res = await handler(makePostRequest({ message: 'How do I become a runner?' }));
+    expect(res.status).toBe(200);
+
+    const data = await res.json();
+    expect(data.success).toBe(true);
+    expect(data.degraded).toBe(false);
+    expect(data.reply).toContain('runner');
+    expect(data.model).toBe(AI_MODEL_DEFAULT);
   });
 
   it('rejects empty, oversized, malformed JSON, and non-POST requests with 400/405', async () => {
-    const createClient = vi.fn();
-    const handler = createAskTumaHandler({
-      getApiKey: () => 'test-gemini-key',
-      createClient,
-    });
+    const handler = createAskTumaHandler();
 
     const getRes = await handler(new Request('https://tumamw.com/api/ask-tuma', { method: 'GET' }));
     expect(getRes.status).toBe(405);
@@ -142,71 +121,33 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     await expect(
       sendAskTumaMessage({ message: '   ', history: [], userRole: 'visitor' })
     ).rejects.toMatchObject({ status: 400, code: 'invalid-argument' });
-
-    expect(createClient).not.toHaveBeenCalled();
   });
 
-  it('returns HTTP 503 cleanly when GEMINI_API_KEY is missing without faking an AI reply', async () => {
-    const createClient = vi.fn();
-    const handler = createAskTumaHandler({
-      getApiKey: () => '',
-      createClient,
-    });
-
+  it('returns a built-in reply', async () => {
+    const handler = createAskTumaHandler();
     const res = await handler(makePostRequest({ message: 'How do I become a runner?' }));
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data.success).toBe(false);
-    expect(data.error).toBe('ai-unavailable');
-    expect(data.message.toLowerCase()).toContain('escalate');
-    expect(data.message).toContain('support@tumamw.com');
-    expect(createClient).not.toHaveBeenCalled();
+    expect(data.success).toBe(true);
+    expect(data.reply).toContain('runner');
+    expect(data.model).toBe(AI_MODEL_DEFAULT);
   });
 
-  it('handles AI provider failures and timeouts with 502/504 without leaking secrets or stack traces', async () => {
-    const failingHandler = createAskTumaHandler({
-      getApiKey: () => 'super-secret-gemini-key-xyz',
-      createClient: () => ({
-        models: {
-          generateContent: async () => {
-            throw new Error('Upstream network failure using super-secret-gemini-key-xyz');
-          },
-        },
-      }),
-    });
-
-    const failRes = await failingHandler(makePostRequest({ message: 'Explain handover PINs' }));
-    expect(failRes.status).toBe(502);
-    const failBody = await failRes.text();
-    expect(failBody).not.toContain('super-secret-gemini-key-xyz');
-    expect(JSON.parse(failBody).error).toBe('ai-upstream-error');
-
-    const slowHandler = createAskTumaHandler({
-      getApiKey: () => 'test-key',
-      timeoutMs: 15,
-      createClient: () => ({
-        models: {
-          generateContent: () => new Promise(() => {}),
-        },
-      }),
-    });
-
-    const timeoutRes = await slowHandler(makePostRequest({ message: 'Explain handover PINs' }));
-    expect(timeoutRes.status).toBe(504);
-    expect((await timeoutRes.json()).error).toBe('ai-timeout');
+  it('never exposes provider secrets or vendor names', async () => {
+    const handler = createAskTumaHandler();
+    const res = await handler(makePostRequest({ message: 'Explain handover PINs' }));
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).not.toContain('GEMINI');
+    expect(body).not.toContain('api_key');
+    expect(JSON.parse(body).reply).toContain('4-digit');
   });
 
   it('protects against exposing private user or system data to the AI provider', async () => {
-    const generateContent = vi.fn(async () => ({
-      text: 'You can track your task in the Customer Portal.',
-    }));
-    const handler = createAskTumaHandler({
-      getApiKey: () => 'secret-server-key',
-      createClient: () => ({ models: { generateContent } }),
-    });
+    const handler = createAskTumaHandler();
 
-    // Even if extra PII fields are passed in the HTTP payload, server strips them before calling Gemini.
-    await handler(
+    // Even if extra PII fields are passed in the HTTP payload, the built-in responder never echoes them.
+    const response = await handler(
       makePostRequest({
         message: 'Where is my errand?',
         userRole: 'runner',
@@ -217,20 +158,17 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
         history: [{ role: 'user', text: 'Hello', id: 'internal-1', userEmail: 'private@example.com' }],
       })
     );
-
-    const callArg = (generateContent.mock.calls[0] as unknown as [Record<string, unknown>])[0];
-    const serializedCall = JSON.stringify(callArg);
-    expect(serializedCall).not.toContain('private-uid-999');
-    expect(serializedCall).not.toContain('private@example.com');
-    expect(serializedCall).not.toContain('+265999000111');
-    expect(serializedCall).not.toContain('task-secret-pin-1234');
-    expect(serializedCall).not.toContain('secret-server-key');
+    const serializedResponse = await response.text();
+    expect(serializedResponse).not.toContain('private-uid-999');
+    expect(serializedResponse).not.toContain('private@example.com');
+    expect(serializedResponse).not.toContain('+265999000111');
+    expect(serializedResponse).not.toContain('task-secret-pin-1234');
 
     // Client helper only forwards role + message + sanitized user/ai history
     const mockFetch = vi.fn(async (_url: string, init?: RequestInit) => {
       const sentBody = JSON.parse(String(init?.body || '{}'));
       expect(Object.keys(sentBody).sort()).toEqual(['history', 'message', 'userRole']);
-      return new Response(JSON.stringify({ success: true, reply: 'Test reply', model: GEMINI_MODEL }), {
+      return new Response(JSON.stringify({ success: true, reply: 'Test reply', model: AI_MODEL_DEFAULT }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });

@@ -19,13 +19,26 @@ import { createPilotConfigHandler } from '../../netlify/functions/pilot-config.m
 import { createTasksCreateHandler } from '../../netlify/functions/tasks-create.mjs';
 import { ServerAuthError } from '../../netlify/functions/utils/serverAuth.mjs';
 
+const TEST_IDEMPOTENCY_KEY = '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab317';
+
+function taskCreateRequest(body: unknown, key = TEST_IDEMPOTENCY_KEY): Request {
+  return new Request('https://tuma.test/api/tasks-create', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'Idempotency-Key': key,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
 interface StoreDoc {
   [key: string]: unknown;
 }
 
 function createMemoryDb(
   initialDocs: Record<string, Record<string, StoreDoc>> = {},
-  options: { failBatchCommit?: boolean } = {}
+  options: { failBatchCommit?: boolean; failTransaction?: boolean } = {}
 ) {
   const collections = new Map<string, Map<string, StoreDoc>>();
   const subCollectionsByDoc = new Map<string, Map<string, Map<string, StoreDoc>>>();
@@ -127,15 +140,42 @@ function createMemoryDb(
       };
     },
     runTransaction: async (fn: (tx: any) => Promise<any>) => {
+      const pendingWrites: Array<() => void> = [];
       const tx = {
         get: async (ref: any) => ref.get(),
-        set: (ref: any, payload: StoreDoc) => getCol(ref.__col).set(ref.__id, { ...payload }),
+        set: (ref: any, payload: StoreDoc) => {
+          if (ref.__subCol) {
+            const [pCol, pId, sName] = ref.__subCol;
+            pendingWrites.push(() => getSubCol(pCol, pId, sName).set(ref.__id, { ...payload }));
+          } else {
+            pendingWrites.push(() => getCol(ref.__col).set(ref.__id, { ...payload }));
+          }
+        },
+create: (ref: any, payload: StoreDoc) => {
+      if (ref.__subCol) {
+        const [pCol, pId, sName] = ref.__subCol;
+        pendingWrites.push(() => {
+          const subMap = getSubCol(pCol, pId, sName);
+          if (subMap.has(ref.__id)) throw new Error(`Subdocument already exists: ${pCol}/${pId}/${sName}/${ref.__id}`);
+          subMap.set(ref.__id, { ...payload });
+        });
+      } else {
+        const col = getCol(ref.__col);
+        pendingWrites.push(() => {
+          if (col.has(ref.__id)) throw new Error(`Document already exists: ${ref.__col}/${ref.__id}`);
+          col.set(ref.__id, { ...payload });
+        });
+      }
+    },
         update: (ref: any, payload: StoreDoc) => {
           const existing = getCol(ref.__col).get(ref.__id) || {};
-          getCol(ref.__col).set(ref.__id, { ...existing, ...payload });
+          pendingWrites.push(() => getCol(ref.__col).set(ref.__id, { ...existing, ...payload }));
         },
       };
-      return fn(tx);
+      const result = await fn(tx);
+      if (options.failTransaction) throw new Error('Simulated transaction commit failure.');
+      for (const write of pendingWrites) write();
+      return result;
     },
   };
 }
@@ -358,7 +398,8 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
     expect(
       validateScheduledTiming({
         isScheduled: true,
-        preferredDate: '2026-11-22',
+        // 2026-11-23 is a Monday (2026-11-22 is a closed Sunday).
+        preferredDate: '2026-11-23',
         preferredTime: 'As soon as possible',
         serviceHours: ['morning', 'afternoon'],
         referenceDate: now,
@@ -378,17 +419,20 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
     expect(
       validateScheduledTiming({
         isScheduled: true,
-        preferredDate: '2026-11-22',
+        preferredDate: '2026-11-23',
         preferredTime: '21:30',
         serviceHours: ['morning', 'afternoon'],
         referenceDate: now,
       })
     ).toMatchObject({ valid: false, errorCode: 'OUTSIDE_SERVICE_HOURS' });
 
+    // 2026-11-23 is a Monday. A Sunday would now be rejected by the operating-
+    // days gate before the service-hours check is reached, which would make
+    // this assertion pass for the wrong reason.
     expect(
       validateScheduledTiming({
         isScheduled: true,
-        preferredDate: '2026-11-22',
+        preferredDate: '2026-11-23',
         preferredTime: '14:30',
         serviceHours: ['morning', 'afternoon'],
         referenceDate: now,
@@ -508,17 +552,14 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
     });
 
     const missingCfgRes = await missingCfgHandler(
-      new Request('https://tuma.test/api/tasks-create', {
-        method: 'POST',
-        body: JSON.stringify({
+      taskCreateRequest({
           cityHub: 'Lilongwe',
           category: 'grocery_market',
           description: 'Collect prepaid basket',
           customerPhone: '+265 999 112 233',
           pickup: { area: 'Area 47', landmark: 'Near Gate 2' },
           destination: { area: 'Old Town', landmark: 'Civic Offices' },
-        }),
-      })
+      }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab317')
     );
     expect(missingCfgRes.status).toBe(503);
     expect((await missingCfgRes.json()).error).toBe('PILOT_CONFIG_MISSING');
@@ -544,6 +585,7 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
 
     const handler = createTasksCreateHandler({
       getDb: () => db as never,
+      getAdminTransactionDb: () => db as never,
       verifyToken: async () =>
         ({
           uid: 'customer-uid-1',
@@ -554,9 +596,7 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
     });
 
     const mismatchRes = await handler(
-      new Request('https://tuma.test/api/tasks-create', {
-        method: 'POST',
-        body: JSON.stringify({
+      taskCreateRequest({
           customerId: 'different-customer-uid',
           cityHub: 'Lilongwe',
           category: 'grocery_market',
@@ -564,31 +604,25 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
           customerPhone: '+265 999 112 233',
           pickup: { area: 'Area 47', landmark: 'Near Gate 2' },
           destination: { area: 'Old Town', landmark: 'Civic Offices' },
-        }),
-      })
+      }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab318')
     );
     expect(mismatchRes.status).toBe(403);
 
     const missingDescRes = await handler(
-      new Request('https://tuma.test/api/tasks-create', {
-        method: 'POST',
-        body: JSON.stringify({
+      taskCreateRequest({
           cityHub: 'Lilongwe',
           category: 'grocery_market',
           description: '   ',
           customerPhone: '+265 999 112 233',
           pickup: { area: 'Area 47', landmark: 'Near Gate 2' },
           destination: { area: 'Old Town', landmark: 'Civic Offices' },
-        }),
-      })
+      }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab319')
     );
     expect(missingDescRes.status).toBe(400);
     expect((await missingDescRes.json()).error).toBe('INVALID_DESCRIPTION');
 
     const prepaidViolationRes = await handler(
-      new Request('https://tuma.test/api/tasks-create', {
-        method: 'POST',
-        body: JSON.stringify({
+      taskCreateRequest({
           cityHub: 'Lilongwe',
           category: 'grocery_market',
           description: 'Collect prepaid groceries',
@@ -597,48 +631,39 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
           destination: { area: 'Old Town', landmark: 'Civic Offices' },
           hasItemBudget: true,
           itemBudgetMWK: 20000,
-        }),
-      })
+      }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab320')
     );
     expect(prepaidViolationRes.status).toBe(400);
     expect((await prepaidViolationRes.json()).error).toBe('PREPAID_ONLY_CATEGORY');
 
     const badAreaRes = await handler(
-      new Request('https://tuma.test/api/tasks-create', {
-        method: 'POST',
-        body: JSON.stringify({
+      taskCreateRequest({
           cityHub: 'Lilongwe',
           category: 'grocery_market',
           description: 'Collect prepaid groceries',
           customerPhone: '+265 999 112 233',
           pickup: { area: 'Area 15', landmark: 'Corner Shop' },
           destination: { area: 'Old Town', landmark: 'Main Post Office' },
-        }),
-      })
+      }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab321')
     );
     expect(badAreaRes.status).toBe(400);
     expect((await badAreaRes.json()).error).toBe('UNAPPROVED_PICKUP_AREA');
 
     const badPhoneRes = await handler(
-      new Request('https://tuma.test/api/tasks-create', {
-        method: 'POST',
-        body: JSON.stringify({
+      taskCreateRequest({
           cityHub: 'Lilongwe',
           category: 'grocery_market',
           description: 'Collect prepaid groceries',
           customerPhone: '1234',
           pickup: { area: 'Area 47', landmark: 'Sana' },
           destination: { area: 'Old Town', landmark: 'Post Office' },
-        }),
-      })
+      }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab322')
     );
     expect(badPhoneRes.status).toBe(400);
     expect((await badPhoneRes.json()).error).toBe('INVALID_PHONE');
 
     const okRes = await handler(
-      new Request('https://tuma.test/api/tasks-create', {
-        method: 'POST',
-        body: JSON.stringify({
+      taskCreateRequest({
           cityHub: 'Lilongwe',
           category: 'pickup_delivery',
           description: 'Collect sealed parcel and deliver',
@@ -650,10 +675,9 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
           estimatedFareMWK: 100, // Client tampering must be ignored!
           securityPin: '0000', // Client PIN must be ignored!
           preferredTime: '14:00',
-          preferredDate: '2099-11-22',
+          preferredDate: '2099-11-23',
           isScheduled: true,
-        }),
-      })
+      }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab323')
     );
     expect(okRes.status).toBe(201);
     const okJson = await okRes.json();
@@ -665,11 +689,12 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
     expect(okJson.task.fareBreakdown.serviceFeeTotal).toBe(10000);
     expect(okJson.task.timeline).toHaveLength(6);
     expect(okJson.task.securityPin).toBeUndefined();
-    expect(typeof okJson.task.securityPinHash).toBe('string');
+    expect(okJson.task.securityPinHash).toBeUndefined();
 
     const storedTask = db.collections.get('tasks')?.get(okJson.task.id);
     expect(storedTask).toBeTruthy();
     expect(storedTask?.securityPin).toBeUndefined();
+    expect(storedTask?.securityPinHash).toBeUndefined();
 
     const storedSecret = db.subCollectionsByDoc
       .get(`tasks/${okJson.task.id}`)
@@ -677,19 +702,113 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
       ?.get('handover');
     expect(storedSecret).toBeTruthy();
     expect(String(storedSecret?.securityPin)).toMatch(/^[0-9]{4}$/);
-    expect(storedSecret?.securityPinHash).toBe(okJson.task.securityPinHash);
+    expect(storedSecret?.securityPinHash).toBeUndefined();
 
-    // Atomic batch rollback leaves zero partial docs when commit fails
+    const verificationSecret = db.subCollectionsByDoc
+      .get(`tasks/${okJson.task.id}`)
+      ?.get('secrets')
+      ?.get('handover_verification');
+    expect(String(verificationSecret?.securityPinHash)).toMatch(/^[a-f0-9]{64}$/);
+
+    // --- Price-drift guard -------------------------------------------------
+    // The customer's quoted figure must equal the authoritative fare. A stale
+    // or tampered quote is refused rather than charged silently.
+    const quotedBase = {
+      cityHub: 'Lilongwe',
+      category: 'pickup_delivery',
+      description: 'Collect sealed parcel and deliver',
+      customerPhone: '+265 999 112 233',
+      pickup: { area: 'Area 47 Sector 3', landmark: 'Near Gate 2' },
+      destination: { area: 'City Centre', landmark: 'Civic Offices' },
+      travelDistanceRange: 'short_trip',
+      urgency: 'express',
+      preferredTime: '14:00',
+      preferredDate: '2099-11-23',
+      isScheduled: true,
+    };
+
+    const driftRes = await handler(
+      taskCreateRequest({ ...quotedBase, quotedFareMWK: 7500 }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab330')
+    );
+    expect(driftRes.status).toBe(409);
+    const driftJson = await driftRes.json();
+    expect(driftJson.error).toBe('PRICE_CHANGED');
+    expect(driftJson.authoritativeFareMWK).toBe(10000);
+    expect(driftJson.quotedFareMWK).toBe(7500);
+
+    const matchingQuoteRes = await handler(
+      taskCreateRequest({ ...quotedBase, quotedFareMWK: 10000 }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab331')
+    );
+    expect(matchingQuoteRes.status).toBe(201);
+    expect((await matchingQuoteRes.json()).task.estimatedFareMWK).toBe(10000);
+
+    const stringQuoteRes = await handler(
+      taskCreateRequest({ ...quotedBase, quotedFareMWK: '10000' }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab332')
+    );
+    expect(stringQuoteRes.status).toBe(409);
+    expect((await stringQuoteRes.json()).error).toBe('PRICE_CHANGED');
+
+    // -----------------------------------------------------------------------
+
+    const replayPayload = {
+      cityHub: 'Lilongwe',
+      category: 'pickup_delivery',
+      description: 'Collect sealed parcel and deliver',
+      customerPhone: '+265 999 112 233',
+      pickup: { area: 'Area 47 Sector 3', landmark: 'Near Gate 2' },
+      destination: { area: 'City Centre', landmark: 'Civic Offices' },
+      travelDistanceRange: 'short_trip',
+      urgency: 'express',
+      preferredTime: '14:00',
+      preferredDate: '2099-11-23',
+      isScheduled: true,
+    };
+    const replayRes = await handler(
+      taskCreateRequest(replayPayload, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab323')
+    );
+    expect(replayRes.status).toBe(200);
+    const replayJson = await replayRes.json();
+    expect(replayJson.replayed).toBe(true);
+    expect(replayJson.task.id).toBe(okJson.task.id);
+
+    const conflictRes = await handler(
+      taskCreateRequest(
+        { ...replayPayload, description: 'A materially changed errand description' },
+        '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab323'
+      )
+    );
+    expect(conflictRes.status).toBe(409);
+    expect((await conflictRes.json()).error).toBe('IDEMPOTENCY_PAYLOAD_CONFLICT');
+
+    const differentCustomerHandler = createTasksCreateHandler({
+      getDb: () => db as never,
+      getAdminTransactionDb: () => db as never,
+      verifyToken: async () =>
+        ({
+          uid: 'customer-uid-2',
+          email: 'cust2@example.mw',
+          emailVerified: true,
+          profile: { role: 'customer', accountStatus: 'active', fullName: 'Other Customer' },
+        }) as never,
+    });
+    const crossCustomerRes = await differentCustomerHandler(
+      taskCreateRequest(replayPayload, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab323')
+    );
+    expect(crossCustomerRes.status).toBe(409);
+    expect((await crossCustomerRes.json()).error).toBe('IDEMPOTENCY_CUSTOMER_CONFLICT');
+
+// Atomic batch rollback leaves zero partial docs when commit fails
     const failingBatchDb = createMemoryDb(
       {
         pilotConfigurations: {
           current: backendPilot.BOOTSTRAP_OPEN_PILOT_CONFIGURATION,
         },
       },
-      { failBatchCommit: true }
+      { failTransaction: true }
     );
     const failingBatchHandler = createTasksCreateHandler({
       getDb: () => failingBatchDb as never,
+      getAdminTransactionDb: () => failingBatchDb as never,
       verifyToken: async () =>
         ({
           uid: 'customer-uid-1',
@@ -699,17 +818,14 @@ describe('TUMA Stage 7B.1 Remediation: Fail-Closed Pilot Config & Secure Task Cr
         }) as never,
     });
     const batchErrRes = await failingBatchHandler(
-      new Request('https://tuma.test/api/tasks-create', {
-        method: 'POST',
-        body: JSON.stringify({
-          cityHub: 'Lilongwe',
-          category: 'pickup_delivery',
-          description: 'Collect sealed parcel',
-          customerPhone: '+265 999 112 233',
-          pickup: { area: 'Area 47', landmark: 'Near Gate 2' },
-          destination: { area: 'Old Town', landmark: 'Civic Offices' },
-        }),
-      })
+      taskCreateRequest({
+        cityHub: 'Lilongwe',
+        category: 'pickup_delivery',
+        description: 'Collect sealed parcel',
+        customerPhone: '+265 999 112 233',
+        pickup: { area: 'Area 47', landmark: 'Near Gate 2' },
+        destination: { area: 'Old Town', landmark: 'Civic Offices' },
+      }, '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab324')
     );
     expect(batchErrRes.status).toBe(500);
     expect(failingBatchDb.collections.get('tasks')?.size ?? 0).toBe(0);

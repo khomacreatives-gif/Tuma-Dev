@@ -3,15 +3,10 @@
  * Server-side mirror of Cloud Functions admin management for Netlify-hosted deployments.
  * Verifies Firebase ID token and strictly requires an active super_admin Firestore profile.
  */
-import { FieldValue } from 'firebase-admin/firestore';
+
 import adminManagement from '../../functions/admin-management.js';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminAuth,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
+import { FieldValue, ServerAuthError, getAdminAuth, getAdminDb, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
+
 
 const {
   AdminManagementError,
@@ -147,4 +142,4 @@ export function createAdminManagementHandler({
 
 export const defaultHandler = createAdminManagementHandler();
 export const config = { path: '/api/admin-management' };
-export default defaultHandler;
+export default withNetlifyRequest(defaultHandler);

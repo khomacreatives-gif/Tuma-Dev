@@ -1,0 +1,75 @@
+# Continuous integration for TUMA.
+#
+# The audit in `docs/staging-audit.md` claims four gates: typecheck, tests,
+# build, and a health probe. A claim that only runs on a developer's laptop is
+# not a gate — this workflow is what makes it one.
+#
+# The test suite needs the Firestore emulator (several suites exercise rules and
+# real reads), so the runner installs the Firebase CLI. `npm test` already wraps
+# the suite in `firebase emulators:exec`, so no separate emulator step is needed.
+#
+# Note: `npm install` runs a `postinstall` patch (`patch-netlify-loopback.cjs`),
+# hence `--ignore-scripts` is NOT used here — the patch is required for the
+# functions to resolve correctly under Netlify Dev.
+
+name: CI
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (Node 24.12.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      # The functions refuse the `demo-` project prefix without this flag, and
+      # the guard inside each function asserts the emulator hosts below.
+      TUMA_EMULATOR_INTEGRATION_TEST_MODE: 'true'
+      FIREBASE_PROJECT_ID: demo-tumaapp
+      GCLOUD_PROJECT: demo-tumaapp
+      CI: 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.12.0'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Functions unit tests (node:test, functions/)
+        run: |
+          npm --prefix functions ci
+          npm run test:functions
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          retention-days: 7

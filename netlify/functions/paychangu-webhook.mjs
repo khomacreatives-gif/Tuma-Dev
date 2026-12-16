@@ -5,7 +5,7 @@
  * and atomic Firestore transaction updates for task fees and runner profile promotions.
  */
 import crypto from 'node:crypto';
-import { getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
+import { getAdminDbAdminSDK, jsonResponse, withNetlifyRequest } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 
 const RUNNER_PROMOTION_DURATIONS = {
@@ -674,7 +674,12 @@ export async function defaultHandler(req) {
     return jsonResponse(400, { success: false, message: 'A valid tx_ref is required.' });
   }
 
-  const db = getAdminDb();
+  let db;
+  try {
+    db = await getAdminDbAdminSDK();
+  } catch (err) {
+    return jsonResponse(500, { success: false, message: 'Payment webhook transaction service unavailable.' });
+  }
   const intentRef = db.collection('payment_intents').doc(txRef);
   const intentSnap = await intentRef.get();
 
@@ -744,19 +749,31 @@ export async function defaultHandler(req) {
 
   if (intentType === 'runner_promotion') {
     const runnerUid = intentSnap.get('runnerUid');
-    if (!runnerUid) {
-      return jsonResponse(400, { success: false, message: 'Runner promotion intent is missing runnerUid.' });
+    const intentPlanKey = typeof intentSnap.get('planKey') === 'string' ? intentSnap.get('planKey').trim() : '';
+    if (!runnerUid || !intentPlanKey) {
+      return jsonResponse(400, { success: false, message: 'Runner promotion intent is missing runnerUid or planKey.' });
     }
-    const runnerRef = db.collection('users').doc(runnerUid);
 
     if (paymentStatus !== 'success') {
       if (isTerminalFailure) {
         await db.runTransaction(async (transaction) => {
-          const currentIntent = await transaction.get(intentRef);
-          if (currentIntent.exists && ['pending', 'superseded'].includes(currentIntent.get('status'))) {
+          const currentIntentSnap = await transaction.get(intentRef);
+          if (!currentIntentSnap.exists) return;
+          const currentRunnerUid = currentIntentSnap.get('runnerUid');
+          const currentPlanKey = currentIntentSnap.get('planKey');
+          if (typeof currentRunnerUid !== 'string' || typeof currentPlanKey !== 'string') return;
+          const lockRef = db.collection('payment_locks').doc(`runner_promotion:${currentRunnerUid}:${currentPlanKey}`);
+          const lockSnap = await transaction.get(lockRef);
+          if (currentIntentSnap.get('status') === 'pending') {
             transaction.update(intentRef, {
               status: 'failed',
               providerStatus: paymentStatus,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+          if (lockSnap.exists && lockSnap.get('txRef') === txRef && lockSnap.get('status') === 'pending') {
+            transaction.update(lockRef, {
+              status: 'failed',
               updatedAt: FieldValue.serverTimestamp(),
             });
           }
@@ -777,15 +794,65 @@ export async function defaultHandler(req) {
 
     try {
       const outcome = await db.runTransaction(async (transaction) => {
-        const [currentIntent, runnerSnap] = await Promise.all([
-          transaction.get(intentRef),
-          transaction.get(runnerRef),
-        ]);
-        if (!currentIntent.exists || !runnerSnap.exists) {
+        const currentIntentSnap = await transaction.get(intentRef);
+        if (!currentIntentSnap.exists) {
           return 'missing';
         }
-        if (currentIntent.get('status') === 'verified') {
+        if (currentIntentSnap.get('status') === 'verified') {
           return 'duplicate';
+        }
+        if (
+          (typeof currentIntentSnap.get('txRef') === 'string' && currentIntentSnap.get('txRef') !== txRef) ||
+          currentIntentSnap.get('runnerUid') !== runnerUid ||
+          currentIntentSnap.get('planKey') !== intentPlanKey
+        ) {
+          return 'mismatched_intent';
+        }
+        if (currentIntentSnap.get('status') !== 'pending') {
+          transaction.update(intentRef, {
+            supersededWebhookReceivedAt: FieldValue.serverTimestamp(),
+            settlementReviewRequired: true,
+            providerReference,
+            providerStatus: paymentStatus,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return 'superseded';
+        }
+
+        const currentRunnerUid = currentIntentSnap.get('runnerUid');
+        const currentPlanKey = currentIntentSnap.get('planKey');
+        if (typeof currentRunnerUid !== 'string' || !currentRunnerUid ||
+            typeof currentPlanKey !== 'string' || !currentPlanKey) {
+          return 'mismatched_intent';
+        }
+        const runnerRef = db.collection('users').doc(currentRunnerUid);
+        const lockRef = db.collection('payment_locks').doc(`runner_promotion:${currentRunnerUid}:${currentPlanKey}`);
+        const [runnerSnap, lockSnap] = await Promise.all([
+          transaction.get(runnerRef),
+          transaction.get(lockRef),
+        ]);
+        if (!runnerSnap.exists) {
+          return 'missing';
+        }
+        const intentRequestId = currentIntentSnap.get('requestId');
+        const lockRequestId = lockSnap.get('requestId');
+        if (
+          !lockSnap.exists ||
+          lockSnap.get('txRef') !== txRef ||
+          lockSnap.get('status') !== 'pending' ||
+          lockSnap.get('runnerUid') !== currentRunnerUid ||
+          lockSnap.get('planKey') !== currentPlanKey ||
+          (typeof lockSnap.get('intentType') === 'string' && lockSnap.get('intentType') !== 'runner_promotion') ||
+          (typeof intentRequestId === 'string' && typeof lockRequestId === 'string' && intentRequestId !== lockRequestId)
+        ) {
+          transaction.update(intentRef, {
+            supersededWebhookReceivedAt: FieldValue.serverTimestamp(),
+            settlementReviewRequired: true,
+            providerReference,
+            providerStatus: paymentStatus,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          return 'superseded';
         }
         if (!isApprovedActiveRunnerData(runnerSnap.data())) {
           transaction.update(intentRef, {
@@ -798,7 +865,7 @@ export async function defaultHandler(req) {
           return 'ineligible';
         }
 
-        const planKey = String(currentIntent.get('planKey') || '');
+        const planKey = currentPlanKey;
         const durationDays = RUNNER_PROMOTION_DURATIONS[planKey];
         if (!durationDays) {
           transaction.update(intentRef, {
@@ -830,11 +897,23 @@ export async function defaultHandler(req) {
           lastPromotionTxRef: txRef,
           updatedAt: FieldValue.serverTimestamp(),
         });
+        transaction.update(lockRef, {
+          status: 'verified',
+          updatedAt: FieldValue.serverTimestamp(),
+        });
         return 'verified';
       });
 
       if (outcome === 'missing') {
         return jsonResponse(404, { success: false, message: 'Runner profile or promotion payment intent not found.' });
+      }
+      if (outcome === 'superseded' || outcome === 'mismatched_intent') {
+        return jsonResponse(200, {
+          success: true,
+          paymentStatus: 'superseded',
+          acknowledged: true,
+          txRef,
+        });
       }
       if (outcome === 'ineligible' || outcome === 'invalid_plan') {
         return jsonResponse(200, { success: false, paymentStatus: 'rejected', reason: outcome });
@@ -866,7 +945,7 @@ export async function defaultHandler(req) {
           transaction.get(intentRef),
           transaction.get(lockRef),
         ]);
-        if (currentIntent.exists && ['pending', 'superseded'].includes(currentIntent.get('status'))) {
+        if (currentIntent.exists && currentIntent.get('status') === 'pending') {
           transaction.update(intentRef, {
             status: 'failed',
             providerStatus: paymentStatus,
@@ -908,6 +987,27 @@ export async function defaultHandler(req) {
       if (currentIntent.get('status') === 'verified') {
         return 'duplicate';
       }
+      if (currentIntent.get('status') !== 'pending') {
+        transaction.update(intentRef, {
+          supersededWebhookReceivedAt: FieldValue.serverTimestamp(),
+          settlementReviewRequired: true,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return 'superseded';
+      }
+      if (currentIntent.get('taskId') !== taskId) {
+        return 'mismatched_intent';
+      }
+      if (!lockSnap.exists ||
+          lockSnap.get('txRef') !== txRef ||
+          lockSnap.get('status') !== 'pending') {
+        transaction.update(intentRef, {
+          supersededWebhookReceivedAt: FieldValue.serverTimestamp(),
+          settlementReviewRequired: true,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return 'superseded';
+      }
 
       if (taskSnap.get('paymentStatus') === 'verified' &&
         taskSnap.get('paymentReference') !== providerReference) {
@@ -947,6 +1047,14 @@ export async function defaultHandler(req) {
     if (outcome === 'missing') {
       return jsonResponse(404, { success: false, message: 'Task or payment intent not found.' });
     }
+    if (outcome === 'superseded' || outcome === 'mismatched_intent') {
+      return jsonResponse(200, {
+        success: true,
+        paymentStatus: 'superseded',
+        acknowledged: true,
+        txRef,
+      });
+    }
     if (outcome === 'duplicate_payment') {
       return jsonResponse(200, { success: true, paymentStatus: 'duplicate_payment' });
     }
@@ -963,4 +1071,4 @@ export async function defaultHandler(req) {
 }
 
 export const config = { path: '/api/paychangu-webhook' };
-export default defaultHandler;
+export default withNetlifyRequest(defaultHandler);

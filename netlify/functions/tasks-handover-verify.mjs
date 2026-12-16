@@ -1,14 +1,13 @@
+
+import { ServerAuthError, getAdminDb, getAdminDbAdminSDK, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
 import {
   isEligibleServerRunner,
   getRunnerReleasePayload,
 } from './utils/taskLifecycleAuth.mjs';
+import crypto from 'node:crypto';
+
+const HANDOVER_ELIGIBLE_STATUS = 'ready_for_handover';
 
 async function computeServerPinHash(pin) {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
@@ -25,9 +24,19 @@ async function computeServerPinHash(pin) {
   return `h_${(hash >>> 0).toString(16)}`;
 }
 
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (!/^[0-9a-f]{64}$/i.test(a) || !/^[0-9a-f]{64}$/i.test(b)) return false;
+  if (a.length !== b.length) return false;
+  const bufA = Buffer.from(a, 'hex');
+  const bufB = Buffer.from(b, 'hex');
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function createTaskHandoverVerifyHandler({
   verifyToken = verifyFirebaseToken,
   getDb = getAdminDb,
+  getAdminTransactionDb = getAdminDbAdminSDK,
   hashPin = computeServerPinHash,
 } = {}) {
   return async function handleTaskHandoverVerify(req) {
@@ -95,16 +104,21 @@ export function createTaskHandoverVerifyHandler({
     }
 
     const db = getDb();
-    const taskRef = db.collection('tasks').doc(taskId);
-    const secretRef = db.collection('tasks').doc(taskId).collection('secrets').doc('handover');
     const runnerRef = db.collection('users').doc(runnerUid);
 
+    // Use Admin SDK for genuine serializable transaction
+    const adminDb = await getAdminTransactionDb();
+    const adminTaskRef = adminDb.collection('tasks').doc(taskId);
+    const adminSecretRef = adminTaskRef.collection('secrets').doc('handover');
+    const adminVerificationRef = adminTaskRef.collection('secrets').doc('handover_verification');
+    const adminRunnerRef = adminDb.collection('users').doc(runnerUid);
+
     try {
-      const result = await db.runTransaction(async (transaction) => {
-        const [taskSnap, secretSnap, runnerSnap] = await Promise.all([
-          transaction.get(taskRef),
-          transaction.get(secretRef),
-          transaction.get(runnerRef),
+      const result = await adminDb.runTransaction(async (transaction) => {
+        const [taskSnap, verificationSnap, runnerSnap] = await Promise.all([
+          transaction.get(adminTaskRef),
+          transaction.get(adminVerificationRef),
+          transaction.get(adminRunnerRef),
         ]);
 
         if (!taskSnap.exists) {
@@ -130,8 +144,21 @@ export function createTaskHandoverVerifyHandler({
           throw new ServerAuthError(409, 'ACTIVE_TASK_MISMATCH', 'Active task reference mismatch on runner profile.');
         }
 
+        // Strict handover lifecycle enforcement: only ready_for_handover is eligible
         if (taskData.status === 'completed') {
+          // Idempotent replay: task already completed with valid handover
+          if (taskData.handoverStatus === 'handover_confirmed') {
+            return { success: true, replayed: true };
+          }
           throw new ServerAuthError(409, 'ALREADY_COMPLETED', 'This errand has already been completed.');
+        }
+
+        if (taskData.status !== HANDOVER_ELIGIBLE_STATUS) {
+          throw new ServerAuthError(
+            409,
+            'INVALID_TASK_STATUS',
+            `Handover verification is only allowed when task status is '${HANDOVER_ELIGIBLE_STATUS}', current status: '${taskData.status}'.`
+          );
         }
 
         const currentAttempts = Number(taskData.failedPinAttempts || 0);
@@ -143,13 +170,37 @@ export function createTaskHandoverVerifyHandler({
           );
         }
 
-        let expectedHash = taskData.securityPinHash;
-        if (!expectedHash && secretSnap.exists) {
-          const secretData = secretSnap.data();
-          const plaintextPin = secretData?.securityPin ? String(secretData.securityPin) : '';
-          if (plaintextPin) {
-            expectedHash = await hashPin(plaintextPin);
+        let expectedHash;
+        if (verificationSnap.exists) {
+          const verificationData = verificationSnap.data();
+          if (verificationData?.taskId !== taskId) {
+            throw new ServerAuthError(500, 'INVALID_VERIFICATION_SECRET', 'Handover verification secret belongs to another task.');
           }
+          if (verificationData?.schemaVersion !== undefined &&
+              verificationData.schemaVersion !== 1) {
+            throw new ServerAuthError(500, 'UNSUPPORTED_VERIFICATION_SCHEMA', 'Handover verification secret uses an unsupported schema.');
+          }
+          if (!/^[0-9a-f]{64}$/i.test(String(verificationData?.securityPinHash || ''))) {
+            throw new ServerAuthError(500, 'INVALID_VERIFICATION_SECRET', 'Handover verification secret is malformed.');
+          }
+          expectedHash = verificationData.securityPinHash;
+        } else {
+          const secretSnap = await transaction.get(adminSecretRef);
+          const secretData = secretSnap.exists ? secretSnap.data() : null;
+          const validLegacyHashes = new Set();
+          if (/^[0-9a-f]{64}$/i.test(String(secretData?.securityPinHash || ''))) {
+            validLegacyHashes.add(String(secretData.securityPinHash).toLowerCase());
+          }
+          if (typeof secretData?.securityPin === 'string') {
+            validLegacyHashes.add(await hashPin(String(secretData.securityPin)));
+          }
+          if (/^[0-9a-f]{64}$/i.test(String(taskData?.securityPinHash || ''))) {
+            validLegacyHashes.add(String(taskData.securityPinHash).toLowerCase());
+          }
+          if (validLegacyHashes.size !== 1) {
+            throw new ServerAuthError(500, 'PIN_NOT_CONFIGURED', 'Handover PIN has not been configured safely.');
+          }
+          expectedHash = [...validLegacyHashes][0];
         }
 
         if (!expectedHash) {
@@ -160,7 +211,8 @@ export function createTaskHandoverVerifyHandler({
         const timeString = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         const existingEvents = Array.isArray(taskData.handoverEvents) ? taskData.handoverEvents : [];
 
-        if (inputHash === expectedHash) {
+        // Constant-time hash comparison
+        if (timingSafeEqualHex(inputHash, expectedHash)) {
           // Success
           const updatedEvents = [
             ...existingEvents,
@@ -202,11 +254,11 @@ export function createTaskHandoverVerifyHandler({
             updatedAt: FieldValue.serverTimestamp(),
           };
 
-          transaction.update(taskRef, taskUpdate);
+          transaction.update(adminTaskRef, taskUpdate);
 
           const releasePayload = getRunnerReleasePayload(runnerData, taskId);
           if (releasePayload) {
-            transaction.update(runnerRef, {
+            transaction.update(adminRunnerRef, {
               ...releasePayload,
               updatedAt: FieldValue.serverTimestamp(),
             });
@@ -214,7 +266,7 @@ export function createTaskHandoverVerifyHandler({
 
           return { success: true };
         } else {
-          // Mismatch
+          // Mismatch - increment failed attempts and commit
           const newAttempts = currentAttempts + 1;
           const isLocked = newAttempts >= 3;
 
@@ -239,21 +291,38 @@ export function createTaskHandoverVerifyHandler({
             taskUpdate.statusLabel = 'Handover locked - Ops review';
           }
 
-          transaction.update(taskRef, taskUpdate);
+          transaction.update(adminTaskRef, taskUpdate);
 
-          throw new ServerAuthError(
-            400,
-            'INCORRECT_PIN',
-            isLocked
+          return {
+            success: false,
+            error: 'INCORRECT_PIN',
+            isLocked,
+            newAttempts,
+            message: isLocked
               ? 'Incorrect PIN. Maximum 3 attempts reached. Errand locked for Ops review.'
-              : `Incorrect PIN. Attempt ${newAttempts} of 3.`
-          );
+              : `Incorrect PIN. Attempt ${newAttempts} of 3.`,
+          };
         }
       });
 
-      return jsonResponse(200, {
+      if (!result.success) {
+        const statusCode = result.isLocked ? 423 : 409;
+        return jsonResponse(statusCode, {
+          success: false,
+          error: result.error,
+          message: result.message,
+          isLocked: result.isLocked,
+          newAttempts: result.newAttempts,
+        });
+      }
+
+      const statusCode = result.replayed ? 200 : 200;
+      return jsonResponse(statusCode, {
         success: true,
-        message: 'Handover PIN verified successfully. Errand completed.',
+        replayed: result.replayed || false,
+        message: result.replayed
+          ? 'Handover was already verified. This is a replayed response.'
+          : 'Handover PIN verified successfully. Errand completed.',
       });
     } catch (err) {
       if (err instanceof ServerAuthError) {
@@ -272,4 +341,6 @@ export function createTaskHandoverVerifyHandler({
   };
 }
 
-export default createTaskHandoverVerifyHandler();
+const rawHandler = createTaskHandoverVerifyHandler();
+export const config = { path: '/api/tasks-handover-verify' };
+export default withNetlifyRequest(rawHandler);

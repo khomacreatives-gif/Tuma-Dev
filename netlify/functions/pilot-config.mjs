@@ -6,12 +6,7 @@
  * and validates all cities, areas, hours, and categories before writing to Firestore.
  */
 import pilotAvailability from '../../functions/pilot-availability.js';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
+import { ServerAuthError, getAdminDb, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 
 const {
   FAIL_CLOSED_PILOT_CONFIGURATION,
@@ -164,6 +159,10 @@ export function createPilotConfigHandler({
   };
 }
 
-export const handler = createPilotConfigHandler();
+const rawHandler = createPilotConfigHandler();
+// No named `handler` export on purpose — see the note in tasks-create.mjs and
+// the response-shape explanation in utils/normalizeRequest.mjs. Keeping this a
+// v2 function means Netlify consumes the web `Response` directly and skips the
+// CommonJS shim that v1 requires.
 export const config = { path: '/api/pilot-config' };
-export default handler;
+export default withNetlifyRequest(rawHandler);

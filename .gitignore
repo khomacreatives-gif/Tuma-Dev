@@ -31,3 +31,24 @@ pnpm-debug.log*
 .netlify/
 .artifacts/
 
+# Firestore backups contain customer PII, handover PIN hashes and payment
+# references. They belong in encrypted object storage, never in git.
+.backups/
+backups/
+*.backup.json
+
+# Build artifacts and stray outputs that were previously tracked by mistake
+# (untracked via `git rm --cached`; kept on disk locally where useful).
+artifacts/
+public/assets/aistudio/
+*.tsbuildinfo
+result.txt
+bun.lock
+
+# Agent/editor scratch state and stray command output.
+# .tc.json in particular holds a provider error response, not project config.
+.workbuddy-ai/
+.kilo/
+.tc.json
+.mindfs/
+

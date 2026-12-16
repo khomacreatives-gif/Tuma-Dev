@@ -3,6 +3,5 @@
   "description": "TUMA is Malawi's premier on-demand platform connecting customers with verified local runners for shopping, document couriers, queue standing, and everyday errands. Powered by KHOMA Creatives.",
   "requestFramePermissions": [],
   "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]
 }

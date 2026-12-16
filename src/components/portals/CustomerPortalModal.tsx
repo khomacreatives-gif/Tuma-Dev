@@ -28,7 +28,7 @@ import { useAuth } from '../../context/AuthContext';
 import { AuthService } from '../../services/auth.service';
 import { TaskFirestoreService } from '../../services/taskFirestore.service';
 import { toCustomerTrackingTask } from '../../services/taskAdapters';
-import { canAccessCustomerWorkspace } from '../../lib/workspaceAccess';
+import { canAccessCustomerWorkspace, isDemoModeAllowed } from '../../lib/workspaceAccess';
 import { EmailVerificationRequiredCard } from '../auth/EmailVerificationRequiredCard';
 
 export interface CustomerPortalModalProps {
@@ -526,13 +526,15 @@ export function CustomerPortalModal({
                 <span>Recurring</span>
               </button>
 
-              <button
-                onClick={() => setIsWalletOpen(true)}
-                className="px-3.5 py-2.5 min-h-[42px] bg-emerald-800 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
-              >
-                <Wallet className="w-4 h-4 text-emerald-300" />
-                <span>Wallet</span>
-              </button>
+              {isDemoModeAllowed() && (
+                <button
+                  onClick={() => setIsWalletOpen(true)}
+                  className="px-3.5 py-2.5 min-h-[42px] bg-emerald-800 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
+                >
+                  <Wallet className="w-4 h-4 text-emerald-300" />
+                  <span>Wallet</span>
+                </button>
+              )}
               {onOpenTrackModal && (
                 <button
                   onClick={() => {

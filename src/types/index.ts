@@ -5,7 +5,7 @@
  * Market: Malawi (MWK, +265)
  */
 
-export type UserRole = 'customer' | 'runner' | 'admin' | 'operations_admin' | 'super_admin';
+export type UserRole = 'customer' | 'runner' | 'admin' | 'operations_admin' | 'super_admin' | 'financial_admin';
 
 export type AccountStatus = 'pending' | 'active' | 'suspended' | 'disabled';
 
@@ -232,7 +232,15 @@ export interface ServiceCategoryDefinition {
   shortDesc: string;
   fullDesc: string;
   iconName: string;
-  basePriceMWK: number;
+  /**
+   * REMOVED — do not reintroduce.
+   *
+   * This used to hold a per-category base price that disagreed with the
+   * server's authoritative fare, which is what caused customers to be quoted
+   * less than they were charged. Base service fee is a single platform
+   * minimum (MINIMUM_SERVICE_FEE_MWK in functions/pricing-config.js) and is
+   * not category-dependent.
+   */
   typicalDuration: string;
   popularExamples: string[];
   tips: string[];
@@ -259,7 +267,7 @@ export interface RunnerPreferences {
   lastUpdated: string;
 }
 
-export type RunnerTaskProgressStatus = 'accepted' | 'on_the_way' | 'in_progress' | 'ready_for_handover' | 'completed';
+export type RunnerTaskProgressStatus = 'accepted' | 'on_the_way' | 'in_progress' | 'ready_for_handover' | 'completed' | 'cancelled';
 
 export type HandoverStatus = 
   | 'awaiting_customer_review' 
@@ -888,6 +896,12 @@ export interface CustomerRequestDraft {
   paymentPreference: CustomerPaymentPreference;
   savedAt: string;
   isDraft: true;
+  submissionCustomerUid?: string;
+  submissionIdempotencyKey?: string;
+  submissionSnapshot?: string;
+  submissionStatus?: 'pending' | 'uncertain';
+  submissionTaskId?: string;
+  submissionReferenceCode?: string;
 }
 
 export interface RunnerTaskNoteDraft {

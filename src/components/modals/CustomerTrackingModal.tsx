@@ -306,12 +306,21 @@ export function CustomerTrackingModal({
     }
 
     if (matched) {
-      if (cleanPin) {
-        const enteredHash = await computePinHash(cleanPin);
-        if (matched.securityPinHash && matched.securityPinHash !== enteredHash) {
-          setSearchError('The 4-digit handover PIN entered is incorrect. Please check and try again.');
-          return;
-        }
+      // The PIN is part of lookup by design (see the "reference and PIN"
+      // copy): a blank PIN previously skipped verification entirely and the
+      // task (including its displayed PIN) opened anyway.
+      if (!cleanPin) {
+        setSearchError('Please enter the 4-digit handover PIN.');
+        return;
+      }
+      if (cleanPin.length !== 4) {
+        setSearchError('The handover PIN must be exactly 4 digits.');
+        return;
+      }
+      const enteredHash = await computePinHash(cleanPin);
+      if (matched.securityPinHash && matched.securityPinHash !== enteredHash) {
+        setSearchError('The 4-digit handover PIN entered is incorrect. Please check and try again.');
+        return;
       }
 
       let secretPin = cleanPin;

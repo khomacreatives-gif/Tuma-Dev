@@ -1,10 +1,5 @@
-import { FieldValue } from 'firebase-admin/firestore';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
+
+import { FieldValue, ServerAuthError, getAdminDb, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 import {
   isEligibleServerRunner,
   isAuthorizedOpsAdmin,
@@ -294,4 +289,6 @@ export function createTaskReassignHandler({
   };
 }
 
-export default createTaskReassignHandler();
+const rawHandler = createTaskReassignHandler();
+export const config = { path: '/api/tasks-reassign' };
+export default withNetlifyRequest(rawHandler);

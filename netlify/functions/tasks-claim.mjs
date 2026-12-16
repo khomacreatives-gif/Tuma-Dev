@@ -17,13 +17,9 @@
  *      (activeTaskId = taskId, availability = 'busy').
  */
 
+
+import { ServerAuthError, getAdminDbAdminSDK, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
 
 export const ALLOWED_RUNNER_TRANSPORT_METHODS = [
   'Bicycle',
@@ -35,7 +31,7 @@ export const ALLOWED_RUNNER_TRANSPORT_METHODS = [
 
 export function createTasksClaimHandler({
   verifyToken = verifyFirebaseToken,
-  getDb = getAdminDb,
+  getAdminTransactionDb = getAdminDbAdminSDK,
 } = {}) {
   return async function handleTasksClaim(req) {
     if (!req || typeof req.method !== 'string') {
@@ -103,7 +99,23 @@ export function createTasksClaimHandler({
 
     const requestedTransport = typeof body?.transportMethod === 'string' ? body.transportMethod.trim() : '';
 
-    const db = getDb();
+    let db;
+    try {
+      db = await getAdminTransactionDb();
+    } catch (err) {
+      if (err instanceof ServerAuthError) {
+        return jsonResponse(err.statusCode, {
+          success: false,
+          error: err.code,
+          message: err.message,
+        });
+      }
+      return jsonResponse(500, {
+        success: false,
+        error: 'INTERNAL_ERROR',
+        message: 'Failed to initialize task claim transaction.',
+      });
+    }
     const taskRef = db.collection('tasks').doc(taskId);
     const runnerRef = db.collection('users').doc(runnerUid);
 
@@ -147,6 +159,20 @@ export function createTasksClaimHandler({
 
         if (runnerData.operationalApprovalStatus !== 'approved') {
           throw new ServerAuthError(403, 'INELIGIBLE_RUNNER', 'TUMA Operations approval must be granted before accepting tasks.');
+        }
+
+        // Read task conditions early enough to recognize an exact successful replay
+        // before the runner's busy/active state from the first claim is revalidated.
+        if (
+          taskData.status === 'runner_assigned' &&
+          taskData.assignedRunnerId === runnerUid &&
+          runnerData.activeTaskId === taskId
+        ) {
+          return {
+            id: taskId,
+            ...taskData,
+            replayed: true,
+          };
         }
 
         // Runner availability must strictly and explicitly be 'available' (fail closed on null/missing/offline/busy)
@@ -307,4 +333,6 @@ export function createTasksClaimHandler({
   };
 }
 
-export default createTasksClaimHandler();
+const rawHandler = createTasksClaimHandler();
+export const config = { path: '/api/tasks-claim' };
+export default withNetlifyRequest(rawHandler);

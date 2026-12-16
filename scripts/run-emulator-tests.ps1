@@ -35,7 +35,8 @@ $testGroups = @{
     'src/__tests__/onlineServiceListingRules.rules.test.ts',
     'src/__tests__/pilotConfigurationRules.rules.test.ts',
     'src/__tests__/runnerAndOpsTaskAuth.rules.test.ts',
-    'src/__tests__/supportTicketRules.rules.test.ts'
+    'src/__tests__/supportTicketRules.rules.test.ts',
+    'src/__tests__/taskSubmissionIdempotencyRules.rules.test.ts'
   )
   integration = @('src/__tests__')
 }

@@ -182,7 +182,7 @@ export function Footer({
             <span>© {BRAND.year} TUMA Platform. All rights reserved.</span>
             <span>•</span>
             <span className="text-slate-400">
-              A service of <button type="button" onClick={onOpenKhomaModal} className="text-slate-200 underline hover:text-white cursor-pointer font-bold"><strong>{BRAND.parentCompany}</strong></button>.
+              A service of {onOpenKhomaModal ? <button type="button" onClick={onOpenKhomaModal} className="text-slate-200 underline hover:text-white cursor-pointer font-bold"><strong>{BRAND.parentCompany}</strong></button> : <strong className="text-slate-200">{BRAND.parentCompany}</strong>}.
             </span>
           </div>
 

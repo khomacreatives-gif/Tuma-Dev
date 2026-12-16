@@ -29,6 +29,7 @@ function loadAuthClaimsWithMockHttpsError() {
 function loadFunctionsIndexForCallableEmailGateTest() {
   const origLoad = Module._load;
   const collections = new Map();
+  const dbCalls = { collection: 0, transaction: 0 };
   const getCol = (name) => {
     let col = collections.get(name);
     if (!col) {
@@ -43,12 +44,18 @@ function loadFunctionsIndexForCallableEmailGateTest() {
     get: (field) => (data ? data[field] : undefined),
   });
   const db = {
-    collection: (name) => ({
-      doc: (id) => ({
-        get: async () => makeSnap(getCol(name).get(id)),
-      }),
-    }),
-    runTransaction: async (fn) => fn({ get: async (ref) => ref.get(), set: () => {}, update: () => {} }),
+    collection: (name) => {
+      dbCalls.collection++;
+      return {
+        doc: (id) => ({
+          get: async () => makeSnap(getCol(name).get(id)),
+        }),
+      };
+    },
+    runTransaction: async (fn) => {
+      dbCalls.transaction++;
+      return fn({ get: async (ref) => ref.get(), set: () => {}, update: () => {} });
+    },
   };
 
   Module._load = function mockedLoad(request, parent, isMain) {
@@ -86,7 +93,7 @@ function loadFunctionsIndexForCallableEmailGateTest() {
   try {
     delete require.cache[require.resolve('./auth-claims')];
     delete require.cache[require.resolve('./index.js')];
-    return { functionsIndex: require('./index.js'), getCol };
+    return { functionsIndex: require('./index.js'), getCol, dbCalls };
   } finally {
     Module._load = origLoad;
   }
@@ -141,7 +148,7 @@ test('requireVerifiedEmailClaim returns uid when token.email_verified === true',
 });
 
 test('Cloud Functions callables reject unverified email tokens even if Firestore user doc has emailVerified: true', async () => {
-  const { functionsIndex, getCol } = loadFunctionsIndexForCallableEmailGateTest();
+  const { functionsIndex, getCol, dbCalls } = loadFunctionsIndexForCallableEmailGateTest();
   getCol('users').set('cust-unverified', {
     uid: 'cust-unverified',
     role: 'customer',
@@ -164,8 +171,11 @@ test('Cloud Functions callables reject unverified email tokens even if Firestore
         auth: { uid: 'cust-unverified', token: { email_verified: false } },
         data: { taskId: 'task-1' },
       }),
-    (err) => err?.code === 'permission-denied' && /verify your .*email/i.test(err.message)
+    (err) => err?.code === 'failed-precondition' &&
+      /LEGACY_PAYMENT_INITIALIZATION_RETIRED/.test(err.message)
   );
+  assert.equal(dbCalls.collection, 0);
+  assert.equal(dbCalls.transaction, 0);
 
   await assert.rejects(
     () =>
@@ -173,7 +183,8 @@ test('Cloud Functions callables reject unverified email tokens even if Firestore
         auth: { uid: 'runner-unverified', token: { email_verified: false } },
         data: { taskId: 'task-1', pin: '1234' },
       }),
-    (err) => err?.code === 'permission-denied' && /verify your .*email/i.test(err.message)
+    (err) => err?.code === 'failed-precondition' &&
+      /LEGACY_HANDOVER_CALLABLE_RETIRED/.test(err.message)
   );
 
   await assert.rejects(
@@ -184,4 +195,34 @@ test('Cloud Functions callables reject unverified email tokens even if Firestore
       }),
     (err) => err?.code === 'permission-denied' && /verify your .*email/i.test(err.message)
   );
+});
+
+test('retired verifyHandoverPin callable fails closed without Firestore reads or writes', async () => {
+  const { functionsIndex, dbCalls } = loadFunctionsIndexForCallableEmailGateTest();
+
+  await assert.rejects(
+    () =>
+      functionsIndex.verifyHandoverPin({
+        auth: { uid: 'verified-runner', token: { email_verified: true } },
+        data: { taskId: 'synthetic-task', pin: '1234' },
+      }),
+    (err) =>
+      err?.code === 'failed-precondition' &&
+      /LEGACY_HANDOVER_CALLABLE_RETIRED/.test(err.message) &&
+      !/securityPin|securityPinHash|handover_verification|taskData|payout/i.test(err.message)
+  );
+
+  await assert.rejects(
+    () =>
+      functionsIndex.verifyHandoverPin({
+        auth: null,
+        data: { taskId: 'synthetic-task', pin: '1234' },
+      }),
+    (err) =>
+      err?.code === 'failed-precondition' &&
+      /LEGACY_HANDOVER_CALLABLE_RETIRED/.test(err.message)
+  );
+
+  assert.equal(dbCalls.collection, 0);
+  assert.equal(dbCalls.transaction, 0);
 });

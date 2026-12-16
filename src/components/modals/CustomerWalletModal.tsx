@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Wallet, ArrowUpRight, ArrowDownLeft, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { formatMWK } from '../../lib/utils';
+import { isDemoModeAllowed } from '../../lib/workspaceAccess';
 
 interface CustomerWalletModalProps {
   isOpen: boolean;
@@ -21,7 +22,9 @@ export function CustomerWalletModal({
   const [topUpAmount, setTopUpAmount] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  if (!isOpen) return null;
+  // Prototype-only: balance/top-ups are local state with no payment
+  // backing. Hidden in production until a real wallet service exists.
+  if (!isOpen || !isDemoModeAllowed()) return null;
 
   const handleTopUp = (e: React.FormEvent) => {
     e.preventDefault();

@@ -43,6 +43,12 @@ export function mapOperationalStatusToRunnerProgress(status: TumaTask['status'])
       return 'ready_for_handover';
     case 'completed':
       return 'completed';
+    case 'cancelled':
+    case 'cancellation_requested':
+      // Previously fell through to 'in_progress', so cancelled tasks were
+      // picked as the runner's active task and advancing them failed
+      // server-side (with the error swallowed).
+      return 'cancelled';
     default:
       return 'in_progress';
   }
@@ -63,6 +69,7 @@ export function mapOperationalStatusToOpsActiveStatus(status: TumaTask['status']
       return 'Ready for handover';
     case 'completed':
       return 'Completed';
+    case 'cancelled':
     case 'cancellation_requested':
       return 'Needs attention';
     default:

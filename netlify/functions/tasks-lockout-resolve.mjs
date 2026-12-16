@@ -1,10 +1,5 @@
-import { FieldValue } from 'firebase-admin/firestore';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
+
+import { FieldValue, ServerAuthError, getAdminDb, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 import {
   isAuthorizedOpsAdmin,
   getRunnerReleasePayload,
@@ -36,7 +31,8 @@ export function createTaskLockoutResolveHandler({
       authUser = await verifyToken(req, {
         requireProfile: true,
         requireActive: true,
-        requireVerifiedEmail: true,
+        // Ops-only endpoint: admins are exempt from the verified-email gate
+        // (firestore.rules isVerifiedOrAdmin), matching tasks-assign/reassign.
         allowedRoles: ['super_admin', 'admin', 'operations_admin'],
       });
     } catch (err) {
@@ -316,4 +312,6 @@ export function createTaskLockoutResolveHandler({
   };
 }
 
-export default createTaskLockoutResolveHandler();
+const rawHandler = createTaskLockoutResolveHandler();
+export const config = { path: '/api/tasks-lockout-resolve' };
+export default withNetlifyRequest(rawHandler);

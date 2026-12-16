@@ -62,7 +62,7 @@ import type { PilotLaunchSettings } from '../src/types';
 type AdminAuth = ReturnType<typeof getAdminAuth>;
 type AdminFirestore = ReturnType<typeof getAdminFirestore>;
 
-function assertCondition(condition: unknown, message: string): asserts condition {
+function assertCondition(condition: unknown, message?: string): asserts condition {
   if (!condition) {
     throw new Error(message);
   }
@@ -407,7 +407,7 @@ async function runIntegration(pilotFixture: PilotLaunchSettings) {
       '[IntegrationRunner] Verification failed: required timestamps are missing or invalid.'
     );
 
-    const pricingModule: any = await import('../../functions/payment-pricing.js');
+    const pricingModule: any = await import('../functions/payment-pricing.js');
     const pricing = pricingModule.default ?? pricingModule;
     const expectedFare = pricing.calculateAuthoritativeServiceFare({
       category: taskData.category,

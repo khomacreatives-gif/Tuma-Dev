@@ -9,19 +9,26 @@
  * - Computes authoritative service fare & breakdown server-side (never trusts client fare or PIN).
  * - Generates CSPRNG 4-digit handover PIN, commits public task + private secret atomically via db.batch(),
  *   and never returns plaintext securityPin in HTTP JSON responses.
+ * - Implements idempotency via `Idempotency-Key` header: replays original task on duplicate key with
+ *   identical payload/customer; returns 409 on payload or customer conflict; fails closed (500) on
+ *   replay integrity violations (missing task, missing secret, mismatched hashes, wrong customer).
  */
 import crypto from 'node:crypto';
-import { FieldValue } from 'firebase-admin/firestore';
+
 import paymentPricing from '../../functions/payment-pricing.js';
 import pilotAvailability from '../../functions/pilot-availability.js';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
+import { ServerAuthError, getAdminDb, getAdminDbAdminSDK, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
+import { FieldValue } from 'firebase-admin/firestore';
 
-const { calculateAuthoritativeServiceFare } = paymentPricing;
+class TaskRepositoryError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'TaskRepositoryError';
+    this.code = code;
+  }
+}
+
+const { calculateAuthoritativeServiceFare, checkQuotedFareAgainstAuthoritative } = paymentPricing;
 
 const {
   ALLOWED_PAYMENT_PREFERENCES,
@@ -38,9 +45,31 @@ function hashSecurityPin(pin) {
   return crypto.createHash('sha256').update(String(pin).trim()).digest('hex');
 }
 
+function hashPayload(payload) {
+  const normalized = normalizePayloadForIdempotency(payload);
+  return crypto.createHash('sha256').update(JSON.stringify(normalized, Object.keys(normalized).sort())).digest('hex');
+}
+
+function normalizePayloadForIdempotency(payload) {
+  const { estimatedFareMWK, securityPin, customerId, ...rest } = payload;
+  const normalized = { ...rest };
+  if (normalized.pickup) {
+    normalized.pickup = { ...normalized.pickup };
+  }
+  if (normalized.destination) {
+    normalized.destination = { ...normalized.destination };
+  }
+  return normalized;
+}
+
+function getIdempotencyKey(req) {
+  return req.headers.get('Idempotency-Key') || req.headers.get('idempotency-key') || '';
+}
+
 export function createTasksCreateHandler({
   verifyToken = verifyFirebaseToken,
   getDb = getAdminDb,
+  getAdminTransactionDb = getAdminDbAdminSDK,
 } = {}) {
   return async function handleTasksCreate(req) {
     if (!req || typeof req.method !== 'string') {
@@ -288,6 +317,11 @@ export function createTasksCreateHandler({
         destination: { area: canonicalDropoffArea },
         travelDistanceRange,
         urgency,
+        // Handling inputs (same fields the client PricingEngine accepts).
+        // Invalid values throw in the engine and surface as PRICING_ERROR.
+        cargoWeightKg: body.cargoWeightKg,
+        isFragile: body.isFragile === true,
+        additionalStopsCount: body.additionalStopsCount,
       });
     } catch (pricingErr) {
       return jsonResponse(400, {
@@ -295,6 +329,150 @@ export function createTasksCreateHandler({
         error: 'PRICING_ERROR',
         message: pricingErr instanceof Error ? pricingErr.message : 'Unable to calculate authoritative task pricing.',
       });
+    }
+
+    // Price-drift guard: never charge a figure the customer did not see.
+    // If the client sends the quote it displayed and it disagrees with the
+    // authoritative fare, reject so the UI can re-confirm the new price.
+    const quotedFareCheck = checkQuotedFareAgainstAuthoritative(body.quotedFareMWK, authoritativeFare);
+    if (!quotedFareCheck.matches) {
+      return jsonResponse(409, {
+        success: false,
+        error: 'PRICE_CHANGED',
+        message: `The service fee for this errand is ${authoritativeFare.serviceFeeTotalMWK} MWK, which differs from the ${quotedFareCheck.quotedFareMWK ?? 'previously quoted'} MWK shown to you. Please review and confirm the updated price.`,
+        authoritativeFareMWK: authoritativeFare.serviceFeeTotalMWK,
+        quotedFareMWK: quotedFareCheck.quotedFareMWK,
+      });
+    }
+
+    const idempotencyKey = getIdempotencyKey(req);
+    const payloadHash = hashPayload(body);
+
+    if (idempotencyKey) {
+      const idempotencyRef = db.collection('taskSubmissionIdempotency').doc(idempotencyKey);
+      const idempotencySnap = await idempotencyRef.get();
+
+      if (idempotencySnap.exists) {
+        const record = idempotencySnap.data();
+        const storedCustomerId = record.customerId;
+        const storedPayloadHash = record.payloadHash;
+        const storedTaskId = record.taskId;
+        const storedReferenceCode = record.referenceCode;
+
+        if (storedCustomerId !== authUser.uid) {
+          return jsonResponse(409, {
+            success: false,
+            error: 'IDEMPOTENCY_CUSTOMER_CONFLICT',
+            message: 'This idempotency key was used by a different customer account.',
+          });
+        }
+
+        if (storedPayloadHash !== payloadHash) {
+          return jsonResponse(409, {
+            success: false,
+            error: 'IDEMPOTENCY_PAYLOAD_CONFLICT',
+            message: 'This idempotency key was used with a different request payload.',
+          });
+        }
+
+        try {
+          const taskRef = db.collection('tasks').doc(storedTaskId);
+          const taskSnap = await taskRef.get();
+          if (!taskSnap.exists) {
+            return jsonResponse(500, {
+              success: false,
+              error: 'IDEMPOTENCY_REPLAY_ERROR',
+              message: 'Idempotency replay failed: original task document not found.',
+            });
+          }
+          const taskData = taskSnap.data();
+
+          const secretRef = taskRef.collection('secrets').doc('handover');
+          const verificationRef = taskRef.collection('secrets').doc('handover_verification');
+          const [secretSnap, verificationSnap] = await Promise.all([
+            secretRef.get(),
+            verificationRef.get(),
+          ]);
+          if (!secretSnap.exists) {
+            return jsonResponse(500, {
+              success: false,
+              error: 'IDEMPOTENCY_REPLAY_ERROR',
+              message: 'Idempotency replay failed: handover secret not found.',
+            });
+          }
+          const secretData = secretSnap.data();
+
+          if (secretData.taskId !== storedTaskId) {
+            return jsonResponse(500, {
+              success: false,
+              error: 'IDEMPOTENCY_REPLAY_ERROR',
+              message: 'Idempotency replay failed: secret taskId mismatch.',
+            });
+          }
+
+          let protectedHash = verificationSnap.exists
+            ? verificationSnap.data()?.securityPinHash
+            : undefined;
+          if (verificationSnap.exists) {
+            if (verificationSnap.data()?.taskId !== storedTaskId) {
+              return jsonResponse(500, {
+                success: false,
+                error: 'IDEMPOTENCY_REPLAY_ERROR',
+                message: 'Idempotency replay failed: verification secret taskId mismatch.',
+              });
+            }
+          } else {
+            // Server-only compatibility for legacy records: accept a prior hash
+            // only if it matches the existing private plaintext or legacy private hash.
+            protectedHash = secretData.securityPinHash || taskData.securityPinHash;
+          }
+          const plaintextHash = typeof secretData.securityPin === 'string'
+            ? hashSecurityPin(secretData.securityPin)
+            : undefined;
+          if (typeof protectedHash !== 'string' ||
+              (plaintextHash !== protectedHash && secretData.securityPinHash !== protectedHash)) {
+            return jsonResponse(500, {
+              success: false,
+              error: 'IDEMPOTENCY_REPLAY_ERROR',
+              message: 'Idempotency replay failed: PIN hash mismatch between task and secret.',
+            });
+          }
+
+          if (taskData.customerId !== authUser.uid) {
+            return jsonResponse(500, {
+              success: false,
+              error: 'IDEMPOTENCY_REPLAY_ERROR',
+              message: 'Idempotency replay failed: task belongs to another customer.',
+            });
+          }
+
+          if (taskData.referenceCode !== storedReferenceCode) {
+            return jsonResponse(500, {
+              success: false,
+              error: 'IDEMPOTENCY_REPLAY_ERROR',
+              message: 'Idempotency replay failed: referenceCode mismatch.',
+            });
+          }
+
+          const { securityPinHash: _legacyPublicHash, ...safeTaskData } = taskData;
+          return jsonResponse(200, {
+            success: true,
+            replayed: true,
+            task: {
+              ...safeTaskData,
+              createdAt: taskData.createdAt?.toDate?.()?.toISOString?.() || taskData.createdAt,
+              updatedAt: taskData.updatedAt?.toDate?.()?.toISOString?.() || taskData.updatedAt,
+            },
+          });
+        } catch (err) {
+          console.error('[TasksCreate] Idempotency replay integrity check failed:', err);
+          return jsonResponse(500, {
+            success: false,
+            error: 'IDEMPOTENCY_REPLAY_ERROR',
+            message: 'Idempotency replay failed due to an internal error.',
+          });
+        }
+      }
     }
 
     const shortRef = String(crypto.randomInt(1000, 10000));
@@ -358,40 +536,179 @@ export function createTasksCreateHandler({
       itemBudgetMWK: validatedItemBudgetMWK,
       itemBudgetNote:
         hasItemBudget && body.itemBudgetNote ? String(body.itemBudgetNote).trim() : undefined,
-      pinHash,
+      cargoWeightKg: body.cargoWeightKg,
+      isFragile: body.isFragile === true,
+      additionalStopsCount: body.additionalStopsCount,
       nowIso,
     });
 
+    // Get Admin SDK Firestore for genuine transaction with serializable isolation
+    const adminDb = await getAdminTransactionDb();
+
     try {
-      const taskRef = db.collection('tasks').doc(taskId);
-      const secretRef = taskRef.collection('secrets').doc('handover');
-      const batch = db.batch();
+      const result = await adminDb.runTransaction(async (tx) => {
+        let replayed = false;
 
-      batch.set(taskRef, {
-        ...taskDoc,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-      batch.set(secretRef, {
-        taskId,
-        securityPin,
-        securityPinHash: pinHash,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+        if (idempotencyKey) {
+          const idempotencyRef = adminDb.collection('taskSubmissionIdempotency').doc(idempotencyKey);
+          const idempotencySnap = await tx.get(idempotencyRef);
 
-      await batch.commit();
+          if (idempotencySnap.exists) {
+            const record = idempotencySnap.data();
+            const storedCustomerId = record.customerId;
+            const storedPayloadHash = record.payloadHash;
+            const storedTaskId = record.taskId;
+            const storedReferenceCode = record.referenceCode;
 
-      return jsonResponse(201, {
-        success: true,
-        task: {
+            if (storedCustomerId !== authUser.uid) {
+              throw new TaskRepositoryError(
+                'IDEMPOTENCY_CUSTOMER_CONFLICT',
+                'This idempotency key was used by a different customer account.'
+              );
+            }
+
+            if (storedPayloadHash !== payloadHash) {
+              throw new TaskRepositoryError(
+                'IDEMPOTENCY_PAYLOAD_CONFLICT',
+                'This idempotency key was used with a different request payload.'
+              );
+            }
+
+            const taskRef = adminDb.collection('tasks').doc(storedTaskId);
+            const taskSnap = await tx.get(taskRef);
+            if (!taskSnap.exists) {
+              throw new TaskRepositoryError(
+                'IDEMPOTENCY_REPLAY_ERROR',
+                'Idempotency replay failed: original task document not found.'
+              );
+            }
+            const taskData = taskSnap.data();
+
+            const secretRef = taskRef.collection('secrets').doc('handover');
+            const verificationRef = taskRef.collection('secrets').doc('handover_verification');
+            const [secretSnap, secretVerificationSnap] = await Promise.all([
+              tx.get(secretRef),
+              tx.get(verificationRef),
+            ]);
+            if (!secretSnap.exists) {
+              throw new TaskRepositoryError(
+                'IDEMPOTENCY_REPLAY_ERROR',
+                'Idempotency replay failed: handover secret not found.'
+              );
+            }
+            const secretData = secretSnap.data();
+
+            if (secretData.taskId !== storedTaskId) {
+              throw new TaskRepositoryError(
+                'IDEMPOTENCY_REPLAY_ERROR',
+                'Idempotency replay failed: secret taskId mismatch.'
+              );
+            }
+
+            let protectedHash = secretVerificationSnap.exists
+              ? secretVerificationSnap.data()?.securityPinHash
+              : undefined;
+            if (secretVerificationSnap.exists) {
+              if (secretVerificationSnap.data()?.taskId !== storedTaskId) {
+                throw new TaskRepositoryError(
+                  'IDEMPOTENCY_REPLAY_ERROR',
+                  'Idempotency replay failed: verification secret taskId mismatch.'
+                );
+              }
+            } else {
+              protectedHash = secretData.securityPinHash || taskData.securityPinHash;
+            }
+            const plaintextHash = typeof secretData.securityPin === 'string'
+              ? hashSecurityPin(secretData.securityPin)
+              : undefined;
+            if (typeof protectedHash !== 'string' ||
+                (plaintextHash !== protectedHash && secretData.securityPinHash !== protectedHash)) {
+              throw new TaskRepositoryError(
+                'IDEMPOTENCY_REPLAY_ERROR',
+                'Idempotency replay failed: PIN hash mismatch between task and secret.'
+              );
+            }
+
+            if (taskData.customerId !== authUser.uid) {
+              throw new TaskRepositoryError(
+                'IDEMPOTENCY_REPLAY_ERROR',
+                'Idempotency replay failed: task belongs to another customer.'
+              );
+            }
+
+            if (taskData.referenceCode !== storedReferenceCode) {
+              throw new TaskRepositoryError(
+                'IDEMPOTENCY_REPLAY_ERROR',
+                'Idempotency replay failed: referenceCode mismatch.'
+              );
+            }
+
+            replayed = true;
+            const { securityPinHash: _legacyPublicHash, ...safeTaskData } = taskData;
+            return { replayed, taskData: safeTaskData, taskId: storedTaskId, referenceCode: storedReferenceCode };
+          }
+        }
+
+        const taskRef = adminDb.collection('tasks').doc(taskId);
+        const secretRef = taskRef.collection('secrets').doc('handover');
+        const verificationRef = taskRef.collection('secrets').doc('handover_verification');
+
+        // Use create() for create-only semantics — fails if document already exists
+        tx.create(taskRef, {
           ...taskDoc,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.create(secretRef, {
+          taskId,
+          securityPin,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.create(verificationRef, {
+          taskId,
+          securityPinHash: pinHash,
+          schemaVersion: 1,
+          source: 'server_task_create',
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        if (idempotencyKey) {
+          const idempotencyRef = adminDb.collection('taskSubmissionIdempotency').doc(idempotencyKey);
+          tx.create(idempotencyRef, {
+            customerId: authUser.uid,
+            payloadHash,
+            taskId,
+            referenceCode,
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        }
+
+        return { replayed, taskData: taskDoc, taskId, referenceCode };
+      });
+
+      return jsonResponse(result.replayed ? 200 : 201, {
+        success: true,
+        replayed: result.replayed,
+        task: {
+          ...result.taskData,
           createdAt: nowIso,
           updatedAt: nowIso,
         },
       });
     } catch (err) {
-      console.error('[TasksCreate] Failed atomic batch write for validated task:', err);
+      if (err instanceof TaskRepositoryError) {
+        const status = err.code === 'IDEMPOTENCY_CUSTOMER_CONFLICT' || err.code === 'IDEMPOTENCY_PAYLOAD_CONFLICT' ? 409 : 500;
+        return jsonResponse(status, {
+          success: false,
+          error: err.code,
+          message: err.message,
+        });
+      }
+      // Admin SDK throws on transaction contention (ABORTED) or create() conflicts
+      // These are retried internally; if they reach here, it's a genuine failure
+      console.error('[TasksCreate] Failed atomic transaction for validated task:', err);
       return jsonResponse(500, {
         success: false,
         error: 'internal',
@@ -411,6 +728,17 @@ export function createTasksCreateNetlifyHandler(deps) {
 
   return async function handleTasksCreateEvent(event) {
     try {
+      // `withNetlifyRequest` already normalized the Lambda event into a `Request`,
+      // and this function is deployed as runtime API v2, which requires a web
+      // `Response` back. Return the handler's Response untouched in that case —
+      // converting it to `{ statusCode, body }` here would trip
+      // "Function returned an unsupported value. Accepted types are 'Response'
+      // or 'undefined'". The event branch below stays for the v1/unit-test
+      // contract asserted by tasksCreateResponseContract.test.ts.
+      if (event instanceof Request) {
+        return handleRequest(event);
+      }
+
       if (!event || typeof event.httpMethod !== 'string') {
         return {
           statusCode: 400,
@@ -454,6 +782,13 @@ export function createTasksCreateNetlifyHandler(deps) {
   };
 }
 
-export const handler = createTasksCreateNetlifyHandler();
+const rawHandler = createTasksCreateNetlifyHandler();
+// No named `handler` export on purpose: Netlify classifies a function as runtime
+// API v2 only when it has a default export and no named `handler`, and v2 is
+// what lets it consume the web `Response` this pipeline returns. A named
+// `handler` would downgrade it to v1, where Netlify Dev's build step has to
+// emit a CommonJS shim — that shim repeatedly failed to resolve, producing
+// `ENOENT ... tasks-create.js` on every request. See the response-shape note in
+// utils/normalizeRequest.mjs.
 export const config = { path: '/api/tasks-create' };
-export default handler;
+export default withNetlifyRequest(rawHandler);

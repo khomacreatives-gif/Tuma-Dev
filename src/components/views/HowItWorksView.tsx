@@ -25,7 +25,7 @@ import {
 import { TumaLogo } from '../brand/TumaLogo';
 import { TaskCategory } from '../../types';
 import { SERVICE_CATEGORIES, BRAND } from '../../data/tumaData';
-import { TRAVEL_DISTANCE_OPTIONS, formatMWK } from '../../lib/utils';
+import { TRAVEL_DISTANCE_OPTIONS, formatMWK, MINIMUM_SERVICE_FEE_MWK } from '../../lib/utils';
 
 export interface HowItWorksViewProps {
   isOpen: boolean;
@@ -190,7 +190,7 @@ export function HowItWorksView({
                   </div>
 
                   <div className="pt-4 mt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                    <span className="text-slate-400">From {formatMWK(cat.basePriceMWK)}</span>
+                    <span className="text-slate-400">From {formatMWK(MINIMUM_SERVICE_FEE_MWK)}</span>
                     <button
                       onClick={() => {
                         onClose();

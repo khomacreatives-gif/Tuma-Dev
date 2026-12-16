@@ -64,7 +64,7 @@ function getPayChanguWebhookSecret() {
 
 async function callPayChanguStandardCheckout(intent, userData) {
   const secretKey = getPayChanguSecretKey();
-  const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL || 'https://api.tumamw.com/webhook';
+  const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL || 'https://tumamw.com/api/paychangu-callback';
   const returnUrl = process.env.PAYCHANGU_RETURN_URL || 'https://www.tumamw.com/customer?payment=returned';
 
   const payload = {
@@ -208,117 +208,10 @@ function getPayChanguSecretKey() {
 }
 
 exports.createPaySchanguPaymentIntent = onCall({ secrets: [payChanguSecretKey] }, async (request) => {
-  const uid = requireVerifiedEmailClaim(request, {
-    unauthenticatedMessage: 'Sign in before starting payment.',
-    unverifiedMessage: 'Please verify your email address before initiating payment.',
-  });
-
-  const taskId = typeof request.data?.taskId === 'string' ? request.data.taskId.trim() : '';
-  if (!taskId || taskId.length > 120) {
-    throw new HttpsError('invalid-argument', 'A valid task ID is required.');
-  }
-
-  const userRef = db.collection('users').doc(uid);
-  const taskRef = db.collection('tasks').doc(taskId);
-  const lockRef = db.collection('payment_locks').doc(taskId);
-
-  const intentResult = await db.runTransaction(async (transaction) => {
-    const [userSnap, taskSnap, lockSnap] = await Promise.all([
-      transaction.get(userRef),
-      transaction.get(taskRef),
-      transaction.get(lockRef),
-    ]);
-
-    if (!userSnap.exists || userSnap.get('role') !== 'customer' || userSnap.get('accountStatus') !== 'active') {
-      throw new HttpsError('permission-denied', 'An active customer account is required.');
-    }
-    if (!taskSnap.exists || taskSnap.get('customerId') !== uid) {
-      throw new HttpsError('not-found', 'Customer task not found.');
-    }
-
-    const task = taskSnap.data();
-    if (task.paymentStatus === 'verified') {
-      throw new HttpsError('failed-precondition', 'This task has already been paid.');
-    }
-    if (!['pending', 'failed'].includes(task.paymentStatus)) {
-      throw new HttpsError('failed-precondition', 'This task is not eligible for payment.');
-    }
-    if (task.status !== 'request_received') {
-      throw new HttpsError('failed-precondition', 'Payment can only be started for a newly submitted task.');
-    }
-    if (!['mobile_money', 'payment_link'].includes(task.paymentPreference)) {
-      throw new HttpsError('failed-precondition', 'This task is not set up for online payment.');
-    }
-
-    let fare;
-    try {
-      fare = calculateAuthoritativeServiceFare(task);
-    } catch (error) {
-      throw new HttpsError('failed-precondition', error.message);
-    }
-    if (!taskFareMatchesAuthoritativeFare(task, fare)) {
-      throw new HttpsError(
-        'failed-precondition',
-        'This task fare does not match TUMA pricing. No payment was started; please recreate the task or contact support.'
-      );
-    }
-
-    if (lockSnap.exists) {
-      const currentLock = lockSnap.data();
-      if (currentLock.status === 'verified') {
-        throw new HttpsError('failed-precondition', 'This task has already been paid.');
-      }
-      if (currentLock.status === 'pending' && typeof currentLock.txRef === 'string') {
-        const existingIntentRef = db.collection('payment_intents').doc(currentLock.txRef);
-        const existingIntentSnap = await transaction.get(existingIntentRef);
-        if (existingIntentSnap.exists && existingIntentSnap.get('status') === 'pending') {
-          transaction.update(existingIntentRef, {
-            status: 'superseded',
-            updatedAt: FieldValue.serverTimestamp(),
-          });
-        }
-      }
-    }
-
-    const txRef = `TUMA-${taskId}-${crypto.randomUUID()}`;
-    const intentRef = db.collection('payment_intents').doc(txRef);
-    const intent = {
-      txRef,
-      taskId,
-      taskReference: task.referenceCode,
-      customerUid: uid,
-      amountMWK: fare.serviceFeeTotalMWK,
-      currency: 'MWK',
-      status: 'pending',
-      pricing: fare,
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-
-    transaction.create(intentRef, intent);
-    transaction.set(lockRef, {
-      txRef,
-      status: 'pending',
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-
-    return {
-      txRef,
-      amountMWK: fare.serviceFeeTotalMWK,
-      taskId,
-      taskReference: task.referenceCode,
-      userData: userSnap.data(),
-    };
-  });
-
-  const checkoutUrl = await callPayChanguStandardCheckout(intentResult, intentResult.userData);
-  return {
-    txRef: intentResult.txRef,
-    checkoutUrl,
-    amountMWK: intentResult.amountMWK,
-    taskId: intentResult.taskId,
-    taskReference: intentResult.taskReference,
-  };
+  throw new HttpsError(
+    'failed-precondition',
+    'LEGACY_PAYMENT_INITIALIZATION_RETIRED: use POST /api/paychangu-init for authoritative payment initialization.'
+  );
 });
 
 exports.listPublicRunnerProfiles = onCall(async (request) => {
@@ -724,125 +617,10 @@ exports.paychanguWebhook = onRequest({ secrets: [payChanguSecretKey, payChanguWe
 });
 
 exports.verifyHandoverPin = onCall(async (request) => {
-  const uid = requireVerifiedEmailClaim(request, {
-    unauthenticatedMessage: 'Sign in as the assigned runner to verify handover.',
-    unverifiedMessage: 'Verify your runner email address before verifying handover.',
-  });
-
-  const taskId = typeof request.data?.taskId === 'string' ? request.data.taskId.trim() : '';
-  const pin = typeof request.data?.pin === 'string' ? request.data.pin.trim() : '';
-  if (!taskId || taskId.length > 120 || !PIN_PATTERN.test(pin)) {
-    throw new HttpsError('invalid-argument', 'A task reference and 4-digit PIN are required.');
-  }
-
-  const userRef = db.collection('users').doc(uid);
-  const taskRef = db.collection('tasks').doc(taskId);
-  const secretRef = taskRef.collection('secrets').doc('handover');
-
-  return db.runTransaction(async (transaction) => {
-    const [userSnap, taskSnap, secretSnap] = await Promise.all([
-      transaction.get(userRef),
-      transaction.get(taskRef),
-      transaction.get(secretRef),
-    ]);
-
-    if (
-      !userSnap.exists ||
-      userSnap.get('role') !== 'runner' ||
-      userSnap.get('accountStatus') !== 'active' ||
-      userSnap.get('contactVerificationStatus') !== 'verified' ||
-      userSnap.get('identityVerificationStatus') !== 'approved' ||
-      userSnap.get('operationalApprovalStatus') !== 'approved'
-    ) {
-      throw new HttpsError('permission-denied', 'A fully approved Runner account is required.');
-    }
-    if (!taskSnap.exists) throw new HttpsError('not-found', 'Task not found.');
-
-    const task = taskSnap.data();
-    if (task.assignedRunnerId !== uid) {
-      throw new HttpsError('permission-denied', 'Only the assigned runner can verify this handover.');
-    }
-    if (task.status !== 'ready_for_handover') {
-      throw new HttpsError('failed-precondition', 'This task is not ready for handover verification.');
-    }
-    if (task.handoverStatus === 'needs_ops_review' || Number(task.failedPinAttempts || 0) >= 3) {
-      return { success: false, locked: true, error: 'Too many incorrect PIN attempts. Errand is locked for Operations review.' };
-    }
-    if (Object.prototype.hasOwnProperty.call(task, 'securityPinHash')) {
-      throw new HttpsError('failed-precondition', 'This task needs secure PIN migration before server verification.');
-    }
-    if (!secretSnap.exists) throw new HttpsError('failed-precondition', 'Handover verification is not configured for this task.');
-
-    const storedHash = secretSnap.get('securityPinHash');
-    if (typeof storedHash !== 'string' || !/^[0-9a-f]{64}$/i.test(storedHash)) {
-      throw new HttpsError('failed-precondition', 'Handover verification is not configured for this task.');
-    }
-
-    const candidateHash = crypto.createHash('sha256').update(pin, 'utf8').digest();
-    const expectedHash = Buffer.from(storedHash, 'hex');
-    const now = new Date();
-    const eventTime = now.toISOString();
-    const priorEvents = Array.isArray(task.handoverEvents) ? task.handoverEvents : [];
-
-    if (expectedHash.length === candidateHash.length && crypto.timingSafeEqual(candidateHash, expectedHash)) {
-      const timeline = (Array.isArray(task.timeline) ? task.timeline : []).map((item) => {
-        if (item.stage === 'ready_for_handover') return { ...item, completed: true, current: false };
-        if (item.stage === 'completed') return { ...item, completed: true, current: true, time: 'Just now' };
-        return item;
-      });
-      const runnerEarningsMWK = Number(task.fareBreakdown?.runnerEstimatedEarningsMWK || Math.round((task.estimatedFareMWK || 5000) * 0.70));
-      const payoutRef = db.collection('users').doc(uid).collection('payouts').doc();
-
-      transaction.update(taskRef, {
-        status: 'completed',
-        statusLabel: 'Completed',
-        handoverStatus: 'handover_confirmed',
-        paymentStatus: 'released',
-        handoverEvents: [...priorEvents, {
-          time: eventTime,
-          label: 'Handover PIN verified & Payout unlocked',
-          actor: 'Runner',
-          detail: 'Recipient provided valid 4-digit PIN. Escrow funds released.',
-        }],
-        timeline,
-        completedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-
-      transaction.set(payoutRef, {
-        runnerId: uid,
-        taskId,
-        amountMWK: runnerEarningsMWK,
-        status: 'approved',
-        referenceCode: task.referenceCode || taskId,
-        createdAt: FieldValue.serverTimestamp(),
-        notes: `Automatic payout release upon successful PIN handover for task ${task.referenceCode || taskId}`,
-      });
-
-      return { success: true, locked: false };
-    }
-
-    const attempts = Number(task.failedPinAttempts || 0) + 1;
-    const locked = attempts >= 3;
-    transaction.update(taskRef, {
-      failedPinAttempts: attempts,
-      ...(locked ? { handoverStatus: 'needs_ops_review', statusLabel: 'Handover locked - Ops review' } : {}),
-      handoverEvents: [...priorEvents, {
-        time: eventTime,
-        label: locked ? 'Handover locked - Max PIN attempts exceeded' : 'Incorrect PIN entered',
-        actor: 'Runner',
-        detail: 'Incorrect PIN entered (Attempt ' + attempts + ' of 3).',
-      }],
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    return {
-      success: false,
-      locked,
-      error: locked
-        ? 'Incorrect PIN. Maximum 3 attempts reached. Errand locked for Ops review.'
-        : 'Incorrect PIN. Attempt ' + attempts + ' of 3.',
-    };
-  });
+  throw new HttpsError(
+    'failed-precondition',
+    'LEGACY_HANDOVER_CALLABLE_RETIRED: use POST /api/tasks-handover-verify for authoritative handover verification.'
+  );
 });
 
 exports.submitRunnerApplication = onCall(async (request) => {
@@ -1637,7 +1415,13 @@ exports.applyLegacyReconciliation = onCall(async (request) => {
 });
 
 exports.claimSupportTicket = onCall(async (request) => {
-  const actorUid = await requireOperationsAdmin(request);
+  // Not requireOperationsAdmin(): financial_admin may claim financial tickets
+  // (role/category checks below enforce scoping) but is not a general ops
+  // admin. The profile/active/role validation immediately below is the gate.
+  const actorUid = request.auth?.uid;
+  if (!actorUid) {
+    throw new HttpsError('unauthenticated', 'Sign in with a TUMA Operations account.');
+  }
   const ticketId = request.data?.ticketId;
   if (!ticketId || typeof ticketId !== 'string') {
     throw new HttpsError('invalid-argument', 'A valid ticket ID is required.');

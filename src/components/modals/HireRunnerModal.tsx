@@ -49,10 +49,14 @@ export function HireRunnerModal({
     savedDraft,
     draftMessage,
     setDraftMessage,
+    unresolvedSubmission,
+    isSubmissionLocked,
+    isSubmitting,
     validationError,
     handleResetAndClose,
     handleLoadDraft,
     handleDiscardDraft,
+    handleRetryUnresolvedSubmission,
   } = wizard;
 
   if (!isOpen) return null;
@@ -127,8 +131,36 @@ export function HireRunnerModal({
         {/* Modal Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
 
+          {/* Unresolved Submission Lock Banner (DEF-01) */}
+          {unresolvedSubmission && step < 4 && (
+            <div
+              role="alert"
+              className="p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl text-xs space-y-3 animate-in fade-in"
+            >
+              <div className="flex items-start space-x-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold text-amber-950">Unresolved Errand Submission</p>
+                  <p className="leading-relaxed text-amber-900">
+                    Your previous request may already have been received. Retry the original submission before making changes or starting another request. This helps prevent duplicate errands.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={handleRetryUnresolvedSubmission}
+                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:bg-slate-400 text-white font-bold text-xs transition-all cursor-pointer"
+                >
+                  {isSubmitting ? 'Retrying Original Submission...' : 'Retry Original Submission'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Draft Notification Banner */}
-          {savedDraft && step < 4 && (
+          {savedDraft && !isSubmissionLocked && step < 4 && (
             <div className="p-3 bg-slate-900 text-white rounded-2xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border border-slate-800 shadow-xs animate-in fade-in">
               <div className="flex items-center space-x-2">
                 <Save className="w-4 h-4 text-emerald-400 shrink-0" />

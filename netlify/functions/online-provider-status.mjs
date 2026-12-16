@@ -3,14 +3,9 @@
  * Enforces active Operations/Admin/Super-Admin authorization server-side and atomically updates
  * online_provider_applications, online_provider_profiles, and online_service_listings via Admin SDK.
  */
-import { FieldPath, FieldValue } from 'firebase-admin/firestore';
+
 import onlineCatalogue from '../../functions/online-catalogue.js';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
+import { FieldPath, FieldValue, ServerAuthError, getAdminDb, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 
 const {
   ALLOWED_OPS_ROLES,
@@ -121,4 +116,4 @@ export function createOnlineProviderStatusHandler({
 
 export const defaultHandler = createOnlineProviderStatusHandler();
 export const config = { path: '/api/online-provider-status' };
-export default defaultHandler;
+export default withNetlifyRequest(defaultHandler);

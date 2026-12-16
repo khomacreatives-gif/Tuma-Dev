@@ -96,7 +96,7 @@ export async function sendAskTumaMessage(params: {
   history: AskTumaChatMessage[];
   userRole: AskTumaRole;
   fetchFn?: typeof fetch;
-}): Promise<{ reply: string; sources?: AskTumaSource[]; model?: string }> {
+}): Promise<{ reply: string; sources?: AskTumaSource[]; model?: string; degraded?: boolean }> {
   const cleanMessage = typeof params.message === 'string' ? params.message.trim() : '';
   if (!cleanMessage) {
     throw new AskTumaServiceError('Please enter a question before sending.', 400, 'invalid-argument');
@@ -142,7 +142,7 @@ export async function sendAskTumaMessage(params: {
     );
   }
 
-  let data: { success?: boolean; reply?: string; sources?: AskTumaSource[]; model?: string; error?: string; message?: string };
+  let data: { success?: boolean; reply?: string; sources?: AskTumaSource[]; model?: string; error?: string; message?: string; degraded?: boolean; reason?: string };
   try {
     data = await response.json();
   } catch {
@@ -153,7 +153,20 @@ export async function sendAskTumaMessage(params: {
     );
   }
 
-  if (!response.ok || !data?.success || typeof data.reply !== 'string' || !data.reply.trim()) {
+  const hasReply = typeof data?.reply === 'string' && Boolean(data.reply.trim());
+
+  // A degraded response is a real, usable answer (labelled FAQ fallback) that the
+  // server flags so the UI can show it is running without the model.
+  if (data?.degraded === true && data?.success === true && hasReply) {
+    return {
+      reply: (data.reply as string).trim(),
+      sources: [],
+      model: typeof data.model === 'string' ? data.model : undefined,
+      degraded: true,
+    };
+  }
+
+  if (!response.ok || !data?.success || !hasReply) {
     throw new AskTumaServiceError(
       data?.message || 'Ask Tuma could not answer right now. Please try again or escalate to TUMA Operations.',
       response.status || 502,
@@ -162,9 +175,10 @@ export async function sendAskTumaMessage(params: {
   }
 
   return {
-    reply: data.reply.trim(),
+    reply: (data.reply as string).trim(),
     sources: Array.isArray(data.sources) ? data.sources : undefined,
     model: typeof data.model === 'string' ? data.model : undefined,
+    degraded: false,
   };
 }
 

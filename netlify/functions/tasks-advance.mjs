@@ -1,10 +1,5 @@
-import { FieldValue } from 'firebase-admin/firestore';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
+
+import { FieldValue, ServerAuthError, getAdminDb, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 import {
   isEligibleServerRunner,
   isValidTaskTransition,
@@ -198,4 +193,6 @@ export function createTaskAdvanceHandler({
   };
 }
 
-export default createTaskAdvanceHandler();
+const rawHandler = createTaskAdvanceHandler();
+export const config = { path: '/api/tasks-advance' };
+export default withNetlifyRequest(rawHandler);

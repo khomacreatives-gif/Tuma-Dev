@@ -284,6 +284,92 @@ describe('TUMA Runner & Operations Task Authorization Rules', () => {
       );
     });
 
+    it('assigned Runner can still perform each permitted operational progress transition', async () => {
+      await seedTask({
+        assignedRunnerId: runner1Id,
+        status: 'runner_assigned',
+      });
+      const runnerDb = testEnv.authenticatedContext(runner1Id, { email_verified: true }).firestore();
+      const taskRef = runnerDb.collection('tasks').doc(taskId);
+
+      await assertSucceeds(taskRef.update({ status: 'heading_to_pickup' }));
+      await assertSucceeds(taskRef.update({ status: 'in_progress' }));
+      await assertSucceeds(taskRef.update({ status: 'ready_for_handover' }));
+    });
+
+    it('Runner cannot complete directly or forge any server-only handover confirmation fields', async () => {
+      await seedTask({
+        assignedRunnerId: runner1Id,
+        status: 'ready_for_handover',
+        handoverStatus: 'awaiting_runner_pin',
+        failedPinAttempts: 0,
+      });
+      const runnerDb = testEnv.authenticatedContext(runner1Id, { email_verified: true }).firestore();
+      const taskRef = runnerDb.collection('tasks').doc(taskId);
+
+      await assertFails(taskRef.update({ status: 'completed' }));
+      await assertFails(taskRef.update({ handoverStatus: 'handover_confirmed' }));
+      await assertFails(taskRef.update({ securityPinHash: 'forged-pin-hash' }));
+      await assertFails(taskRef.update({ completedAt: '2026-11-22T12:00:00Z' }));
+      await assertFails(taskRef.update({ handoverEvents: [{ label: 'PIN verified' }] }));
+      await assertFails(taskRef.update({ failedPinAttempts: 1 }));
+
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        const task = await context.firestore().collection('tasks').doc(taskId).get();
+        expect(task.data()?.status).toBe('ready_for_handover');
+        expect(task.data()?.handoverStatus).toBe('awaiting_runner_pin');
+      });
+    });
+
+    it('customer and unauthenticated clients cannot mark a task completed', async () => {
+      await seedTask({
+        assignedRunnerId: runner1Id,
+        status: 'ready_for_handover',
+      });
+      const customerDb = testEnv.authenticatedContext(customerId, { email_verified: true }).firestore();
+      const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+      await assertFails(customerDb.collection('tasks').doc(taskId).update({ status: 'completed' }));
+      await assertFails(unauthDb.collection('tasks').doc(taskId).update({ status: 'completed' }));
+    });
+
+    it('customer acknowledgment remains available but cannot forge PIN-confirmed handover status', async () => {
+      await seedTask({
+        assignedRunnerId: runner1Id,
+        status: 'ready_for_handover',
+        handoverStatus: 'awaiting_customer_review',
+      });
+      const customerDb = testEnv.authenticatedContext(customerId, { email_verified: true }).firestore();
+      const taskRef = customerDb.collection('tasks').doc(taskId);
+
+      await assertSucceeds(taskRef.update({
+        handoverCustomerConfirmed: true,
+        handoverStatus: 'customer_confirmed',
+      }));
+      await assertFails(taskRef.update({ handoverStatus: 'handover_confirmed' }));
+      await assertFails(taskRef.update({
+        handoverCustomerConfirmed: true,
+        handoverStatus: 'handover_confirmed',
+      }));
+    });
+
+    it('customers, assigned runners, and eligible same-city runners retain task read access', async () => {
+      await seedTask({
+        assignedRunnerId: runner1Id,
+        status: 'runner_assigned',
+      });
+      const customerDb = testEnv.authenticatedContext(customerId, { email_verified: true }).firestore();
+      const assignedRunnerDb = testEnv.authenticatedContext(runner1Id, { email_verified: true }).firestore();
+      const opsDb = testEnv.authenticatedContext(opsAdminId, { email_verified: true }).firestore();
+
+      await assertSucceeds(customerDb.collection('tasks').doc(taskId).get());
+      await assertSucceeds(assignedRunnerDb.collection('tasks').doc(taskId).get());
+      await assertSucceeds(opsDb.collection('tasks').doc(taskId).get());
+
+      await seedTask({ status: 'request_received', assignedRunnerId: null });
+      await assertSucceeds(assignedRunnerDb.collection('tasks').doc(taskId).get());
+    });
+
     it('Runner cannot modify another Runner assigned task', async () => {
       await seedTask({
         assignedRunnerId: runner1Id,

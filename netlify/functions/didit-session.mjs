@@ -3,8 +3,7 @@
  * Authenticates runner, verifies application status and consent, calls Didit API,
  * and initializes runner verification state in Firestore.
  */
-import { ServerAuthError, verifyFirebaseToken, getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldValue, ServerAuthError, getAdminDb, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 
 const DIDIT_WORKFLOW_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -148,4 +147,4 @@ export async function defaultHandler(req, context) {
 }
 
 export const config = { path: '/api/didit-session' };
-export default defaultHandler;
+export default withNetlifyRequest(defaultHandler);

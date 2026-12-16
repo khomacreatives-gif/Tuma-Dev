@@ -4,80 +4,26 @@
  * creates intent/lock records, and initiates PayChangu Standard Checkout.
  */
 import crypto from 'node:crypto';
-import { ServerAuthError, verifyFirebaseToken, getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
+import { ServerAuthError, verifyFirebaseToken, getAdminDbAdminSDK, jsonResponse, withNetlifyRequest } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
 import pilotAvailability from '../../functions/pilot-availability.js';
+import paymentPricing from '../../functions/payment-pricing.js';
 
 const {
   evaluatePilotAvailability,
   parseStrictPilotConfiguration,
 } = pilotAvailability;
 
-const LILONGWE_ZONE_TARIFFS = {
-  'Area 22_Lilongwe Town': { 'public_transport': 2000, 'boda_boda': 5000 },
-  'Area 25_Lilongwe Town': { 'public_transport': 5000, 'boda_boda': 15000 },
-};
-const DISTANCE_FEES_MWK = { same_area: 1500, short_trip: 2500, medium_trip: 4000, longer_trip: 6500, not_sure: 2500 };
-const URGENCY_FEES_MWK = { standard: 0, scheduled: 0, same_day: 1000, express: 2500 };
-const TASK_CATEGORIES = new Set([
-  'grocery_market', 'pickup_delivery', 'pharmacy_medical', 'document_courier',
-  'queue_standing', 'personal_errand', 'custom_task', 'hardware_supplies', 'custom_errand'
-]);
+// Shared authoritative engine (functions/payment-pricing.js) — previously
+// this file carried a hardcoded copy of the fare tables that had to be kept
+// in sync by hand (and could not reproduce handling surcharges).
+const { calculateAuthoritativeServiceFare, taskFareMatchesAuthoritativeFare } = paymentPricing;
 
 const RUNNER_PROMOTION_PLANS = {
   daily: { label: '1 Day Boost', amountMWK: 1500, durationDays: 1 },
   weekly: { label: '7 Days Weekly', amountMWK: 7500, durationDays: 7 },
   monthly: { label: '30 Days Monthly Pro', amountMWK: 25000, durationDays: 30 },
 };
-
-function calculateAuthoritativeServiceFare(task) {
-  if (!task || !TASK_CATEGORIES.has(task.category)) {
-    throw new Error('Unsupported task category for authoritative pricing.');
-  }
-  let transportFee = 0;
-  const origin = task.pickup?.area;
-  const destination = task.destination?.area;
-  const transportMode = task.transportMode || 'public_transport';
-  const key = `${origin || ''}_${destination || ''}`;
-  const tariff = LILONGWE_ZONE_TARIFFS[key];
-  if (tariff) {
-    transportFee = tariff[transportMode] !== undefined ? tariff[transportMode] : tariff['public_transport'];
-  } else {
-    transportFee = DISTANCE_FEES_MWK[task.travelDistanceRange] !== undefined ? DISTANCE_FEES_MWK[task.travelDistanceRange] : 2500;
-  }
-  const urgencyFee = URGENCY_FEES_MWK[task.urgency] !== undefined ? URGENCY_FEES_MWK[task.urgency] : 0;
-  const rawBase = task.baseServiceFee;
-  const parsedBase = rawBase === undefined || rawBase === null ? 5000 : Number(rawBase);
-  if (!Number.isSafeInteger(parsedBase) || parsedBase < 5000) {
-    throw new Error('Invalid base service fee on task.');
-  }
-  const baseServiceFee = parsedBase;
-  const commissionableRevenue = baseServiceFee + urgencyFee + transportFee;
-  const runnerEarnings = Math.round(commissionableRevenue * 0.80);
-  const tumaCommission = commissionableRevenue - runnerEarnings;
-  return {
-    baseServiceFeeMWK: baseServiceFee,
-    travelDistanceFeeMWK: transportFee,
-    urgencyFeeMWK: urgencyFee,
-    serviceFeeTotalMWK: commissionableRevenue,
-    runnerEarningsMWK: runnerEarnings,
-    tumaCommissionMWK: tumaCommission,
-  };
-}
-
-function taskFareMatchesAuthoritativeFare(task, fare) {
-  const breakdown = task?.fareBreakdown;
-  return Number.isSafeInteger(task?.estimatedFareMWK) &&
-    task.estimatedFareMWK === fare.serviceFeeTotalMWK &&
-    breakdown !== null &&
-    typeof breakdown === 'object' &&
-    breakdown.baseServiceFee === fare.baseServiceFeeMWK &&
-    breakdown.travelDistanceFee === fare.travelDistanceFeeMWK &&
-    breakdown.urgencyFee === fare.urgencyFeeMWK &&
-    Number(breakdown.complexityAdjustmentFee ?? 0) === 0 &&
-    breakdown.serviceFeeTotal === fare.serviceFeeTotalMWK &&
-    breakdown.runnerEstimatedEarningsMWK === fare.runnerEarningsMWK;
-}
 
 const ALLOWED_RETURN_ORIGINS = new Set([
   'https://tumamw.com',
@@ -175,11 +121,39 @@ async function callPayChanguCheckout(secretKey, payload, defaultFailureMessage) 
   };
 }
 
-export async function handler(req) {
-  if (!req || typeof req.method !== 'string' || typeof req.text !== 'function') {
-    return jsonResponse(400, { success: false, message: 'Invalid request.' });
+function resolveInitializationRequestId(req, body) {
+  const headerValue = typeof req?.headers?.get === 'function'
+    ? req.headers.get('Idempotency-Key')
+    : '';
+  const candidate = typeof body?.requestId === 'string'
+    ? body.requestId
+    : typeof headerValue === 'string'
+      ? headerValue
+      : '';
+  const trimmed = candidate.trim();
+  if (!trimmed) return crypto.randomUUID();
+  if (trimmed.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(trimmed)) {
+    throw new CheckoutHttpError(400, 'Invalid payment initialization request ID.');
   }
+  return trimmed;
+}
 
+function initializationRequestDocumentKey(customerUid, scope, requestId) {
+  return crypto.createHash('sha256')
+    .update(`${customerUid}:${scope}:${requestId}`, 'utf8')
+    .digest('hex');
+}
+
+/**
+ * The unwrapped handler.
+ *
+ * Named without being called `handler` on purpose: the default export below is
+ * the only entry point, which keeps this file a runtime API **v2** function so
+ * Netlify accepts the web `Response` it returns. Exporting a named `handler`
+ * would silently downgrade it to v1 and break every response. See the
+ * response-shape note in utils/normalizeRequest.mjs.
+ */
+export async function handlePaychanguInit(req) {
   if (req.method !== 'POST') {
     return jsonResponse(405, { success: false, message: 'Method Not Allowed' });
   }
@@ -213,7 +187,25 @@ export async function handler(req) {
   }
 
   const paymentType = body.paymentType === 'runner_promotion' ? 'runner_promotion' : 'task_service_fee';
-  const db = getAdminDb();
+  let db;
+  try {
+    db = await getAdminDbAdminSDK();
+  } catch (err) {
+    if (err instanceof ServerAuthError) {
+      return jsonResponse(err.statusCode, { success: false, error: err.code, message: err.message });
+    }
+    return jsonResponse(500, { success: false, message: 'Could not initialize payment transaction.' });
+  }
+
+  let requestId;
+  try {
+    requestId = resolveInitializationRequestId(req, body);
+  } catch (err) {
+    if (err instanceof CheckoutHttpError) {
+      return jsonResponse(err.statusCode, { success: false, message: err.message });
+    }
+    return jsonResponse(400, { success: false, message: 'Invalid payment initialization request ID.' });
+  }
 
   if (paymentType === 'runner_promotion') {
     let authUser;
@@ -242,10 +234,20 @@ export async function handler(req) {
     }
 
     const userRef = db.collection('users').doc(authUser.uid);
+    const promotionLockRef = db.collection('payment_locks').doc(
+      `runner_promotion:${authUser.uid}:${planKey}`
+    );
+    const promotionInitRef = db.collection('payment_init_requests').doc(
+      initializationRequestDocumentKey(authUser.uid, `runner_promotion:${planKey}`, requestId)
+    );
     let promoIntent;
     try {
       promoIntent = await db.runTransaction(async (transaction) => {
-        const userSnap = await transaction.get(userRef);
+        const [userSnap, initSnap, lockSnap] = await Promise.all([
+          transaction.get(userRef),
+          transaction.get(promotionInitRef),
+          transaction.get(promotionLockRef),
+        ]);
         if (!userSnap.exists) {
           throw new CheckoutHttpError(403, 'Runner profile not found.');
         }
@@ -264,6 +266,66 @@ export async function handler(req) {
           );
         }
 
+        if (initSnap.exists) {
+          const initData = initSnap.data();
+          if (initData.requestId === requestId &&
+              typeof initData.txRef === 'string') {
+            const existingRef = db.collection('payment_intents').doc(initData.txRef);
+            const existingSnap = await transaction.get(existingRef);
+            if (existingSnap.exists &&
+                existingSnap.get('status') === 'pending' &&
+                typeof existingSnap.get('checkoutUrl') === 'string' &&
+                lockSnap.exists &&
+                lockSnap.get('txRef') === initData.txRef &&
+                lockSnap.get('requestId') === requestId &&
+                lockSnap.get('status') === 'pending') {
+              return {
+                txRef: initData.txRef,
+                amountMWK: plan.amountMWK,
+                planKey,
+                planLabel: plan.label,
+                userData,
+                replayed: true,
+                checkoutUrl: existingSnap.get('checkoutUrl'),
+              };
+            }
+            if (initData.txRef !== lockSnap?.get?.('txRef') &&
+                typeof lockSnap?.get === 'function' &&
+                lockSnap.exists) {
+              throw new CheckoutHttpError(
+                409,
+                'This promotion payment request has been superseded.'
+              );
+            }
+            if (existingSnap.exists &&
+                existingSnap.get('status') === 'pending' &&
+                (!lockSnap.exists || lockSnap.get('txRef') !== initData.txRef)) {
+              throw new CheckoutHttpError(409, 'This promotion payment request was superseded.');
+            }
+          }
+        }
+
+        if (lockSnap.exists &&
+            lockSnap.get('status') === 'pending' &&
+            typeof lockSnap.get('txRef') === 'string') {
+          if (lockSnap.get('requestId') === requestId) {
+            throw new CheckoutHttpError(
+              409,
+              'Payment initialization is already in progress for this request.'
+            );
+          }
+          const currentRef = db.collection('payment_intents').doc(lockSnap.get('txRef'));
+          const currentSnap = await transaction.get(currentRef);
+          if (currentSnap.exists && currentSnap.get('status') === 'pending') {
+            transaction.update(currentRef, {
+              status: 'superseded',
+              supersededByRequestId: requestId,
+              superseded: true,
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+        }
+
         const txRef = `TUMA-PROMO-${authUser.uid}-${crypto.randomUUID()}`;
         const intentRef = db.collection('payment_intents').doc(txRef);
         transaction.create(intentRef, {
@@ -276,9 +338,29 @@ export async function handler(req) {
           amountMWK: plan.amountMWK,
           currency: 'MWK',
           status: 'pending',
+          requestId,
+          checkoutUrl: null,
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         });
+        transaction.set(promotionLockRef, {
+          txRef,
+          status: 'pending',
+          requestId,
+          intentType: 'runner_promotion',
+          runnerUid: authUser.uid,
+          planKey,
+          authority: 'active',
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        transaction.set(promotionInitRef, {
+          txRef,
+          requestId,
+          runnerUid: authUser.uid,
+          planKey,
+          status: 'pending',
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
 
         return {
           txRef,
@@ -296,7 +378,7 @@ export async function handler(req) {
       return jsonResponse(500, { success: false, message: 'Could not initialize runner promotion payment.' });
     }
 
-    const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL?.trim() || 'https://tumamw.com/api/paychangu-webhook';
+    const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL?.trim() || 'https://tumamw.com/api/paychangu-callback';
     const returnUrl = resolveSafeReturnUrl(
       body.return_url,
       process.env.PAYCHANGU_RUNNER_RETURN_URL?.trim() || 'https://tumamw.com/runner?payment=returned'
@@ -321,15 +403,95 @@ export async function handler(req) {
       },
     };
 
+    if (promoIntent.replayed && typeof promoIntent.checkoutUrl === 'string') {
+      return jsonResponse(200, {
+        success: true,
+        replayed: true,
+        checkout_url: promoIntent.checkoutUrl,
+        tx_ref: promoIntent.txRef,
+        amountMWK: promoIntent.amountMWK,
+      });
+    }
+
     const checkoutResult = await callPayChanguCheckout(
       secretKey,
       payload,
       'PayChangu promotion checkout initialization failed.'
     );
     if (!checkoutResult.ok) {
+      try {
+        await db.runTransaction(async (transaction) => {
+          const intentRef = db.collection('payment_intents').doc(promoIntent.txRef);
+          const [intentSnap, lockSnap] = await Promise.all([
+            transaction.get(intentRef),
+            transaction.get(promotionLockRef),
+          ]);
+          if (intentSnap.exists &&
+              lockSnap.exists &&
+              lockSnap.get('txRef') === promoIntent.txRef &&
+              lockSnap.get('requestId') === requestId) {
+            transaction.update(intentRef, {
+              status: 'failed',
+              providerStatus: 'initialization_failed',
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            transaction.update(promotionLockRef, {
+              status: 'failed',
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+            transaction.set(promotionInitRef, {
+              status: 'failed',
+              txRef: promoIntent.txRef,
+              updatedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+          }
+        });
+      } catch {}
       return jsonResponse(checkoutResult.status, {
         success: false,
         message: checkoutResult.message,
+      });
+    }
+
+    try {
+      let ownerPreserved = false;
+      await db.runTransaction(async (transaction) => {
+        const intentRef = db.collection('payment_intents').doc(promoIntent.txRef);
+        const [intentSnap, lockSnap] = await Promise.all([
+          transaction.get(intentRef),
+          transaction.get(promotionLockRef),
+        ]);
+        if (intentSnap.exists &&
+            lockSnap.exists &&
+            lockSnap.get('txRef') === promoIntent.txRef &&
+            lockSnap.get('requestId') === requestId &&
+            intentSnap.get('status') === 'pending') {
+          ownerPreserved = true;
+          transaction.update(intentRef, {
+            checkoutUrl: checkoutResult.checkoutUrl,
+            providerStatus: 'initialized',
+            initializedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          transaction.set(promotionInitRef, {
+            status: 'initialized',
+            txRef: promoIntent.txRef,
+            checkoutUrl: checkoutResult.checkoutUrl,
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
+      });
+      if (!ownerPreserved) {
+        return jsonResponse(409, {
+          success: false,
+          error: 'PROMOTION_INITIALIZATION_SUPERSEDED',
+          message: 'This promotion initialization was superseded before provider setup completed.',
+        });
+      }
+    } catch {
+      return jsonResponse(500, {
+        success: false,
+        message: 'Could not persist promotion initialization result.',
       });
     }
 
@@ -373,14 +535,18 @@ export async function handler(req) {
   const userRef = db.collection('users').doc(authUser.uid);
   const taskRef = db.collection('tasks').doc(taskId);
   const lockRef = db.collection('payment_locks').doc(taskId);
+  const initRef = db.collection('payment_init_requests').doc(
+    initializationRequestDocumentKey(authUser.uid, `task:${taskId}`, requestId)
+  );
 
   let intentResult;
   try {
     intentResult = await db.runTransaction(async (transaction) => {
-      const [userSnap, taskSnap, lockSnap] = await Promise.all([
+      const [userSnap, taskSnap, lockSnap, initSnap] = await Promise.all([
         transaction.get(userRef),
         transaction.get(taskRef),
         transaction.get(lockRef),
+        transaction.get(initRef),
       ]);
 
       if (!userSnap.exists || userSnap.get('role') !== 'customer' || userSnap.get('accountStatus') !== 'active') {
@@ -446,12 +612,77 @@ export async function handler(req) {
         throw new CheckoutHttpError(400, 'Task fare does not match authoritative TUMA pricing.');
       }
 
+      let reuseTxRef = null;
+      if (initSnap.exists) {
+        const initData = initSnap.data();
+        if (initData.customerUid === authUser.uid &&
+            initData.taskId === taskId &&
+            initData.requestId === requestId &&
+            typeof initData.txRef === 'string') {
+          const replayIntentRef = db.collection('payment_intents').doc(initData.txRef);
+          const replayIntentSnap = await transaction.get(replayIntentRef);
+          if (replayIntentSnap.exists &&
+              replayIntentSnap.get('status') === 'pending' &&
+              typeof replayIntentSnap.get('checkoutUrl') === 'string' &&
+              lockSnap.exists &&
+              lockSnap.get('txRef') === initData.txRef &&
+              lockSnap.get('requestId') === requestId &&
+              lockSnap.get('status') === 'pending') {
+            return {
+              txRef: initData.txRef,
+              amountMWK: fare.serviceFeeTotalMWK,
+              taskId,
+              taskReference: task.referenceCode,
+              userData: userSnap.data(),
+              replayed: true,
+              checkoutUrl: replayIntentSnap.get('checkoutUrl'),
+            };
+          }
+          if (replayIntentSnap.exists &&
+              replayIntentSnap.get('status') === 'failed') {
+            reuseTxRef = initData.txRef;
+          }
+        }
+      }
+
       if (lockSnap.exists) {
         const currentLock = lockSnap.data();
         if (currentLock.status === 'verified') {
           throw new CheckoutHttpError(400, 'This task has already been paid.');
         }
         if (currentLock.status === 'pending' && typeof currentLock.txRef === 'string') {
+          if (initSnap.exists) {
+            const staleInitData = initSnap.data();
+            if (staleInitData.requestId === requestId &&
+                staleInitData.txRef !== currentLock.txRef) {
+              throw new CheckoutHttpError(
+                409,
+                'This payment request has been superseded by a newer payment attempt.'
+              );
+            }
+          }
+          if (currentLock.requestId === requestId) {
+            const replayIntentRef = db.collection('payment_intents').doc(currentLock.txRef);
+            const replayIntentSnap = await transaction.get(replayIntentRef);
+            if (replayIntentSnap.exists &&
+                replayIntentSnap.get('status') === 'pending') {
+              if (typeof replayIntentSnap.get('checkoutUrl') === 'string') {
+                return {
+                  txRef: currentLock.txRef,
+                  amountMWK: fare.serviceFeeTotalMWK,
+                  taskId,
+                  taskReference: task.referenceCode,
+                  userData: userSnap.data(),
+                  replayed: true,
+                  checkoutUrl: replayIntentSnap.get('checkoutUrl'),
+                };
+              }
+              throw new CheckoutHttpError(
+                409,
+                'Payment initialization is already in progress for this request.'
+              );
+            }
+          }
           const existingIntentRef = db.collection('payment_intents').doc(currentLock.txRef);
           const existingIntentSnap = await transaction.get(existingIntentRef);
           if (existingIntentSnap.exists && existingIntentSnap.get('status') === 'pending') {
@@ -463,7 +694,7 @@ export async function handler(req) {
         }
       }
 
-      const txRef = `TUMA-${taskId}-${crypto.randomUUID()}`;
+      const txRef = reuseTxRef || `TUMA-${taskId}-${crypto.randomUUID()}`;
       const intentRef = db.collection('payment_intents').doc(txRef);
       const intent = {
         txRef,
@@ -474,17 +705,34 @@ export async function handler(req) {
         amountMWK: fare.serviceFeeTotalMWK,
         currency: 'MWK',
         status: 'pending',
+        requestId,
+        checkoutUrl: null,
         pricing: fare,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       };
 
-      transaction.create(intentRef, intent);
+      if (reuseTxRef) {
+        transaction.set(intentRef, intent, { merge: true });
+      } else {
+        transaction.create(intentRef, intent);
+      }
       transaction.set(lockRef, {
         txRef,
         status: 'pending',
+        requestId,
+        authority: 'active',
+        ownerKind: 'task_payment',
         updatedAt: FieldValue.serverTimestamp(),
       });
+      transaction.set(initRef, {
+        txRef,
+        requestId,
+        customerUid: authUser.uid,
+        taskId,
+        status: 'pending',
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
 
       return {
         txRef,
@@ -502,7 +750,7 @@ export async function handler(req) {
     return jsonResponse(500, { success: false, message: 'Could not initialize task payment.' });
   }
 
-  const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL?.trim() || 'https://tumamw.com/api/paychangu-webhook';
+  const callbackUrl = process.env.PAYCHANGU_CALLBACK_URL?.trim() || 'https://tumamw.com/api/paychangu-callback';
   const returnUrl = resolveSafeReturnUrl(
     body.return_url,
     process.env.PAYCHANGU_RETURN_URL?.trim() || 'https://tumamw.com/customer?payment=returned'
@@ -527,15 +775,105 @@ export async function handler(req) {
     },
   };
 
+  if (intentResult.replayed && typeof intentResult.checkoutUrl === 'string') {
+    return jsonResponse(200, {
+      success: true,
+      replayed: true,
+      checkout_url: intentResult.checkoutUrl,
+      tx_ref: intentResult.txRef,
+      amountMWK: intentResult.amountMWK,
+    });
+  }
+
   const checkoutResult = await callPayChanguCheckout(
     secretKey,
     payload,
     'PayChangu payment creation failed.'
   );
   if (!checkoutResult.ok) {
+    try {
+      await db.runTransaction(async (transaction) => {
+        const intentRef = db.collection('payment_intents').doc(intentResult.txRef);
+        const lockRef = db.collection('payment_locks').doc(taskId);
+        const initRef = db.collection('payment_init_requests').doc(
+          initializationRequestDocumentKey(authUser.uid, `task:${taskId}`, requestId)
+        );
+        const [intentSnap, lockSnap] = await Promise.all([
+          transaction.get(intentRef),
+          transaction.get(lockRef),
+        ]);
+        if (lockSnap.exists &&
+            lockSnap.get('txRef') === intentResult.txRef &&
+            lockSnap.get('requestId') === requestId) {
+          if (intentSnap.exists) {
+            transaction.update(intentRef, {
+              status: 'failed',
+              providerStatus: 'initialization_failed',
+              updatedAt: FieldValue.serverTimestamp(),
+            });
+          }
+          transaction.update(lockRef, {
+            status: 'failed',
+            requestId,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          transaction.set(initRef, {
+            status: 'failed',
+            txRef: intentResult.txRef,
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
+      });
+    } catch {}
     return jsonResponse(checkoutResult.status, {
       success: false,
       message: checkoutResult.message,
+    });
+  }
+
+  try {
+    let ownerPreserved = false;
+    await db.runTransaction(async (transaction) => {
+      const intentRef = db.collection('payment_intents').doc(intentResult.txRef);
+      const lockRef = db.collection('payment_locks').doc(taskId);
+      const initRef = db.collection('payment_init_requests').doc(
+        initializationRequestDocumentKey(authUser.uid, `task:${taskId}`, requestId)
+      );
+      const [intentSnap, lockSnap] = await Promise.all([
+        transaction.get(intentRef),
+        transaction.get(lockRef),
+      ]);
+      if (intentSnap.exists &&
+          lockSnap.exists &&
+          lockSnap.get('txRef') === intentResult.txRef &&
+          lockSnap.get('requestId') === requestId &&
+          intentSnap.get('status') === 'pending') {
+        ownerPreserved = true;
+        transaction.update(intentRef, {
+          checkoutUrl: checkoutResult.checkoutUrl,
+          providerStatus: 'initialized',
+          initializedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        transaction.set(initRef, {
+          status: 'initialized',
+          txRef: intentResult.txRef,
+          checkoutUrl: checkoutResult.checkoutUrl,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+      }
+    });
+    if (!ownerPreserved) {
+      return jsonResponse(409, {
+        success: false,
+        error: 'INITIALIZATION_SUPERSEDED',
+        message: 'This payment initialization was superseded before provider setup completed.',
+      });
+    }
+  } catch {
+    return jsonResponse(500, {
+      success: false,
+      message: 'Could not persist PayChangu initialization result.',
     });
   }
 
@@ -547,5 +885,11 @@ export async function handler(req) {
   });
 }
 
+// NOTE: this file deliberately does NOT export a named `handler`. Netlify
+// classifies a function as runtime API v2 only when it has a default export and
+// no named `handler`; v2 is what lets it consume a web `Response`, which is the
+// contract the test suite drives. Adding `export const handler` here would
+// silently downgrade it to v1 and break every response. See the response-shape
+// note in utils/normalizeRequest.mjs.
 export const config = { path: '/api/paychangu-init' };
-export default handler;
+export default withNetlifyRequest(handlePaychanguInit);

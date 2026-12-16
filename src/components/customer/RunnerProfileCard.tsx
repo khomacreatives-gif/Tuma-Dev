@@ -205,14 +205,16 @@ export function RunnerProfileCard({
             <span>Hire {firstName}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => onMessage && onMessage(profile)}
-            className="flex-1 min-h-[46px] rounded-2xl border-2 border-emerald-700 text-emerald-800 hover:bg-emerald-50 active:bg-emerald-100 font-extrabold text-sm py-2.5 px-4 flex items-center justify-center gap-2 cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-emerald-500"
-          >
-            <MessageSquare className="h-4 w-4 shrink-0 text-emerald-700" />
-            <span>Message</span>
-          </button>
+          {onMessage && (
+            <button
+              type="button"
+              onClick={() => onMessage(profile)}
+              className="flex-1 min-h-[46px] rounded-2xl border-2 border-emerald-700 text-emerald-800 hover:bg-emerald-50 active:bg-emerald-100 font-extrabold text-sm py-2.5 px-4 flex items-center justify-center gap-2 cursor-pointer transition-colors focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+              <MessageSquare className="h-4 w-4 shrink-0 text-emerald-700" />
+              <span>Message</span>
+            </button>
+          )}
         </div>
       </div>
     </article>

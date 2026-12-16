@@ -79,7 +79,7 @@ export function HowItWorksSection({
     {
       step: '04',
       title: 'Prompt weekly MWK payouts',
-      desc: 'Keep 88% of all task fares plus 100% of customer tips. Receive prompt payouts directly to your Airtel Money or TNM Mpamba account.',
+      desc: 'Keep 80% of all task fares plus 100% of customer tips. Receive prompt payouts directly to your Airtel Money or TNM Mpamba account.',
       icon: <Banknote className="w-5 h-5 text-emerald-600" />,
       badge: 'Airtel & Mpamba Payouts',
     },

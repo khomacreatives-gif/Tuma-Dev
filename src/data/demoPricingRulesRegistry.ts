@@ -2,8 +2,11 @@
  * TUMA Pricing Rules and Approval Centre Registry - Step 10B
  * Front-end simulation controls for the TUMA prototype.
  *
- * DEPRECATED: This registry contains legacy demo pricing rules (K3,000 base, 80/20 split)
- * that CONFLICT with the authoritative PricingEngine (K5,000 base, 70/30 split, 100/0 transport).
+ * DEPRECATED: This registry is a front-end simulation of the pricing rules.
+ * Its seed values are derived from the authoritative
+ * functions/pricing-config.js (K5,000 minimum base, 80/20 split); edits made
+ * in the simulation persist only to sessionStorage and never change the
+ * server-authoritative charge.
  *
  * Safety & UX requirement:
  * Pricing settings shown here are simulation controls for the TUMA prototype.
@@ -30,30 +33,44 @@ const STORAGE_ACTIVE_KEY = 'tuma_demo_pricing_active_v1';
 const STORAGE_DRAFT_KEY = 'tuma_demo_pricing_draft_v1';
 const STORAGE_HISTORY_KEY = 'tuma_demo_pricing_history_v1';
 
+/**
+ * These baselines seed the admin Pricing Rules simulator. They MUST mirror the
+ * real fare table in functions/pricing-config.js — the one the server charges
+ * from — otherwise an operator tunes the simulator against numbers that have no
+ * effect, and the screen contradicts what customers are actually billed.
+ *
+ * Derived, not typed in. Do not replace these with literals.
+ */
+import {
+  MINIMUM_SERVICE_FEE_MWK,
+  DISTANCE_FEES_MWK,
+  URGENCY_FEES_MWK,
+} from '../../functions/pricing-config.js';
+
 export const INITIAL_BASE_FEES_MWK: Record<string, number> = {
-  grocery_market: 3500,
-  pickup_delivery: 3000,
-  pharmacy_medical: 3200,
-  document_courier: 3000,
-  queue_standing: 4500,
-  personal_errand: 3000,
-  custom_errand: 3500,
-  custom_task: 3500,
-  hardware_supplies: 3500,
+  grocery_market: MINIMUM_SERVICE_FEE_MWK,
+  pickup_delivery: MINIMUM_SERVICE_FEE_MWK,
+  pharmacy_medical: MINIMUM_SERVICE_FEE_MWK,
+  document_courier: MINIMUM_SERVICE_FEE_MWK,
+  queue_standing: MINIMUM_SERVICE_FEE_MWK,
+  personal_errand: MINIMUM_SERVICE_FEE_MWK,
+  custom_errand: MINIMUM_SERVICE_FEE_MWK,
+  custom_task: MINIMUM_SERVICE_FEE_MWK,
+  hardware_supplies: MINIMUM_SERVICE_FEE_MWK,
 };
 
 export const INITIAL_DISTANCE_BANDS_MWK: Record<TravelDistanceRange, number> = {
-  same_area: 1200,   // Same area / nearby — up to 2 km
-  short_trip: 1800,  // Short trip — 3 to 5 km
-  medium_trip: 3000, // Medium trip — 6 to 10 km
-  longer_trip: 4800, // Longer trip — 11 to 20 km
-  not_sure: 2000,    // I am not sure (default ~4 km)
+  same_area: DISTANCE_FEES_MWK.same_area,   // up to 2 km
+  short_trip: DISTANCE_FEES_MWK.short_trip, // 3 to 5 km
+  medium_trip: DISTANCE_FEES_MWK.medium_trip, // 6 to 10 km
+  longer_trip: DISTANCE_FEES_MWK.longer_trip, // 11 to 20 km
+  not_sure: DISTANCE_FEES_MWK.not_sure,     // not sure (default)
 };
 
 export const INITIAL_URGENCY_FEES_MWK = {
-  standardMWK: 0,
-  sameDayMWK: 1000,
-  expressMWK: 2000,
+  standardMWK: URGENCY_FEES_MWK.standard,
+  sameDayMWK: URGENCY_FEES_MWK.same_day,
+  expressMWK: URGENCY_FEES_MWK.express,
 };
 
 export const INITIAL_COMPLEXITY_FEES_MWK = {
@@ -356,17 +373,19 @@ class PricingRulesRegistryClass {
   ): PricingScenarioResult {
     // 1. Base category fee
     const categoryKey = params.category;
-    const baseServiceFee = config.categories[categoryKey] ?? 3000;
+    const baseServiceFee = config.categories[categoryKey] ?? MINIMUM_SERVICE_FEE_MWK;
 
     // 2. Distance band fee
-    const travelDistanceFee = config.distanceBands[params.travelDistanceRange] ?? 1800;
+    const travelDistanceFee = config.distanceBands[params.travelDistanceRange]
+      ?? DISTANCE_FEES_MWK[params.travelDistanceRange]
+      ?? DISTANCE_FEES_MWK.not_sure;
 
     // 3. Urgency fee
     let urgencyFee = 0;
     if (params.urgency === 'express') {
-      urgencyFee = config.urgencyFees.expressMWK ?? 2000;
+      urgencyFee = config.urgencyFees.expressMWK ?? URGENCY_FEES_MWK.express;
     } else if (params.urgency === 'same_day') {
-      urgencyFee = config.urgencyFees.sameDayMWK ?? 1000;
+      urgencyFee = config.urgencyFees.sameDayMWK ?? URGENCY_FEES_MWK.same_day;
     }
 
     // 4. Complexity fee
@@ -427,10 +446,12 @@ class PricingRulesRegistryClass {
     const active = this.getActiveRules();
 
     // 1. Base Service Fee (from active rules or explicit prop)
-    const baseServiceFee = categoryBasePriceMWK || active.categories[category] || 3000;
+    const baseServiceFee = categoryBasePriceMWK || active.categories[category] || MINIMUM_SERVICE_FEE_MWK;
 
     // 2. Travel Distance Fee (from active rules)
-    const travelDistanceFee = active.distanceBands[travelDistance] ?? 1800;
+    const travelDistanceFee = active.distanceBands[travelDistance]
+      ?? DISTANCE_FEES_MWK[travelDistance]
+      ?? DISTANCE_FEES_MWK.not_sure;
 
     // 3. Urgency Fee
     let urgencyFee = 0;

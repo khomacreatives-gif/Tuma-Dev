@@ -4,6 +4,7 @@ import { PublicRunnerProfile } from '../../types';
 import { RunnerProfileService } from '../../services/runnerProfile.service';
 import { RunnerProfileCard } from './RunnerProfileCard';
 import { RunnerMessageModal } from '../modals/RunnerMessageModal';
+import { isDemoModeAllowed } from '../../lib/workspaceAccess';
 
 interface RunnerDirectoryProps {
   isProductionCustomer: boolean;
@@ -183,7 +184,7 @@ export function RunnerDirectory({
               key={profile.id}
               profile={profile}
               onHire={onOpenHireModal}
-              onMessage={(p) => setMessagingRunner(p)}
+              onMessage={isDemoModeAllowed() ? (p) => setMessagingRunner(p) : undefined}
             />
           ))}
         </div>

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi, afterEach } from 'vitest';
+import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
+import { generateKeyPairSync } from 'node:crypto';
 import {
   ServerAuthError,
   verifyFirebaseToken,
@@ -15,6 +16,16 @@ function makeRequest(token?: string, method = 'GET'): Request {
     method,
     headers,
   });
+}
+
+const SYNTHETIC_PRIVATE_KEY = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
+  type: 'pkcs8',
+  format: 'pem',
+}).toString();
+
+async function getAdminDbAdminSDK(): Promise<unknown> {
+  const serverAuthModule = await import('@netlify-functions/utils/serverAuth.mjs') as any;
+  return serverAuthModule.getAdminDbAdminSDK();
 }
 
 function makeDeps({
@@ -381,16 +392,26 @@ describe('Netlify serverAuth middleware (verifyFirebaseToken)', () => {
       expect(() => validateEmulatorIntegrationTestGuard()).not.toThrow();
     });
 
-    it('rejects when GCLOUD_PROJECT is missing or incorrect', () => {
+    it('rejects when explicit project ID is incorrect in integration test mode', () => {
       process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
       process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
       process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
 
+      // No explicit project ID - should pass (falls back to demo-tumaapp with valid emulators)
       delete process.env.GCLOUD_PROJECT;
-      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/GCLOUD_PROJECT/);
+      delete process.env.FIREBASE_PROJECT_ID;
+      delete process.env.GOOGLE_CLOUD_PROJECT;
+      delete process.env.GCP_PROJECT;
+      delete process.env.FIREBASE_CONFIG;
+      expect(() => validateEmulatorIntegrationTestGuard()).not.toThrow();
 
+      // Explicit production project should fail
       process.env.GCLOUD_PROJECT = 'production-project-123';
-      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/GCLOUD_PROJECT/);
+      expect(() => validateEmulatorIntegrationTestGuard()).toThrow(/project ID 'demo-tumaapp'/);
+
+      // Explicit demo-tumaapp should pass
+      process.env.GCLOUD_PROJECT = 'demo-tumaapp';
+      expect(() => validateEmulatorIntegrationTestGuard()).not.toThrow();
     });
 
     it('rejects when conflicting GOOGLE_CLOUD_PROJECT or GCP_PROJECT is present', () => {
@@ -455,3 +476,142 @@ describe('Netlify serverAuth middleware (verifyFirebaseToken)', () => {
   });
 });
 
+/**
+ * Admin SDK Credential Tests
+ */
+describe('Firebase Admin SDK Credential Authentication', () => {
+  const originalEnv = { ...process.env };
+
+  beforeEach(() => {
+    // Emulator-injected project vars (GCLOUD_PROJECT/FIREBASE_CONFIG) would
+    // otherwise conflict with each test's FIREBASE_PROJECT_ID fixture.
+    delete process.env.GCLOUD_PROJECT;
+    delete process.env.GOOGLE_CLOUD_PROJECT;
+    delete process.env.GCP_PROJECT;
+    delete process.env.FIREBASE_CONFIG;
+    delete process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE;
+    delete process.env.FIRESTORE_EMULATOR_HOST;
+    delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    vi.unstubAllEnvs();
+  });
+
+  async function expectAdminSdk(initializer: () => Promise<any>): Promise<{ didThrow: boolean; error: any }> {
+    try {
+      await initializer();
+      return { didThrow: false, error: null };
+    } catch (e: any) {
+      return { didThrow: true, error: e };
+    }
+  }
+
+  it('requires FIREBASE_SERVICE_ACCOUNT_JSON in deployed mode', async () => {
+    // Deployed mode: no emulator variables, no integration test mode
+    delete process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE;
+    delete process.env.GCLOUD_PROJECT;
+    delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+    delete process.env.FIRESTORE_EMULATOR_HOST;
+
+    // Missing service account should throw in deployed mode
+    const result = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(result.didThrow).toBe(true);
+    expect(result.error).toBeInstanceOf(ServerAuthError);
+  });
+
+  it('validates service-account JSON parsing through the public Admin SDK initializer', async () => {
+    // Set up a valid project ID
+    process.env.FIREBASE_PROJECT_ID = 'tumaapp-staging';
+
+    // Malformed JSON should be handled gracefully
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = 'not-valid-json';
+    const result = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(result.didThrow).toBe(true);
+    expect(result.error).toBeInstanceOf(ServerAuthError);
+    expect(result.error.message).toContain('FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON.');
+  });
+
+  it('validates required service-account fields through the public Admin SDK initializer', async () => {
+    process.env.FIREBASE_PROJECT_ID = 'tumaapp-staging';
+
+    // Missing project_id
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({ private_key: 'key', client_email: 'admin@test.com' });
+    const projectIdResult = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(projectIdResult.didThrow).toBe(true);
+    expect(projectIdResult.error.message).toContain('project_id');
+
+    // Missing private_key
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({ project_id: 'tumaapp-staging', client_email: 'admin@test.com' });
+    const privateKeyResult = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(privateKeyResult.didThrow).toBe(true);
+    expect(privateKeyResult.error.message).toContain('private_key');
+
+    // Missing client_email
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({ project_id: 'tumaapp-staging', private_key: 'key' });
+    const clientEmailResult = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(clientEmailResult.didThrow).toBe(true);
+    expect(clientEmailResult.error.message).toContain('client_email');
+  });
+
+  it('validates project_id match between credential and resolved project through the public initializer', async () => {
+    process.env.FIREBASE_PROJECT_ID = 'tumaapp-staging';
+
+    // Correct project match
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({ project_id: 'tumaapp-staging', private_key: SYNTHETIC_PRIVATE_KEY, client_email: 'admin@example.test' });
+    const validResult = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(validResult.error?.message || '').not.toContain('does not match the resolved project ID');
+
+    // Mismatched project
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({ project_id: 'tumaapp-prod', private_key: 'key', client_email: 'admin@test.com' });
+    const mismatchResult = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(mismatchResult.didThrow).toBe(true);
+    expect(mismatchResult.error.message).toContain('does not match');
+  });
+
+  it('emulator integration test mode allows init without service account', async () => {
+    process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
+    process.env.GCLOUD_PROJECT = 'demo-tumaapp';
+    process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+    process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+
+    // Should not throw - emulator mode allows init without service account
+    const result = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(result.didThrow).toBe(false);
+  });
+
+  it('emulator mode rejects incorrect emulator hosts', async () => {
+    process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE = 'true';
+    process.env.GCLOUD_PROJECT = 'demo-tumaapp';
+    process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+    process.env.FIRESTORE_EMULATOR_HOST = 'live.firestore.com';
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '{"project_id":"demo", "private_key": "key", "client_email": "admin@test.com"}';
+
+    const result = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(result.didThrow).toBe(true);
+    expect(result.error).toBeInstanceOf(ServerAuthError);
+  });
+
+  it('emulator mode rejects when integration test mode disabled', async () => {
+    // Ensure emulator mode is off
+    delete process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE;
+    process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8088';
+
+    // Missing service account in non-emulator mode should throw
+    process.env.FIREBASE_PROJECT_ID = 'tumaapp-staging';
+    const result = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(result.didThrow).toBe(true);
+    expect(result.error).toBeInstanceOf(ServerAuthError);
+  });
+
+  it('conflicting project configuration throws configuration error', async () => {
+    process.env.FIREBASE_PROJECT_ID = 'tumaapp-staging';
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({ project_id: 'other-project', private_key: 'key', client_email: 'admin@test.com' });
+
+    const result = await expectAdminSdk(getAdminDbAdminSDK);
+    expect(result.didThrow).toBe(true);
+    expect(result.error).toBeInstanceOf(ServerAuthError);
+  });
+});

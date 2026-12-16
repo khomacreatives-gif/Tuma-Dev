@@ -3,9 +3,10 @@
  * Read-only endpoint that queries active listings and authoritatively verifies each provider's
  * parent online_provider_profiles/{providerId} status === 'approved' via Firebase Admin SDK.
  */
-import { FieldPath } from 'firebase-admin/firestore';
+import { FieldPath, getAdminDb, withNetlifyRequest } from './utils/serverAuth.mjs';
+ FieldPath 
 import onlineCatalogue from '../../functions/online-catalogue.js';
-import { getAdminDb } from './utils/serverAuth.mjs';
+ getAdminDb 
 
 const { OnlineCatalogueError, listPublicOnlineListings } = onlineCatalogue;
 
@@ -197,4 +198,4 @@ export function createOnlineCatalogueHandler({
 
 export const defaultHandler = createOnlineCatalogueHandler();
 export const config = { path: '/api/online-catalogue' };
-export default defaultHandler;
+export default withNetlifyRequest(defaultHandler);

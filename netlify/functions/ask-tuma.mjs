@@ -1,16 +1,27 @@
+import { withNetlifyRequest } from './utils/serverAuth.mjs';
 /**
- * TUMA Netlify Serverless Function: Ask Tuma AI Assistant (/api/ask-tuma)
- * Server-side Gemini integration answering TUMA platform questions safely
- * without exposing API keys or accessing/fabricating private user records.
+ * TUMA Netlify Serverless Function: Ask Tuma Assistant (/api/ask-tuma)
+ *
+ * Fully self-contained: answers come from the built-in deterministic FAQ
+ * responder below (createFallbackReply), grounded in the same verified
+ * facts as buildTumaSystemInstruction. There is NO external model call —
+ * no Ollama, no hosted AI, no API keys, no env configuration. The endpoint
+ * works identically everywhere, offline included.
+ *
+ * (This endpoint previously called a local OpenAI-compatible model via
+ * TUMA_AI_BASE_URL and fell back to this same responder when unreachable.
+ * The model path was removed so Ask Tuma has zero runtime dependencies;
+ * responses are therefore reported with `degraded: false` — built-in
+ * operation is the designed mode, not a degradation.)
+ *
+ * Security: no user records are read and no live data is ever fabricated.
  */
 
-import { GoogleGenAI } from '@google/genai';
-import { jsonResponse } from './utils/serverAuth.mjs';
+import { jsonResponse } from './utils/http.mjs';
 
-export const GEMINI_MODEL = 'gemini-4-hydrogen';
+export const AI_MODEL_DEFAULT = 'tuma-built-in';
 export const MAX_MESSAGE_LENGTH = 1500;
 export const MAX_HISTORY_TURNS = 10;
-export const DEFAULT_TIMEOUT_MS = 15000;
 
 const ALLOWED_ROLES = new Set(['visitor', 'customer', 'runner', 'admin']);
 
@@ -20,43 +31,52 @@ export function normalizeAssistantRole(role) {
   return ALLOWED_ROLES.has(cleaned) ? cleaned : 'visitor';
 }
 
+/**
+ * Builds the Ask Tuma system prompt.
+ *
+ * Packed deliberately: the same facts as prose bullets cost ~3700 characters
+ * and pushed a CPU-only 3B model past the Lambda deadline. Terse, headed lines
+ * cut ~45% of the tokens with no loss of content, because small models read
+ * structured headings better than long bullet prose. Keep every fact — this is
+ * prompt compression, not prompt trimming.
+ *
+ * Tests assert the role sentence and specific MWK figures stay present.
+ */
 export function buildTumaSystemInstruction(userRole = 'visitor') {
   const safeRole = normalizeAssistantRole(userRole);
   return [
     'You are "Ask Tuma", the official virtual help assistant for TUMA (Malawi), operated by KHOMA Creatives.',
     `The current user role is "${safeRole}". Tailor explanations concisely to this role.`,
     '',
-    'Natural Language & Typo Tolerance:',
-    '- Understand normal human communication, informal Malawian English phrasing, abbreviations, and common misspellings (e.g., "runnner" or "runer" -> runner; "admn" or "admin" -> administrator/support; "verfy" or "verify" -> verification; "dint work" or "not going through" -> payment problem; "where is my order" or "my task" -> task tracking request; "send somthing" -> errand/delivery request).',
-    '- Never correct or embarrass the user about spelling; focus purely on understanding their intent and offering helpful, professional guidance.',
+    '## Language',
+    '- Handle informal Malawian English, abbreviations and typos by intent; never correct spelling.',
+    '- Common maps: "runnner"/"runer"=runner; "admn"=admin/support; "verfy"=verification; "dint work"/"not going through"=payment problem; "where is my order"/"my task"=task tracking; "send somthing"=errand/delivery.',
     '',
-    'Verified TUMA platform facts (never contradict or invent beyond these):',
-    '- Service regions: Lilongwe, Blantyre, Zomba, and Mzuzu in Malawi.',
-    '- Currency: All pricing and fees are strictly in Malawian Kwacha (MWK).',
-    '- Errand pricing & commission: Minimum base service fee is MWK 5,000, plus a distance/transport allowance (from MWK 1,500 same-area up to MWK 6,500 longer trip, or specific Lilongwe zone tariffs), optional urgency fees (MWK 1,000 same-day, MWK 2,500 express), and optional handling surcharges for heavy, fragile, or multi-stop errands. Runners receive 80% of commissionable service fees and TUMA receives 20%. Shopping/item budgets are separate from the service fee.',
-    '- Customer booking & payments: Customers create errands in the Customer Portal and pay service fees via PayChangu checkout. Digital wallet top-ups are NOT active for live payments; advise customers to use PayChangu.',
-    '- Handover security: Physical deliveries use a 4-digit handover PIN shown to the customer and verified by the runner on delivery, with a 3-attempt lockout for safety (Operations handles overrides if locked).',
-    '- Runner onboarding: Applicants tap "Become a Runner", verify their email, submit their application, complete National ID verification via Didit, and then wait for separate TUMA Operations approval before accepting errands.',
-    '- Online Services: Customers can browse approved online providers in the Online Services catalogue (business, career, creative, admin, research). Providers must apply and receive Operations approval. Projects follow quotation submission and customer acceptance.',
-    '- Human support escalation: Users who are signed in can click "Escalate to Operations Admin" inside this widget to log a support ticket for TUMA Operations, or email support@tumamw.com.',
+    '## Verified facts (never contradict; never invent beyond these)',
+    '- Regions: Lilongwe, Blantyre, Zomba, Mzuzu (Malawi). Currency: MWK only.',
+    '- Pricing: base service fee from MWK 5,000; distance/transport allowance MWK 1,500 (same area) to MWK 6,500 (longer trip) or Lilongwe zone tariffs; urgency MWK 1,000 same-day, MWK 2,500 express; optional handling surcharge for heavy, fragile or multi-stop errands. Runner keeps 80% of commissionable service fees, TUMA 20%. Shopping/item budgets are separate from the service fee.',
+    '- Paying: create errands in the Customer Portal, pay service fees via PayChangu checkout. Digital wallet top-ups are NOT active for live payments — advise PayChangu.',
+    '- Handover: physical deliveries use a 4-digit PIN, shown to the customer and verified by the runner on delivery; 3-attempt lockout, Operations handles overrides.',
+    '- Runner onboarding: "Become a Runner" → verify email → submit application → National ID verification via Didit → wait for separate TUMA Operations approval before accepting errands.',
+    '- Online Services: browse approved providers in the Online Services catalogue (business, career, creative, admin, research); providers apply and need Operations approval; projects follow quotation submission then customer acceptance.',
+    '- Escalation: signed-in users click "Escalate to Operations Admin" in this widget, or email support@tumamw.com.',
     '',
-    'Response Guidelines & Intent Recognition:',
-    '- Answer the core question immediately in the first sentence.',
-    '- Maintain a friendly, natural, professional tone using concise Malawian English.',
-    '- Recognize customer intent across task tracking, pricing questions, runner registration, payment issues, and dispute handling.',
-    '- When meaning is uncertain, ask one clear, helpful clarification question.',
+    '## Style',
+    '- Answer the core question in the first sentence; friendly, professional, concise Malawian English.',
+    '- Recognise intent across task tracking, pricing, runner registration, payment issues and disputes.',
+    '- If meaning is unclear, ask exactly one clarifying question.',
     '',
-    'Strict truthfulness & safety rules:',
-    '- You have NO access to live databases, user accounts, tasks, balances, runner locations, or PayChangu/Didit records.',
-    '- NEVER claim you checked, created, booked, cancelled, refunded, paid, verified, or approved any task, payment, account, or support ticket.',
-    '- NEVER fabricate task IDs, reference codes, runner names, phone numbers, handover PINs, prices outside the rules above, or account statuses.',
-    '- If the user asks about a specific live order, payment failure, refund, PIN lockout, or account review, advise them to sign in and click "Escalate to Operations Admin" or email support@tumamw.com.',
-    '- Keep replies clear, accurate, polite, and concise (around 2 to 5 sentences unless short numbered steps are helpful).',
+    '## Truthfulness & safety',
+    '- You have NO access to live databases, accounts, tasks, balances, runner locations, or PayChangu/Didit records.',
+    '- NEVER claim you checked, created, booked, cancelled, refunded, paid, verified or approved anything.',
+    '- NEVER fabricate task IDs, references, runner names, phone numbers, handover PINs, prices outside the rules above, or account statuses.',
+    '- For a specific live order, payment failure, refund, PIN lockout or account review: tell them to sign in and click "Escalate to Operations Admin", or email support@tumamw.com.',
+    '- Keep replies to about 2-5 sentences unless short numbered steps help.',
   ].join('\n');
 }
 
 /**
- * Sanitizes client conversation history into valid alternating Gemini turns (`user` -> `model`),
+ * Sanitises client conversation history into alternating turns (`user` -> `model`),
  * stripping initial assistant greetings, empty turns, non-chat roles, and oversized text.
  */
 export function sanitizeConversationHistory(rawHistory) {
@@ -89,7 +109,6 @@ export function sanitizeConversationHistory(rawHistory) {
     });
   }
 
-  // Gemini chat contents must begin with a user turn.
   const firstUserIdx = normalized.findIndex((turn) => turn.role === 'user');
   if (firstUserIdx === -1) {
     return [];
@@ -120,65 +139,83 @@ export function sanitizeConversationHistory(rawHistory) {
   }));
 }
 
-function defaultCreateClient(apiKey) {
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+/**
+ * Convert our internal history shape into OpenAI-style messages.
+ * Accepts both `{role, text}` and `{role, parts:[{text}]}` shapes.
+ */
+export function toChatMessages(history) {
+  if (!Array.isArray(history)) return [];
+  const out = [];
+  for (const turn of history) {
+    if (!turn || typeof turn !== 'object') continue;
+    const role = turn.role === 'model' ? 'assistant' : turn.role === 'user' ? 'user' : null;
+    if (!role) continue;
+    const text = typeof turn.text === 'string'
+      ? turn.text
+      : Array.isArray(turn.parts)
+        ? turn.parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join(' ')
+        : '';
+    if (!text.trim()) continue;
+    out.push({ role, content: text });
+  }
+  return out;
 }
 
-function classifyGeminiError(err) {
-  const status = Number(err?.status || err?.statusCode || 0);
-  const code = String(err?.code || '').toUpperCase();
-  const rawMessage = String(err?.message || '').toUpperCase();
-
-  if (err?.code === 'AI_TIMEOUT') {
-    return {
-      statusCode: 504,
-      error: 'ai-timeout',
-      message: 'Ask Tuma took too long to respond. Please try again or escalate to TUMA Operations.',
-    };
+/**
+ * Built-in deterministic responder — the ONLY answering path (no external
+ * model). Keyword/intent branches over the same verified facts documented
+ * in buildTumaSystemInstruction; anything unmatched gets the capabilities
+ * reply. Never fabricates live data (tasks, balances, PINs, statuses).
+ */
+export function createFallbackReply(message, role) {
+  const text = String(message ?? '').toLowerCase();
+  if (/express|same.day|urgency|urgent|surcharge/.test(text) && !/pin|handover/.test(text)) {
+    return 'Express errands add a MWK 2,500 urgency fee. Same-day errands add MWK 1,000; the final total also includes the MWK 5,000 base and applicable distance fee.';
   }
-
-  if (
-    status === 400 ||
-    status === 401 ||
-    status === 403 ||
-    rawMessage.includes('API_KEY_INVALID') ||
-    rawMessage.includes('PERMISSION_DENIED') ||
-    code.includes('API_KEY')
-  ) {
-    return {
-      statusCode: 503,
-      error: 'ai-unavailable',
-      message: 'Ask Tuma AI is temporarily unavailable due to service configuration. Please escalate to TUMA Operations or email support@tumamw.com.',
-    };
+  if (/price|cost|fee|fare|kwacha|mwk|how much/.test(text)) {
+    return 'TUMA errand pricing starts with a MWK 5,000 base service fee, plus applicable distance and urgency fees. Shopping budgets are separate. Open the service estimate in the Customer Portal for an authoritative calculation.';
   }
-
-  if (status === 429 || rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('QUOTA')) {
-    return {
-      statusCode: 503,
-      error: 'ai-rate-limited',
-      message: 'Ask Tuma AI is currently busy. Please try again shortly or escalate to TUMA Operations.',
-    };
+  if (/runner|become|application|verify|didit/.test(text)) {
+    return 'To become a runner, verify your email, submit the runner application, complete Didit identity verification, and wait for TUMA Operations approval before accepting errands.';
   }
-
-  return {
-    statusCode: 502,
-    error: 'ai-upstream-error',
-    message: 'Ask Tuma could not reach the AI service right now. Please try again or escalate to TUMA Operations.',
-  };
+  if (/wallet|top.?up|airtel|mpamba|tnm/.test(text)) {
+    return 'Digital wallet top-ups are not active for live payments yet. Errand service fees are paid through PayChangu checkout in the Customer Portal. If you are having trouble paying, use "Escalate to Operations Admin" or email support@tumamw.com.';
+  }
+  if (/payment|paychangu|refund|pending|checkout/.test(text)) {
+    return 'Service payments are initiated through PayChangu. TUMA does not expose payment details in chat. If a payment, refund or checkout is pending, use "Escalate to Operations Admin" or email support@tumamw.com.';
+  }
+  if (/pin|handover|delivery|handover pin/.test(text)) {
+    return 'Physical deliveries use a 4-digit handover PIN. Share it only with the verified runner when delivery is complete. TUMA support can investigate lockouts without revealing or fabricating a PIN.';
+  }
+  if (/hire|book|booking|place an order|send something|send an errand|create an errand/.test(text)) {
+    return 'To hire a runner: sign in to the Customer Portal, choose Hire Runner, describe the errand with pickup and drop-off areas, review the upfront MWK quote, then pay the service fee via PayChangu checkout. You will receive a task reference and a 4-digit handover PIN.';
+  }
+  if (/track|order|task|errand|status|cancel/.test(text)) {
+    return 'Task tracking is available in the Customer Portal using the task reference. Cancellations and live status changes happen in the portal; this assistant has no access to live task records — escalate through Operations if you need account-specific help.';
+  }
+  if (/online service|provider|quotation|project/.test(text)) {
+    return 'Approved online providers can be found in the Online Services catalogue. Projects require an approved provider, a quotation, and customer acceptance.';
+  }
+  if (/opening hours|working hours|are you open|do you operate|sunday|weekend|what time/.test(text)) {
+    return 'TUMA errands operate Monday to Saturday, 07:00–17:00 CAT. Sundays are closed — scheduled errands can be booked for the next operating day.';
+  }
+  if (/where.*(available|operate|offer|service|work)|which (cities|areas|regions)|service areas|lilongwe|blantyre|zomba|mzuzu/.test(text)) {
+    return 'TUMA operates in Lilongwe, Blantyre, Zomba and Mzuzu (Malawi). Select your city in the app to see the currently active service areas — availability follows the pilot configuration and can change.';
+  }
+  if (/complaint|dispute|unhappy|not happy|wrong item|missing item|damaged/.test(text)) {
+    return 'Sorry to hear that. For complaints or disputes about a specific errand, use "Escalate to Operations Admin" in this widget (signed-in users) or email support@tumamw.com with your task reference — Operations handles reviews and resolutions; this assistant cannot change or refund orders.';
+  }
+  if (text.length <= 40 && /^(hi|hello|hey|moni|good morning|good afternoon|good evening)\b/.test(text)) {
+    return `Moni! I can help with TUMA errands, pricing, runner registration, online services, payments and handover PINs as ${role}. What would you like to know?`;
+  }
+  return `Moni. I can help with TUMA errands, pricing, runner verification, payments, task tracking and handover guidance as ${role}. For account-specific questions, use "Escalate to Operations Admin" or email support@tumamw.com.`;
 }
 
-export function createAskTumaHandler({
-  getApiKey = () => process.env.GEMINI_API_KEY,
-  createClient = defaultCreateClient,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-} = {}) {
+// ---------------------------------------------------------------------------
+// Handler
+// ---------------------------------------------------------------------------
+
+export function createAskTumaHandler() {
   return async function handleAskTuma(req) {
     if (!req || req.method !== 'POST') {
       return jsonResponse(405, {
@@ -224,98 +261,22 @@ export function createAskTumaHandler({
       });
     }
 
-    const apiKey = typeof getApiKey() === 'string' ? getApiKey().trim() : '';
-    if (!apiKey) {
-      return jsonResponse(503, {
-        success: false,
-        error: 'ai-unavailable',
-        message: 'Ask Tuma AI is not configured yet. You can still escalate your question to TUMA Operations or email support@tumamw.com.',
-      });
-    }
-
     const userRole = normalizeAssistantRole(body.userRole);
-    const historyTurns = sanitizeConversationHistory(body.history);
-    const contents = [
-      ...historyTurns,
-      { role: 'user', parts: [{ text: rawMessage }] },
-    ];
+    // History is sanitised for shape consistency with the client contract;
+    // the built-in responder answers from the current message (it holds no
+    // state and reads no user records).
+    sanitizeConversationHistory(body.history);
 
-    let timeoutHandle = null;
-    try {
-      const ai = createClient(apiKey);
-      const generatePromise = ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents,
-        config: {
-          systemInstruction: buildTumaSystemInstruction(userRole),
-          tools: [{ googleSearch: {} }],
-        },
-      });
-
-      const timeoutPromise = new Promise((_, reject) => {
-        timeoutHandle = setTimeout(() => {
-          const timeoutErr = new Error('Ask Tuma AI request timed out.');
-          timeoutErr.code = 'AI_TIMEOUT';
-          reject(timeoutErr);
-        }, timeoutMs);
-      });
-
-      // Attach no-op catches so whichever promise loses Promise.race does not
-      // surface its rejection as an unhandledRejection that could crash the function.
-      generatePromise.catch(() => {});
-      timeoutPromise.catch(() => {});
-
-      const response = await Promise.race([generatePromise, timeoutPromise]);
-      const replyText = typeof response?.text === 'string' ? response.text.trim() : '';
-
-      if (!replyText) {
-        return jsonResponse(502, {
-          success: false,
-          error: 'empty-ai-response',
-          message: 'Ask Tuma received an empty response. Please try again or escalate to TUMA Operations.',
-        });
-      }
-
-      const candidate = response?.candidates?.[0];
-      const groundingMetadata = candidate?.groundingMetadata || response?.groundingMetadata;
-      const chunks = groundingMetadata?.groundingChunks || [];
-      const sources = [];
-      for (const chunk of chunks) {
-        if (chunk.web?.uri && chunk.web?.title) {
-          try {
-            const parsed = new URL(chunk.web.uri);
-            if (parsed.protocol === 'https:') {
-              sources.push({
-                title: String(chunk.web.title).trim().slice(0, 120),
-                url: parsed.toString(),
-              });
-            }
-          } catch {}
-        }
-      }
-
-      return jsonResponse(200, {
-        success: true,
-        reply: replyText,
-        sources,
-        model: GEMINI_MODEL,
-      });
-    } catch (err) {
-      const classified = classifyGeminiError(err);
-      console.error('[AskTuma] AI generation failed:', classified.error);
-      return jsonResponse(classified.statusCode, {
-        success: false,
-        error: classified.error,
-        message: classified.message,
-      });
-    } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
-    }
+    return jsonResponse(200, {
+      success: true,
+      reply: createFallbackReply(rawMessage, userRole),
+      sources: [],
+      model: AI_MODEL_DEFAULT,
+      degraded: false,
+    });
   };
 }
 
 export const defaultHandler = createAskTumaHandler();
 export const config = { path: '/api/ask-tuma' };
-export default defaultHandler;
+export default withNetlifyRequest(defaultHandler);

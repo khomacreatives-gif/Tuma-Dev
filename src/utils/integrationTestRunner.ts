@@ -49,6 +49,7 @@ export interface RunnerOptions {
 
 export interface TaskCreationResponse {
   success?: boolean;
+  replayed?: boolean;
   task?: {
     id: string;
     [key: string]: unknown;
@@ -1569,20 +1570,68 @@ export async function executeTaskCreationTest(
   apiUrl: string,
   idToken: string,
   requestPayload: Record<string, unknown>,
-  registry: TestResourceRegistry
+  registry: TestResourceRegistry,
+  options: {
+    idempotencyKey?: string;
+    timeoutMs?: number;
+    fetchImpl?: FetchImpl;
+    signal?: AbortSignal;
+  } = {}
 ): Promise<TaskCreationTestResult> {
-  const fetchImpl: FetchImpl = globalThis.fetch;
+  const fetchImpl: FetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const idempotencyKey = options.idempotencyKey ?? randomUUID();
 
   let response: Response;
   try {
-    response = await fetchImpl(apiUrl, {
+    const request = fetchImpl(apiUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
+        'Idempotency-Key': idempotencyKey,
       },
       body: JSON.stringify(requestPayload),
+      signal: controller.signal,
     });
+    let timeout: NodeJS.Timeout | undefined;
+    let abortListener: (() => void) | undefined;
+    try {
+      const races: Promise<Response>[] = [
+        request,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => {
+            controller.abort();
+            reject(Object.assign(
+              new Error(`Task creation request exceeded ${timeoutMs} ms deadline.`),
+              { code: 'TUMA_REQUEST_TIMEOUT' }
+            ));
+          }, timeoutMs);
+          timeout.unref?.();
+        }),
+      ];
+      if (options.signal) {
+        let rejectInterrupted!: (reason: Error) => void;
+        abortListener = () => {
+          controller.abort();
+          rejectInterrupted(Object.assign(
+            new Error('Integration run interrupted.'),
+            { code: 'TUMA_REQUEST_INTERRUPTED' }
+          ));
+        };
+        const interrupted = new Promise<never>((_, reject) => {
+          rejectInterrupted = reject;
+        });
+        if (options.signal.aborted) abortListener();
+        else options.signal.addEventListener('abort', abortListener, { once: true });
+        races.push(interrupted);
+      }
+      response = await Promise.race(races);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+      if (abortListener) options.signal?.removeEventListener('abort', abortListener);
+    }
   } catch (err) {
     let details: SanitizedErrorDetails;
     try {
@@ -1615,6 +1664,7 @@ export async function executeTaskCreationTest(
   }
 
   const taskId = data.task?.id || data.id;
+  const isReplayed = data.replayed === true || data.task?.replayed === true;
 
   if (!taskId) {
     return {
@@ -1630,27 +1680,31 @@ export async function executeTaskCreationTest(
   }
 
   // Attempt to register task and handover secret in the registry.
-  try {
-    registry.registerTask(taskId, requestPayload.customerId as string);
-    registry.registerHandoverSecret(taskId);
-    return {
-      success: true,
-      status: response.status,
-      response: data,
-      taskId,
-      orphanCandidate: false,
-    };
-  } catch (regErr) {
-    // Server created task successfully, but registry registration failed (orphan candidate).
-    return {
-      success: false,
-      status: response.status,
-      response: data,
-      taskId,
-      error: redactSensitiveData(
-        `Task created on server (${taskId}), but test registry registration failed: ${(regErr as Error).message}`
-      ),
-      orphanCandidate: true,
-    };
+  // Skip registration for replayed responses (idempotency replays return same task).
+  if (!isReplayed) {
+    try {
+      registry.registerTask(taskId, requestPayload.customerId as string);
+      registry.registerHandoverSecret(taskId);
+    } catch (regErr) {
+      // Server created task successfully, but registry registration failed (orphan candidate).
+      return {
+        success: false,
+        status: response.status,
+        response: data,
+        taskId,
+        error: redactSensitiveData(
+          `Task created on server (${taskId}), but test registry registration failed: ${(regErr as Error).message}`
+        ),
+        orphanCandidate: true,
+      };
+    }
   }
+
+  return {
+    success: true,
+    status: response.status,
+    response: data,
+    taskId,
+    orphanCandidate: false,
+  };
 }

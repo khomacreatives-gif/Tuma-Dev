@@ -3,9 +3,63 @@
   publish = "dist"
   functions = "netlify/functions"
 
+  # BUILD-TIME ENV ONLY — safe to inherit in every deploy context.
+  #
+  # Local-dev emulator wiring is injected by scripts/dev.mjs (and the bash
+  # reference scripts/dev.sh) into the `netlify dev` process environment only.
+  # Do NOT put FIRESTORE_EMULATOR_HOST, FIREBASE_AUTH_EMULATOR_HOST,
+  # TUMA_EMULATOR_INTEGRATION_TEST_MODE, or demo-tumaapp project IDs here:
+  # globally inherited [build.environment] values would leak into deployed
+  # functions whenever a deployed context leaves a higher-precedence variable
+  # unset. Deployed project IDs and credentials come from the Netlify UI, and
+  # an unset project ID fails closed (503 config-error) instead of silently
+  # targeting the demo project.
+  [build.environment]
+    NODE_VERSION = "24.12.0"
+    # Pilot operating days/hours are Malawi-local. Without an explicit zone the
+    # Lambda runtime (UTC) computes the weekday boundary offset from CAT.
+    TZ = "Africa/Blantyre"
+
+# Deployed contexts must NEVER inherit local emulator/test-mode wiring.
+# Project-ID variables are intentionally not declared here: an empty-string
+# entry in netlify.toml overrides the same variable set in the Netlify UI,
+# while omitting it lets the UI supply exactly one project ID (for example
+# FIREBASE_PROJECT_ID). With no project ID configured, resolveProjectId()
+# fails closed with 503 config-error.
+[context.production.environment]
+  NODE_VERSION = "24.12.0"
+  FIRESTORE_EMULATOR_HOST = ""
+  FIREBASE_AUTH_EMULATOR_HOST = ""
+  TUMA_EMULATOR_INTEGRATION_TEST_MODE = ""
+  TZ = "Africa/Blantyre"
+
+[context.deploy-preview.environment]
+  NODE_VERSION = "24.12.0"
+  FIRESTORE_EMULATOR_HOST = ""
+  FIREBASE_AUTH_EMULATOR_HOST = ""
+  TUMA_EMULATOR_INTEGRATION_TEST_MODE = ""
+  TZ = "Africa/Blantyre"
+
+[context.staging.environment]
+  NODE_VERSION = "24.12.0"
+  FIRESTORE_EMULATOR_HOST = ""
+  FIREBASE_AUTH_EMULATOR_HOST = ""
+  TUMA_EMULATOR_INTEGRATION_TEST_MODE = ""
+  TZ = "Africa/Blantyre"
+
+[context.branch-deploy.environment]
+  NODE_VERSION = "24.12.0"
+  FIRESTORE_EMULATOR_HOST = ""
+  FIREBASE_AUTH_EMULATOR_HOST = ""
+  TUMA_EMULATOR_INTEGRATION_TEST_MODE = ""
+  TZ = "Africa/Blantyre"
+
 [dev]
-  command = "npm run dev"
+  # No `command` here on purpose: Netlify Dev must start the framework server
+  # itself, otherwise it spawns a nested `npm run dev` and the SPA rewrite
+  # swallows Vite's HMR client.
   targetPort = 3000
+  port = 8888
 
 [[redirects]]
   from = "/api/*"
@@ -13,8 +67,35 @@
   status = 200
   force = true
 
+# Every /api/* route — including /api/paychangu-callback — is already mapped
+# above to `/.netlify/functions/:splat`. A separate callback redirect here
+# would only be shadowed by the force rule above.
+
+# Vite's dev client and module graph must reach the framework server untouched.
+# Without these exclusions the SPA catch-all below rewrites them to
+# index.html with a text/html content type, and the browser refuses to
+# execute them as module scripts ("Expected a JavaScript-or-Wasm module script").
+[[redirects]]
+  from = "/@vite/*"
+  to = "/@vite/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/src/*"
+  to = "/src/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/node_modules/*"
+  to = "/node_modules/:splat"
+  status = 200
+
+[[redirects]]
+  from = "/fonts/*"
+  to = "/fonts/:splat"
+  status = 200
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
-

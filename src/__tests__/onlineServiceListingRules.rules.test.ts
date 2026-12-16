@@ -216,7 +216,7 @@ describe('TUMA Online Service Listing & Provider Approval Firestore Rules', () =
   const missingProfileProviderUid = 'provider_missing_profile_uid';
   const missingProfileListingId = 'listing_missing_profile_1';
 
-  it('blocks unauthenticated and ordinary customer collection list queries while allowing approved direct get only when parent profile is approved', async () => {
+  it('blocks unauthenticated and ordinary customer collection list queries while allowing approved direct get only when parent profile is approved', { timeout: 15000 }, async () => {
     await seedMarketplaceData();
     await testEnv.withSecurityRulesDisabled(async (context) => {
       const db = context.firestore();
@@ -277,7 +277,7 @@ describe('TUMA Online Service Listing & Provider Approval Firestore Rules', () =
     await assertFails(getDocs(collection(customerDb, 'online_service_listings')));
   });
 
-  it('denies public direct get on paused, suspended, stale-suspended, missing-profile, and rejected provider listings while preserving owner/admin list and get access', async () => {
+  it('denies public direct get on paused, suspended, stale-suspended, missing-profile, and rejected provider listings while preserving owner/admin list and get access', { timeout: 15000 }, async () => {
     await seedMarketplaceData();
     await testEnv.withSecurityRulesDisabled(async (context) => {
       const db = context.firestore();

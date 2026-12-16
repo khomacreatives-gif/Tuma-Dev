@@ -3,8 +3,18 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-const LOCAL_FUNCTIONS_EMULATOR_ORIGIN = 'http://127.0.0.1:5001';
-const LOCAL_CATALOGUE_FUNCTION_PATH = '/demo-tumaapp/us-central1/onlineServiceCatalogue';
+// In local dev the browser talks to Vite (port 3000) only, so every /api/*
+// call has to be forwarded to the Netlify Dev server, which mounts every
+// function at its `config.path` (/api/ask-tuma, /api/online-catalogue, ...).
+//
+// The target is Netlify Dev — NOT the legacy Firebase Functions emulator on
+// port 5001. `netlify/functions/` is the migrated, actively maintained stack
+// (v2 runtime, Firestore REST, own auth); the legacy `functions/` directory
+// is only kept for the old emulator tests. Pointing the proxy at 5001 made
+// the Online Services page fail with a 503 "emulator-unavailable" because the
+// new dev stack never starts that emulator, and it left every other /api/*
+// route 404-ing because they were not proxied at all.
+const NETLIFY_DEV_ORIGIN = 'http://127.0.0.1:8888';
 
 // https://vitejs.dev/config/
 export default defineConfig(({ command, mode }) => {
@@ -17,18 +27,34 @@ export default defineConfig(({ command, mode }) => {
       port: 3000,
       strictPort: true,
       allowedHosts: true,
+      watch: {
+        // Netlify Dev's bundler writes/deletes build output under
+        // .netlify/functions-serve while Vite watches the project root;
+        // on Windows that ends in an EBUSY watcher crash that kills Vite
+        // (and with it Netlify Dev). Generated dirs never need watching.
+        ignored: [
+          '**/node_modules/**',
+          '**/.git/**',
+          '**/.netlify/**',
+          '**/dist/**',
+          '**/.artifacts/**',
+        ],
+      },
       ...(isDevServer
         ? {
             proxy: {
-              '^/api/online-catalogue(?:\\?|$)': {
-                target: LOCAL_FUNCTIONS_EMULATOR_ORIGIN,
+              '^/api/(?:.*)$': {
+                target: NETLIFY_DEV_ORIGIN,
                 changeOrigin: false,
-                rewrite: (path: string) =>
-                  path.replace(/^\/api\/online-catalogue/, LOCAL_CATALOGUE_FUNCTION_PATH),
                 configure: (proxy) => {
                   proxy.on('proxyReq', (proxyReq) => {
-                    // Keep production function CORS intact while avoiding local preview Origin noise.
-                    proxyReq.removeHeader('origin');
+                    // Forward the browser Origin untouched so the function's own
+                    // CORS allow-list decides. `isAllowedCatalogueOrigin` permits
+                    // http://localhost / http://127.0.0.1 in non-production, which
+                    // is exactly the Vite dev origin.
+                    if (proxyReq.getHeader('origin')) {
+                      proxyReq.setHeader('origin', proxyReq.getHeader('origin') as string);
+                    }
                   });
                   proxy.on('error', (_err, _req, res) => {
                     if ('writeHead' in res && !res.headersSent) {
@@ -39,9 +65,9 @@ export default defineConfig(({ command, mode }) => {
                       res.end(
                         JSON.stringify({
                           success: false,
-                          error: 'emulator-unavailable',
+                          error: 'api-server-unavailable',
                           message:
-                            'Local Firebase Functions Emulator is unavailable on 127.0.0.1:5001. Start the local emulator to load online services.',
+                            'The local API server is unavailable on 127.0.0.1:8888. Start it with: npm run dev',
                         })
                       );
                     }
@@ -81,8 +107,19 @@ export default defineConfig(({ command, mode }) => {
       alias: {
         '@netlify-functions': fileURLToPath(new URL('./netlify/functions', import.meta.url)),
       },
-      include: ['src/**/*.test.{js,ts,jsx,tsx}', 'src/**/*.spec.{js,ts,jsx,tsx}'],
+      include: [
+        'src/**/*.test.{js,ts,jsx,tsx}',
+        'src/**/*.spec.{js,ts,jsx,tsx}',
+        'netlify/functions/**/*.test.mjs',
+        'tests/**/*.test.{js,ts,jsx,tsx}',
+      ],
       hookTimeout: 30000,
+      // Several suites do real password hashing (scrypt) — roughly 1s per
+      // hash by design. The default 5s per-test budget is not enough for
+      // tests that register then log in, and it collapses when the suite
+      // runs serially (npm test uses --no-file-parallelism) and competes for
+      // CPU. 20s leaves headroom without masking a genuine hang.
+      testTimeout: 20000,
     },
   };
 });

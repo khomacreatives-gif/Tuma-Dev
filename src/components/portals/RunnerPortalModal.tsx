@@ -234,7 +234,7 @@ export function RunnerPortalModal({
         (tasks) => {
           const mapped = tasks.map((t) => toRunnerDashboardTask(t));
           const currentActive = mapped.find(
-            (t) => t.progressStatus !== 'completed'
+            (t) => t.progressStatus !== 'completed' && t.progressStatus !== 'cancelled'
           ) || null;
           const completed = mapped.filter((t) => t.progressStatus === 'completed');
 
@@ -448,6 +448,7 @@ export function RunnerPortalModal({
       });
     } catch (err: any) {
       console.error('[RunnerPortalModal] Failed to advance status via API:', err);
+      setPinError(err.message || 'Failed to update task status. Please try again.');
     } finally {
       setIsAdvancingStatus(false);
     }
@@ -468,6 +469,7 @@ export function RunnerPortalModal({
       setPinSuccess(null);
     } catch (err: any) {
       console.error('[RunnerPortalModal] Failed to mark ready for handover via API:', err);
+      setPinError(err.message || 'Failed to mark the errand ready for handover. Please try again.');
     } finally {
       setIsAdvancingStatus(false);
     }
@@ -502,11 +504,20 @@ export function RunnerPortalModal({
     } catch (err: any) {
       const msg = err.message || 'The handover PIN could not be confirmed.';
       setPinError(msg);
-      if (msg.includes('locked') || err.code === 'HANDOVER_LOCKED') {
+
+      // Only increment failed PIN counter for genuine incorrect PIN attempts (HTTP 409, code INCORRECT_PIN)
+      // Lockout (HTTP 423, or HANDOVER_LOCKED code) sets counter to 3 without additional increment
+      // All other errors (INVALID_TASK_STATUS, ALREADY_COMPLETED, PIN_NOT_CONFIGURED, auth, network, etc.) do not increment
+      const isLockout = err.status === 423 || err.code === 'HANDOVER_LOCKED';
+      const isIncorrectPin = err.code === 'INCORRECT_PIN' && err.status === 409;
+
+      if (isLockout) {
         setFailedPinAttempts(3);
-      } else {
+      } else if (isIncorrectPin) {
         setFailedPinAttempts((prev) => Math.min(prev + 1, 3));
       }
+      // Other error codes: do not increment failedPinAttempts
+
       setPinInput('');
     } finally {
       setIsVerifyingPin(false);

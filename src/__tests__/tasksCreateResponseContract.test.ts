@@ -20,7 +20,11 @@ function makeEvent(body: unknown) {
     httpMethod: 'POST',
     path: '/api/tasks-create',
     rawUrl: 'http://localhost/api/tasks-create',
-    headers: { authorization: 'Bearer test-token', 'content-type': 'application/json' },
+    headers: {
+      authorization: 'Bearer test-token',
+      'content-type': 'application/json',
+      'Idempotency-Key': '6e7ad2e3-5144-4fbd-a9ae-1ad3170ab317',
+    },
     body: JSON.stringify(body),
     isBase64Encoded: false,
   };
@@ -33,12 +37,31 @@ function makeDb(failCommit = false) {
       return {
         doc(id: string) {
           return {
-            get: async () => ({
-              exists: name === 'pilotConfigurations' && id === 'current',
-              data: () => pilot.BOOTSTRAP_OPEN_PILOT_CONFIGURATION,
-            }),
+            key: `${name}/${id}`,
+            get: async () => {
+              if (name === 'pilotConfigurations' && id === 'current') {
+                return {
+                  exists: true,
+                  data: () => pilot.BOOTSTRAP_OPEN_PILOT_CONFIGURATION,
+                };
+              }
+              const data = docs.get(`${name}/${id}`);
+              return {
+                exists: Boolean(data),
+                data: () => (data ? { ...data } : undefined),
+              };
+            },
             collection: (subName: string) => ({
-              doc: (subId: string) => ({ key: `${name}/${id}/${subName}/${subId}` }),
+              doc: (subId: string) => ({
+                key: `${name}/${id}/${subName}/${subId}`,
+                get: async () => {
+                  const data = docs.get(`${name}/${id}/${subName}/${subId}`);
+                  return {
+                    exists: Boolean(data),
+                    data: () => (data ? { ...data } : undefined),
+                  };
+                },
+              }),
             }),
           };
         },
@@ -55,6 +78,38 @@ function makeDb(failCommit = false) {
           for (const [key, value] of writes) docs.set(key, value);
         },
       };
+    },
+    runTransaction: async (fn: (tx: any) => Promise<any>) => {
+      const pending: Array<() => void> = [];
+      const tx = {
+        get: async (ref: { key?: string; get?: () => Promise<any> }) =>
+          ref.get ? ref.get() : ({
+            exists: Boolean(ref.key && docs.has(ref.key)),
+            data: () => (ref.key && docs.has(ref.key) ? { ...docs.get(ref.key) } : undefined),
+          }),
+        set: (ref: { key?: string }, data: Record<string, unknown>) => {
+          if (!ref.key) throw new Error('Missing transaction set reference');
+          const key = ref.key;
+          pending.push(() => {
+            if (docs.has(key)) throw new Error(`Document already exists: ${key}`);
+            docs.set(key, { ...data });
+          });
+        },
+        create: (ref: { key?: string }, data: Record<string, unknown>) => {
+          if (!ref.key) throw new Error('Missing transaction create reference');
+          const key = ref.key;
+          pending.push(() => {
+            if (docs.has(key)) throw new Error(`Document already exists: ${key}`);
+            docs.set(key, { ...data });
+          });
+        },
+      };
+      const result = await fn(tx);
+      if (pending.length > 0) {
+        if (failCommit) throw new Error('mock write failure');
+        for (const write of pending) write();
+      }
+      return result;
     },
   };
   return { db, docs };
@@ -73,6 +128,7 @@ describe('tasks-create Netlify response contract', () => {
     const { db } = makeDb();
     const handler = createTasksCreateNetlifyHandler({
       getDb: () => db as never,
+      getAdminTransactionDb: () => db as never,
       verifyToken: async () => ({ uid: 'customer-1', profile: { fullName: 'Customer One' } }) as never,
     });
 
@@ -93,7 +149,10 @@ describe('tasks-create Netlify response contract', () => {
   });
 
   it('returns a numerical validation error status', async () => {
+    const { db } = makeDb();
     const handler = createTasksCreateNetlifyHandler({
+      getDb: () => db as never,
+      getAdminTransactionDb: () => db as never,
       verifyToken: async () => ({ uid: 'customer-1' }) as never,
     });
 
@@ -105,6 +164,7 @@ describe('tasks-create Netlify response contract', () => {
     const { db } = makeDb(true);
     const handler = createTasksCreateNetlifyHandler({
       getDb: () => db as never,
+      getAdminTransactionDb: () => db as never,
       verifyToken: async () => ({ uid: 'customer-1' }) as never,
     });
 

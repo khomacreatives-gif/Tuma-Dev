@@ -5,8 +5,7 @@
  * (eventTs > existingTs, or exact eventId match for eventTs === existingTs).
  */
 import crypto from 'node:crypto';
-import { getAdminDb, jsonResponse } from './utils/serverAuth.mjs';
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldValue, getAdminDb, jsonResponse, withNetlifyRequest } from './utils/serverAuth.mjs';
 
 const DIDIT_TIMESTAMP_PATTERN = /^\d{1,12}$/;
 const DIDIT_SIGNATURE_HEX_PATTERN = /^[0-9a-f]{64}$/i;
@@ -242,6 +241,20 @@ export function createDiditWebhookHandler(deps = {}) {
       return jsonResponse(400, { error: 'Missing or invalid required event identifiers, status, or vendor data.' });
     }
 
+    // vendor_data is a Firebase uid; reject anything else before using it as
+    // a document id (the legacy Firebase stack enforced the same pattern).
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+      return jsonResponse(400, { error: 'Invalid vendor data.' });
+    }
+
+    // When DIDIT_WORKFLOW_ID is configured, a payload naming a different
+    // workflow is not ours. (Absent workflow_id is tolerated for payload
+    // compatibility; mismatched stored values are rejected in-transaction.)
+    const configuredWorkflowId = process.env.DIDIT_WORKFLOW_ID?.trim();
+    if (configuredWorkflowId && workflowId && workflowId !== configuredWorkflowId) {
+      return jsonResponse(400, { error: 'Workflow mismatch.' });
+    }
+
     const db = getDb();
     const eventRef = db.collection('didit_webhook_events').doc(eventId);
     const userRef = db.collection('users').doc(uid);
@@ -364,4 +377,4 @@ export async function defaultHandler(req, context) {
 }
 
 export const config = { path: '/api/didit-webhook' };
-export default defaultHandler;
+export default withNetlifyRequest(defaultHandler);

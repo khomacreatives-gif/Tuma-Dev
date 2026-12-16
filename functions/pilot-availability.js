@@ -655,6 +655,26 @@ function isValidMalawiPhone(phone) {
   return false;
 }
 
+/**
+ * Weekdays the pilot operates, as `Date#getDay()` values (0 = Sunday).
+ *
+ * The approved pilot window is Monday–Saturday, 07:00–17:00 CAT — see
+ * `docs/tuma-runner-pilot-operations-playbook.md`. `serviceHours` only models
+ * *time of day*, so without this gate a Sunday order was accepted and a runner
+ * was expected to turn up. The playbook is the commitment; this enforces it.
+ *
+ * Sunday is closed. If the pilot ever runs seven days, change this constant
+ * **and** the playbook in the same commit — the two must not disagree.
+ */
+const PILOT_OPERATING_WEEKDAYS = Object.freeze([1, 2, 3, 4, 5, 6]);
+
+function isPilotOperatingDay(dateObj) {
+  return PILOT_OPERATING_WEEKDAYS.includes(dateObj.getDay());
+}
+
+const CLOSED_DAY_MESSAGE =
+  'TUMA does not take orders on Sundays. The pilot operates Monday to Saturday, 07:00–17:00 CAT.';
+
 function getLocalYYYYMMDD(dateObj = new Date()) {
   const year = dateObj.getFullYear();
   const month = String(dateObj.getMonth() + 1).padStart(2, '0');
@@ -727,6 +747,16 @@ function validateScheduledTiming({ isScheduled, preferredDate, preferredTime, se
     };
   }
 
+  // ASAP orders have no date to check, so the reference day stands in for it.
+  // Scheduled orders are checked against their own date below.
+  if (!isScheduled && !isPilotOperatingDay(refNow)) {
+    return {
+      valid: false,
+      errorCode: 'OUTSIDE_OPERATING_DAYS',
+      errorMessage: CLOSED_DAY_MESSAGE,
+    };
+  }
+
   const rawTime = typeof preferredTime === 'string' ? preferredTime.trim() : '';
   const timeIsExplicit = Boolean(
     rawTime &&
@@ -763,6 +793,14 @@ function validateScheduledTiming({ isScheduled, preferredDate, preferredTime, se
         valid: false,
         errorCode: 'PAST_SCHEDULE_DATE',
         errorMessage: 'Scheduled date cannot be in the past. Please choose today or a future date.',
+      };
+    }
+
+    if (!isPilotOperatingDay(parsedDate)) {
+      return {
+        valid: false,
+        errorCode: 'OUTSIDE_OPERATING_DAYS',
+        errorMessage: CLOSED_DAY_MESSAGE,
       };
     }
 
@@ -1172,7 +1210,9 @@ function buildCanonicalServerTask({
   hasItemBudget,
   itemBudgetMWK,
   itemBudgetNote,
-  pinHash,
+  cargoWeightKg,
+  isFragile,
+  additionalStopsCount,
   nowIso,
 }) {
   return {
@@ -1215,6 +1255,11 @@ function buildCanonicalServerTask({
       currency: 'MWK',
     },
     paymentPreference,
+    // Handling inputs are persisted so payment init can reproduce the
+    // authoritative fare (including complexityAdjustmentFee) from the task.
+    ...(cargoWeightKg !== undefined && cargoWeightKg !== null ? { cargoWeightKg } : {}),
+    ...(isFragile ? { isFragile: true } : {}),
+    ...(additionalStopsCount ? { additionalStopsCount } : {}),
     paymentStatus: 'pending',
     hasItemBudget,
     ...(hasItemBudget && itemBudgetMWK ? { itemBudgetMWK } : {}),
@@ -1233,8 +1278,6 @@ function buildCanonicalServerTask({
         detail: `Server-validated request created for ${canonicalPickupArea} to ${canonicalDropoffArea}`,
       },
     ],
-    securityPinHash: pinHash,
-    securityPinVerificationMode: 'server_function',
     failedPinAttempts: 0,
     createdAtIso: nowIso,
   };

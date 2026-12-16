@@ -1,10 +1,6 @@
+
+import { ServerAuthError, getAdminDbAdminSDK, jsonResponse, verifyFirebaseToken, withNetlifyRequest } from './utils/serverAuth.mjs';
 import { FieldValue } from 'firebase-admin/firestore';
-import {
-  ServerAuthError,
-  verifyFirebaseToken,
-  getAdminDb,
-  jsonResponse,
-} from './utils/serverAuth.mjs';
 import {
   isEligibleServerRunner,
   isAuthorizedOpsAdmin,
@@ -12,7 +8,7 @@ import {
 
 export function createTaskAssignHandler({
   verifyToken = verifyFirebaseToken,
-  getDb = getAdminDb,
+  getAdminTransactionDb = getAdminDbAdminSDK,
 } = {}) {
   return async function handleTaskAssign(req) {
     if (!req || typeof req.method !== 'string') {
@@ -78,7 +74,23 @@ export function createTaskAssignHandler({
       });
     }
 
-    const db = getDb();
+    let db;
+    try {
+      db = await getAdminTransactionDb();
+    } catch (err) {
+      if (err instanceof ServerAuthError) {
+        return jsonResponse(err.statusCode, {
+          success: false,
+          error: err.code,
+          message: err.message,
+        });
+      }
+      return jsonResponse(500, {
+        success: false,
+        error: 'INTERNAL_ERROR',
+        message: 'Failed to initialize task assignment transaction.',
+      });
+    }
     const taskRef = db.collection('tasks').doc(taskId);
     const runnerRef = db.collection('users').doc(runnerUid);
     const actorRef = db.collection('users').doc(actorUid);
@@ -112,6 +124,18 @@ export function createTaskAssignHandler({
         const runnerData = runnerSnap.data();
 
         if (taskData.status !== 'request_received') {
+          if (
+            taskData.status === 'runner_assigned' &&
+            taskData.assignedRunnerId === runnerUid &&
+            runnerData.activeTaskId === taskId &&
+            runnerData.availability === 'busy'
+          ) {
+            return {
+              id: taskId,
+              ...taskData,
+              replayed: true,
+            };
+          }
           throw new ServerAuthError(
             409,
             'INVALID_TASK_STATUS',
@@ -260,4 +284,6 @@ export function createTaskAssignHandler({
   };
 }
 
-export default createTaskAssignHandler();
+const rawHandler = createTaskAssignHandler();
+export const config = { path: '/api/tasks-assign' };
+export default withNetlifyRequest(rawHandler);

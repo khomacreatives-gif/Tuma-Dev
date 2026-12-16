@@ -283,7 +283,10 @@ describe('TUMA Firebase Auth email_verified Claim Firestore Rules', () => {
       .authenticatedContext(activeOpsAdminUid)
       .firestore();
 
-    await assertSucceeds(
+    // Task creation is server-only (allow create: if false; clients create
+    // via POST /api/tasks-create), so even a verified customer cannot
+    // setDoc a task directly.
+    await assertFails(
       setDoc(doc(verifiedCustDb, 'tasks', 'verified_cust_task'), {
         id: 'verified_cust_task',
         referenceCode: 'TUMA-VER-2',
@@ -298,6 +301,23 @@ describe('TUMA Firebase Auth email_verified Claim Firestore Rules', () => {
         status: 'request_received',
       })
     );
+    // Seed the same task server-side (as tasks-create does via Admin SDK),
+    // then the verified owner can read it.
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'tasks', 'verified_cust_task'), {
+        id: 'verified_cust_task',
+        referenceCode: 'TUMA-VER-2',
+        customerId: verifiedCustomerUid,
+        customerPhone: '+265 999 123 456',
+        category: 'pickup_delivery',
+        cityHub: 'Lilongwe',
+        pickup: { area: 'Area 10', landmark: 'Near Crossroads Hotel' },
+        destination: { area: 'Area 3', landmark: 'Near Main Post Office' },
+        estimatedFareMWK: 7500,
+        paymentStatus: 'pending',
+        status: 'request_received',
+      });
+    });
     await assertSucceeds(getDoc(doc(verifiedCustDb, 'tasks', 'verified_cust_task')));
 
     await assertSucceeds(getDoc(doc(verifiedRunnerDb, 'tasks', seededTaskId)));

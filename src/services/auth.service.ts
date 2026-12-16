@@ -210,11 +210,16 @@ export class AuthService {
 
   /**
    * Sign In with Google
+   *
+   * NOTE: This is the one remaining Google-coupled sign-in path. It is kept
+   * behind an explicit call site (not a global provider export) so it can be
+   * swapped for a self-hosted OIDC provider without touching the Firebase
+   * singleton. See docs/self-hosting-migration.md.
    */
   public static async signInWithGoogle(intendedRole: 'customer' | 'runner' = 'customer'): Promise<UserProfile> {
     const safeRole: 'customer' | 'runner' = intendedRole === 'runner' ? 'runner' : 'customer';
-    const { signInWithPopup } = await import('firebase/auth');
-    const { googleProvider } = await import('../lib/firebase');
+    const { signInWithPopup, GoogleAuthProvider } = await import('firebase/auth');
+    const googleProvider = new GoogleAuthProvider();
     const cred = await signInWithPopup(auth, googleProvider);
     const user = cred.user;
 
@@ -257,7 +262,7 @@ export class AuthService {
     fullName?: string,
     email?: string
   ): { user: any; profile: UserProfile } {
-    if (['admin', 'operations_admin', 'super_admin'].includes(role)) {
+    if (['admin', 'operations_admin', 'super_admin', 'financial_admin'].includes(role)) {
       throw new Error('Demo sessions cannot grant administrator access. Sign in with a verified Firebase administrator account.');
     }
     if (!isDemoModeAllowed()) {
@@ -332,7 +337,7 @@ export class AuthService {
       const parsed = JSON.parse(stored) as StoredAuthSession;
       if (
         !parsed?.profile?.role ||
-        ['admin', 'operations_admin', 'super_admin'].includes(parsed.profile.role)
+        ['admin', 'operations_admin', 'super_admin', 'financial_admin'].includes(parsed.profile.role)
       ) {
         localStorage.removeItem(STORAGE_KEY);
         return null;
@@ -348,8 +353,16 @@ export class AuthService {
    */
   public static clearDemoSession(): void {
     try {
+      // Only dispatch when a demo session actually existed. AuthContext
+      // listens for 'tuma_auth_changed', re-runs syncSession(), and (in
+      // production, where demo mode is disallowed) calls clearDemoSession()
+      // again — dispatching unconditionally recursed synchronously until
+      // stack overflow on every production sign-out / unauthenticated sync.
+      const hadDemoSession = localStorage.getItem(STORAGE_KEY) !== null;
       localStorage.removeItem(STORAGE_KEY);
-      window.dispatchEvent(new CustomEvent('tuma_auth_changed'));
+      if (hadDemoSession) {
+        window.dispatchEvent(new CustomEvent('tuma_auth_changed'));
+      }
     } catch (e) {
       console.warn('[AuthService] Could not clear demo session:', e);
     }

@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { X, Send, ShieldCheck, CheckCircle2, MessageSquare, AlertCircle, Clock } from 'lucide-react';
 import { PublicRunnerProfile } from '../../types';
 import { NotificationService } from '../../services/notification.service';
+import { isDemoModeAllowed } from '../../lib/workspaceAccess';
 
 interface RunnerMessageModalProps {
   isOpen: boolean;
@@ -25,7 +26,9 @@ export function RunnerMessageModal({
   const [isSending, setIsSending] = useState(false);
   const [sentSuccess, setSentSuccess] = useState(false);
 
-  if (!isOpen || !runner) return null;
+  // Prototype-only: NotificationService does not deliver messages yet.
+  // Hidden in production until a real messaging service backs this modal.
+  if (!isOpen || !runner || !isDemoModeAllowed()) return null;
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();

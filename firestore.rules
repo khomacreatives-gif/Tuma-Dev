@@ -16,21 +16,15 @@ service cloud.firestore {
         request.auth.token.email_verified == true;
     }
 
-    function isVerifiedOrAdmin() {
-      return isEmailVerified() || isAdmin();
-    }
-    
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
-    
-    function getUserData() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
-    }
-    
+
+    // Uses .get() so a profile missing role/accountStatus simply falsifies
+    // the role check instead of raising an evaluation error.
     function isActiveAdminData(userData) {
-      return (userData.role in ['admin', 'operations_admin', 'super_admin']) &&
-        (userData.accountStatus == 'active');
+      return userData.get('role', '') in ['admin', 'operations_admin', 'super_admin'] &&
+        userData.get('accountStatus', '') == 'active';
     }
 
     function isAdmin() {
@@ -40,24 +34,64 @@ service cloud.firestore {
         isActiveAdminData(get(userPath).data);
     }
 
-    function isFinancialAdminData(userData) {
-      return userData.role == 'financial_admin' &&
-        userData.accountStatus == 'active';
+    function isActiveSuperAdminData(userData) {
+      return userData.get('role', '') == 'super_admin' &&
+        userData.get('accountStatus', '') == 'active';
     }
 
-    function isFinancialAdmin() {
+    function isSuperAdmin() {
       let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
       return isAuthenticated() &&
         exists(userPath) &&
-        isFinancialAdminData(get(userPath).data);
+        isActiveSuperAdminData(get(userPath).data);
+    }
+
+    function isFinancialAdminData(userData) {
+      return userData.get('role', '') == 'financial_admin' &&
+        userData.get('accountStatus', '') == 'active';
+    }
+
+    // Support-ticket category scope, mirroring claim-support-ticket: the
+    // server claim path has always scoped by role+category, but the rules'
+    // blanket isAdmin() update path let any ops admin reply to any ticket
+    // (including financial) via a direct client write. Reads the caller's
+    // profile once and guards missing profiles/authentication cleanly.
+    function canModerateTicketCategory(category) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let hasUser = isAuthenticated() && exists(userPath);
+      let userData = hasUser ? get(userPath).data : null;
+      return hasUser && userData.get('accountStatus', '') == 'active' && (
+        userData.get('role', '') == 'super_admin' ||
+        (userData.get('role', '') == 'admin' && category in ['general', 'operational']) ||
+        (userData.get('role', '') == 'operations_admin' && category in ['general', 'operational', 'runner']) ||
+        (userData.get('role', '') == 'financial_admin' && category == 'financial')
+      );
+    }
+
+    // Active support/admin roles that may read a ticket in the given category.
+    // Single profile get shared by all admin/financial-admin read paths.
+    function isSupportAdminForTicket(category) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let hasUser = isAuthenticated() && exists(userPath);
+      let userData = hasUser ? get(userPath).data : null;
+      return hasUser && (
+        isActiveAdminData(userData) ||
+        (isFinancialAdminData(userData) && category == 'financial')
+      );
+    }
+
+    function canReadSupportTicket(ticketData) {
+      return (isEmailVerified() &&
+        ticketData.get('createdBy', null) == request.auth.uid) ||
+        isSupportAdminForTicket(ticketData.get('category', 'general'));
     }
 
     function isApprovedRunnerData(runnerData) {
-      return runnerData.role == 'runner' &&
-        runnerData.accountStatus == 'active' &&
-        runnerData.contactVerificationStatus == 'verified' &&
-        runnerData.identityVerificationStatus == 'approved' &&
-        runnerData.operationalApprovalStatus == 'approved';
+      return runnerData.get('role', '') == 'runner' &&
+        runnerData.get('accountStatus', '') == 'active' &&
+        runnerData.get('contactVerificationStatus', '') == 'verified' &&
+        runnerData.get('identityVerificationStatus', '') == 'approved' &&
+        runnerData.get('operationalApprovalStatus', '') == 'approved';
     }
 
     function isRunner() {
@@ -75,7 +109,7 @@ service cloud.firestore {
 
     function isEligibleRunnerForCityData(runnerData, city) {
       return isApprovedRunnerData(runnerData) &&
-        runnerData.cityHub == city;
+        runnerData.get('cityHub', '') == city;
     }
 
     function isRunnerForCity(city) {
@@ -229,13 +263,17 @@ service cloud.firestore {
         isTaskAreasPermitted(req, cfg);
     }
 
+    function isValidPilotConfigForTask(req, cfg) {
+      return isValidPilotConfiguration(cfg) &&
+        isTaskPermittedAgainstConfig(req, cfg);
+    }
+
     function isTaskPermittedByPilotConfig(req) {
       let pilotPath = /databases/$(database)/documents/pilotConfigurations/current;
       return isApprovedPilotCity(req.cityHub) &&
         isApprovedPilotCategory(req.category) &&
         exists(pilotPath) &&
-        isValidPilotConfiguration(get(pilotPath).data) &&
-        isTaskPermittedAgainstConfig(req, get(pilotPath).data);
+        isValidPilotConfigForTask(req, get(pilotPath).data);
     }
 
     function isTaskCustomer(taskData) {
@@ -244,6 +282,35 @@ service cloud.firestore {
 
     function isAssignedRunner(taskData) {
       return isEmailVerified() && ('assignedRunnerId' in taskData) && taskData.assignedRunnerId == request.auth.uid;
+    }
+
+    // Shared task read/list predicate. Uses .get() for optional fields so a
+    // valid task document missing assignedRunnerId (e.g. legacy/seeded docs)
+    // does not cause an evaluation error for list queries or admins.
+    // Verified participants short-circuit before any caller-profile get();
+    // admins are resolved with a single isAdmin() check (no duplicate get via
+    // isVerifiedOrAdmin()).
+    function canReadTaskData(taskData) {
+      return (isEmailVerified() && (
+        taskData.get('customerId', null) == request.auth.uid ||
+        taskData.get('assignedRunnerId', null) == request.auth.uid ||
+        (
+          taskData.get('status', '') == 'request_received' &&
+          isRunnerForCity(taskData.get('cityHub', ''))
+        )
+      )) || isAdmin();
+    }
+
+    function isTaskParticipantData(taskData) {
+      return taskData.get('customerId', null) == request.auth.uid ||
+        taskData.get('assignedRunnerId', null) == request.auth.uid;
+    }
+
+    // Single task-document get() shared by clarification audit reads.
+    function isTaskParticipant(taskId) {
+      let taskPath = /databases/$(database)/documents/tasks/$(taskId);
+      return exists(taskPath) &&
+        isTaskParticipantData(get(taskPath).data);
     }
 
     // Protection for write-once creation invariants
@@ -325,7 +392,9 @@ service cloud.firestore {
           'supportRequested', 'supportTicketId',
           'cancellationReason', 'cancellationRequestedAt',
           'updatedAt'
-        ]) ||
+        ]) &&
+        (!diff.hasAny(['handoverCustomerConfirmed', 'handoverStatus']) ||
+          (req.handoverCustomerConfirmed == true && req.handoverStatus == 'customer_confirmed')) ||
         (res.status == 'request_received' &&
          req.status == 'cancelled' &&
          diff.hasOnly([
@@ -371,21 +440,21 @@ service cloud.firestore {
         ]);
     }
 
-    // Valid Runner Operational Status Transitions:
-    // runner_assigned -> heading_to_pickup -> in_progress -> ready_for_handover -> completed
+    // Valid direct Runner progress transitions. Completion is server-authoritative
+    // and can only follow server-side handover PIN verification.
     function isValidRunnerStatusTransition(currentStatus, nextStatus) {
       return (currentStatus == nextStatus) ||
         (currentStatus == 'runner_assigned' && nextStatus == 'heading_to_pickup') ||
         (currentStatus == 'heading_to_pickup' && nextStatus == 'in_progress') ||
-        (currentStatus == 'in_progress' && nextStatus == 'ready_for_handover') ||
-        (currentStatus == 'ready_for_handover' && nextStatus == 'completed');
+        (currentStatus == 'in_progress' && nextStatus == 'ready_for_handover');
     }
 
     // Permitted Runner Updates:
     // - Updating operational lifecycle state & milestones
     // - Logging in-flight item expenses & requesting reconciliation
     // - Asking for in-flight clarification from customer
-    // - Handover verification attempts (PIN hash matching & event audit)
+    // - Ordinary progress and in-flight operational updates only.
+    // Handover verification fields and completion are server-only.
     function isRunnerTaskUpdate() {
       let req = request.resource.data;
       let res = resource.data;
@@ -400,14 +469,10 @@ service cloud.firestore {
           'statusLabel',
           'timeline',
           'acceptedAt',
-          'completedAt',
           'itemSpendRecord',
           'reconciliationStatus',
           'clarification',
           'clarificationStatus',
-          'handoverStatus',
-          'handoverEvents',
-          'failedPinAttempts',
           'updatedAt'
         ]);
     }
@@ -477,14 +542,20 @@ service cloud.firestore {
     }
 
     // Operations Clarification Mediation Audit Verification (Phase 7C-4 Subcollection Migration):
+    // Resolves the caller profile once (guarded for unauthenticated/missing profiles)
+    // and validates the active operations-role boundary here instead of a separate
+    // isAdmin() get() in the caller rule.
     function isValidClarificationAuditDoc(incoming, taskId) {
-      let userRole = getUserData().role;
-      return incoming.keys().hasOnly(['id', 'taskId', 'action', 'actorUid', 'actorName', 'actorRole', 'channel', 'notes', 'answer', 'createdAt']) &&
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let hasUser = isAuthenticated() && exists(userPath);
+      let userData = hasUser ? get(userPath).data : null;
+      return hasUser &&
+        userData.get('role', '') in ['operations_admin', 'super_admin', 'admin'] &&
+        userData.get('accountStatus', '') == 'active' &&
+        incoming.keys().hasOnly(['id', 'taskId', 'action', 'actorUid', 'actorName', 'actorRole', 'channel', 'notes', 'answer', 'createdAt']) &&
         incoming.taskId == taskId &&
         incoming.actorUid == request.auth.uid &&
-        incoming.actorRole == userRole &&
-        userRole in ['operations_admin', 'super_admin', 'admin'] &&
-        getUserData().accountStatus == 'active' &&
+        incoming.actorRole == userData.get('role', '') &&
         incoming.action in ['ops_resolution', 'ops_dismissal'] &&
         incoming.channel in ['phone_call', 'whatsapp', 'radio', 'in_app'] &&
         incoming.actorName is string && incoming.actorName.size() >= 1 && incoming.actorName.size() <= 100 &&
@@ -663,12 +734,20 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
       
+      // Self-registration may only create an ordinary customer or a pending
+      // runner profile. Server-authoritative ranking/verification/payout/assignment
+      // fields are rejected on create; role/accountStatus are immutable thereafter.
       allow create: if isOwner(userId) &&
         request.resource.data.uid == userId &&
         request.resource.data.role in ['customer', 'runner'] &&
         (
           (request.resource.data.role == 'customer' &&
-            request.resource.data.accountStatus == 'active') ||
+            request.resource.data.accountStatus == 'active' &&
+            !request.resource.data.keys().hasAny([
+              'contactVerificationStatus', 'identityVerificationStatus', 'operationalApprovalStatus',
+              'activeTaskId', 'rating', 'completedTasksCount', 'isPromoted', 'promotionPlan',
+              'promotedUntil', 'adminNotes', 'permissions', 'approvedBy', 'approvedAt'
+            ])) ||
           (request.resource.data.role == 'runner' &&
             request.resource.data.accountStatus == 'pending' &&
             (!('contactVerificationStatus' in request.resource.data) ||
@@ -676,7 +755,11 @@ service cloud.firestore {
             (!('identityVerificationStatus' in request.resource.data) ||
               request.resource.data.identityVerificationStatus == 'not_started') &&
             (!('operationalApprovalStatus' in request.resource.data) ||
-              request.resource.data.operationalApprovalStatus == 'pending'))
+              request.resource.data.operationalApprovalStatus == 'pending') &&
+            !request.resource.data.keys().hasAny([
+              'activeTaskId', 'rating', 'completedTasksCount', 'isPromoted', 'promotionPlan',
+              'promotedUntil', 'adminNotes', 'permissions', 'approvedBy', 'approvedAt'
+            ]))
         );
 
       allow update: if isEmailVerified() && (
@@ -692,10 +775,33 @@ service cloud.firestore {
       allow delete: if false;
 
       // Runner Payouts Ledger Subcollection
+      // Ledger entries are written only by server-side Admin SDK payout handlers.
       match /payouts/{payoutId} {
         allow read: if (isOwner(userId) && isEmailVerified()) || isAdmin();
-        allow write: if isAdmin();
+        allow write: if false;
       }
+
+      // FCM device token registry subcollection (NotificationService.registerFcmToken).
+      // Owner-scoped only; no cross-user reads/writes, and payload is limited to
+      // the token document written by the client service.
+      match /fcm_tokens/{tokenId} {
+        allow read: if isOwner(userId) && isEmailVerified();
+        allow create, update: if isOwner(userId) &&
+          isEmailVerified() &&
+          tokenId.size() >= 16 &&
+          tokenId.size() <= 4096 &&
+          request.resource.data.keys().hasOnly(['token', 'updatedAt']) &&
+          request.resource.data.get('token', null) == tokenId &&
+          (!('updatedAt' in request.resource.data) ||
+            request.resource.data.get('updatedAt', null) is timestamp);
+        allow delete: if isOwner(userId) && isEmailVerified();
+      }
+    }
+
+    // Server-only task submission idempotency records.
+    // These are created and replayed exclusively by Firebase Admin SDK server code.
+    match /taskSubmissionIdempotency/{submissionKey} {
+      allow read, create, update, delete: if false;
     }
 
     // Tasks Collection
@@ -705,59 +811,16 @@ service cloud.firestore {
       // - Runner assigned to the task
       // - Active Runner in the same cityHub discovering unassigned task (status == 'request_received')
       // - Operations Admin
-      allow get: if isVerifiedOrAdmin() && (
-        resource.data.customerId == request.auth.uid ||
-        resource.data.assignedRunnerId == request.auth.uid ||
-        (
-          resource.data.status == 'request_received' &&
-          isRunnerForCity(resource.data.cityHub)
-        ) ||
-        isAdmin()
-      );
+      allow get: if canReadTaskData(resource.data);
 
       // List Query:
       // Validates that every document returned matches customer ownership, runner assignment,
       // available errand status strictly constrained to the runner's verified cityHub, or administrative access.
-      allow list: if isVerifiedOrAdmin() && (
-        resource.data.customerId == request.auth.uid ||
-        resource.data.assignedRunnerId == request.auth.uid ||
-        (
-          resource.data.status == 'request_received' &&
-          isRunnerForCity(resource.data.cityHub)
-        ) ||
-        isAdmin()
-      );
+      allow list: if canReadTaskData(resource.data);
 
-      // Task Creation:
-      // - Fails closed unless valid open /pilotConfigurations/current permits city, areas, category & hours
-      // - Requires verified email, customerPhone (+265), valid pickup/destination maps with landmarks
-      // - Prevents runner pre-assignment, plaintext PIN storage, fare below minimum, or payment spoofing
-      // - Operations admin can create a validated task on behalf of a customer
-      allow create: if isTaskPermittedByPilotConfig(request.resource.data) &&
-        isValidCustomerTaskSchedule(request.resource.data) &&
-        hasNoSpoofedTaskFieldsOnCreate(request.resource.data) &&
-        request.resource.data.estimatedFareMWK is int &&
-        request.resource.data.estimatedFareMWK >= 5000 &&
-        (
-          (
-            isEmailVerified() &&
-            request.resource.data.customerId == request.auth.uid &&
-            request.resource.data.status == 'request_received' &&
-            isValidMalawiPhoneRule(request.resource.data.customerPhone) &&
-            request.resource.data.keys().hasAll([
-              'id', 'referenceCode', 'customerId', 'customerPhone', 'category',
-              'cityHub', 'pickup', 'destination', 'estimatedFareMWK', 'status'
-            ])
-          ) ||
-          (
-            isAdmin() &&
-            request.resource.data.customerId is string &&
-            request.resource.data.keys().hasAll([
-              'id', 'referenceCode', 'customerId', 'category',
-              'cityHub', 'pickup', 'destination', 'estimatedFareMWK', 'status'
-            ])
-          )
-        );
+      // Task documents are created exclusively by authenticated server handlers
+      // using the Admin SDK, which bypasses client security rules.
+      allow create: if false;
 
       // Task Updates:
       // Strictly enforces immutability of creation parameters, financial figures, and identity.
@@ -774,32 +837,28 @@ service cloud.firestore {
       // Only operations administrators can delete documents.
       allow delete: if isAdmin();
 
-      // Isolated Handover Secrets Subcollection
-      // Document ID: /tasks/{taskId}/secrets/{secretId} (typically 'handover')
-      // CRITICAL: ONLY SERVER ADMIN SDK / ADMINS MAY WRITE SECRETS.
-      // VERIFIED CUSTOMERS MAY ONLY READ THEIR OWN TASK'S SECRET. RUNNERS ARE STRICTLY FORBIDDEN.
-      match /secrets/{secretId} {
+      // Isolated handover plaintext PIN. Only the owning verified customer may read it.
+      match /secrets/handover {
         allow read: if (
           isEmailVerified() &&
           exists(/databases/$(database)/documents/tasks/$(taskId)) &&
           get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid
-        ) || isAdmin();
+        );
+        allow create, update, delete: if false;
+      }
 
-        allow create, update, delete: if isAdmin();
+      // Server-only PIN verification hash. No Firestore client role may read or write it.
+      match /secrets/handover_verification {
+        allow read, create, update, delete: if false;
       }
 
       // Clarification Audits Subcollection (Phase 7C-4 Migration)
+      // Single task get() via isTaskParticipant; no duplicate isAdmin() fetch.
       match /clarification_audits/{auditId} {
-        allow read: if isVerifiedOrAdmin() && (
-          (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-           get(/databases/$(database)/documents/tasks/$(taskId)).data.customerId == request.auth.uid) ||
-          (exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-           get(/databases/$(database)/documents/tasks/$(taskId)).data.assignedRunnerId == request.auth.uid) ||
-          isAdmin()
-        );
+        allow read: if isAdmin() ||
+          (isEmailVerified() && isTaskParticipant(taskId));
 
         allow create: if isAuthenticated() &&
-          isAdmin() &&
           isValidClarificationAuditDoc(request.resource.data, taskId) &&
           isValidTaskTransitionForAudit(taskId, request.resource.data.action);
 
@@ -810,14 +869,15 @@ service cloud.firestore {
       // Written strictly by server-side dispatch transactions; readable only by the offered runner or Operations admin.
       // Private runner coordinates are never stored in offerEvents.
       match /offerEvents/{offerId} {
-        allow get: if isVerifiedOrAdmin() && (
-          offerId == request.auth.uid ||
-          resource.data.runnerId == request.auth.uid ||
-          isAdmin()
+        allow get: if isAdmin() || (
+          isEmailVerified() && (
+            offerId == request.auth.uid ||
+            resource.data.get('runnerId', null) == request.auth.uid
+          )
         );
-        allow list: if isVerifiedOrAdmin() && (
-          resource.data.runnerId == request.auth.uid ||
-          isAdmin()
+        allow list: if isAdmin() || (
+          isEmailVerified() &&
+          resource.data.get('runnerId', null) == request.auth.uid
         );
         allow create, update, delete: if false;
       }
@@ -841,33 +901,93 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Support-ticket create/update validation helpers.
+    // Client payloads: Ask TUMA escalation + customer tracking general-help
+    // create with status pending_admin_review; customers append messages and
+    // reset status pending_admin_review; moderators reply/update ticket state.
+    function isValidNewSupportTicket(ticketData) {
+      return ticketData.keys().hasAll(['createdBy', 'status']) &&
+        ticketData.get('status', '') == 'pending_admin_review' &&
+        ticketData.get('category', 'general') in ['general', 'operational', 'runner', 'financial'] &&
+        (!('chatHistory' in ticketData) ||
+          (ticketData.chatHistory is string && ticketData.chatHistory.size() > 0)) &&
+        !ticketData.keys().hasAny(['adminReply', 'repliedByUid', 'repliedByName', 'repliedAt']) &&
+        (!('claimedByUid' in ticketData) || ticketData.claimedByUid == null) &&
+        (!('claimedByName' in ticketData) || ticketData.claimedByName == null) &&
+        (!('claimedAt' in ticketData) || ticketData.claimedAt == null) &&
+        (!('assignedHistory' in ticketData) ||
+          (ticketData.assignedHistory is list && ticketData.assignedHistory.size() == 0)) &&
+        (!('messages' in ticketData) ||
+          (ticketData.messages is list && ticketData.messages.size() == 0));
+    }
+
+    function isSupportTicketMessagesAppendOnly(resData, reqData) {
+      let oldMessages = resData.get('messages', []);
+      let newMessages = reqData.get('messages', []);
+      return oldMessages is list && newMessages is list &&
+        newMessages.size() >= oldMessages.size() &&
+        newMessages.hasAll(oldMessages);
+    }
+
+    function isCustomerSupportTicketUpdate(resData, reqData) {
+      let diff = reqData.diff(resData).affectedKeys();
+      return isEmailVerified() &&
+        resData.get('createdBy', null) == request.auth.uid &&
+        resData.get('status', '') in [
+          'pending_admin_review', 'in_progress', 'replied', 'waiting_customer'
+        ] &&
+        reqData.get('createdBy', null) == resData.get('createdBy', null) &&
+        reqData.get('userId', null) == resData.get('userId', null) &&
+        reqData.get('userRole', null) == resData.get('userRole', null) &&
+        reqData.get('userEmail', null) == resData.get('userEmail', null) &&
+        reqData.get('chatHistory', null) == resData.get('chatHistory', null) &&
+        reqData.get('category', 'general') == resData.get('category', 'general') &&
+        reqData.get('adminReply', '') == resData.get('adminReply', '') &&
+        reqData.get('repliedByUid', null) == resData.get('repliedByUid', null) &&
+        reqData.get('repliedByName', null) == resData.get('repliedByName', null) &&
+        reqData.get('repliedAt', null) == resData.get('repliedAt', null) &&
+        reqData.get('status', '') == 'pending_admin_review' &&
+        diff.hasOnly(['messages', 'lastMessageAt', 'status', 'updatedAt']) &&
+        isSupportTicketMessagesAppendOnly(resData, reqData);
+    }
+
+    function isModeratorSupportTicketUpdate(resData, reqData) {
+      let diff = reqData.diff(resData).affectedKeys();
+      return reqData.get('createdBy', null) == resData.get('createdBy', null) &&
+        reqData.get('userId', null) == resData.get('userId', null) &&
+        reqData.get('userRole', null) == resData.get('userRole', null) &&
+        reqData.get('userEmail', null) == resData.get('userEmail', null) &&
+        reqData.get('chatHistory', null) == resData.get('chatHistory', null) &&
+        reqData.get('category', 'general') == resData.get('category', 'general') &&
+        reqData.get('createdAt', null) == resData.get('createdAt', null) &&
+        reqData.get('taskId', null) == resData.get('taskId', null) &&
+        reqData.get('taskReference', null) == resData.get('taskReference', null) &&
+        reqData.get('issueType', null) == resData.get('issueType', null) &&
+        reqData.get('status', '') in [
+          'pending_admin_review', 'in_progress', 'replied', 'waiting_customer',
+          'resolved', 'closed', 'cancelled'
+        ] &&
+        (!diff.hasAny(['repliedByUid']) ||
+          reqData.get('repliedByUid', null) == request.auth.uid) &&
+        diff.hasOnly([
+          'status', 'adminReply', 'repliedByUid', 'repliedByName', 'repliedAt',
+          'messages', 'lastMessageAt', 'updatedAt'
+        ]) &&
+        isSupportTicketMessagesAppendOnly(resData, reqData);
+    }
+
     // Support Tickets Collection
     match /support_tickets/{ticketId} {
-      allow read: if (
-        isEmailVerified() &&
-        resource.data.createdBy == request.auth.uid
-      ) || isAdmin() || (
-        isFinancialAdmin() &&
-        resource.data.get('category', 'general') == 'financial'
-      );
+      allow read: if canReadSupportTicket(resource.data);
       allow create: if (
-        isEmailVerified() &&
-        request.resource.data.createdBy == request.auth.uid
-      ) || isAdmin();
-      allow update: if isAdmin() || (
-        isEmailVerified() &&
-        resource.data.createdBy == request.auth.uid &&
-        request.resource.data.createdBy == resource.data.createdBy &&
-        request.resource.data.userId == resource.data.userId &&
-        request.resource.data.userRole == resource.data.userRole &&
-        request.resource.data.userEmail == resource.data.userEmail &&
-        request.resource.data.chatHistory == resource.data.chatHistory &&
-        request.resource.data.get('adminReply', '') == resource.data.get('adminReply', '') &&
-        request.resource.data.status in ['pending_admin_review', 'replied', 'waiting_customer'] &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'messages', 'lastMessageAt', 'status', 'updatedAt'
-        ])
-      );
+        (isEmailVerified() &&
+          request.resource.data.get('createdBy', null) == request.auth.uid) ||
+        isAdmin()
+      ) && isValidNewSupportTicket(request.resource.data);
+      allow update: if (
+        canModerateTicketCategory(resource.data.get('category', 'general')) &&
+        isModeratorSupportTicketUpdate(resource.data, request.resource.data)
+      ) || isCustomerSupportTicketUpdate(resource.data, request.resource.data);
       allow delete: if isAdmin();
     }
 
@@ -882,35 +1002,41 @@ service cloud.firestore {
       allow get: if (
         isEmailVerified() && (
           appId == ('op-app-' + request.auth.uid) ||
-          (resource != null && resource.data.uid == request.auth.uid)
+          (resource != null && resource.data.get('uid', null) == request.auth.uid)
         )
       ) || isAdmin();
-      allow list: if (isEmailVerified() && resource.data.uid == request.auth.uid) || isAdmin();
+      allow list: if (
+        isEmailVerified() && resource.data.get('uid', null) == request.auth.uid
+      ) || isAdmin();
       allow create: if isEmailVerified() &&
         appId == ('op-app-' + request.auth.uid) &&
         request.resource.data.uid == request.auth.uid &&
         request.resource.data.id == request.auth.uid &&
-        request.resource.data.status == 'submitted' &&
-        request.resource.data.completedProjectsCount == 0 &&
-        !request.resource.data.keys().hasAny([
-          'adminNotes',
-          'rejectionReason',
-          'suspensionReason',
-          'reviewedBy',
-          'reviewedAt',
-          'approvedBy',
-          'approvedAt'
+        request.resource.data.get('status', '') == 'submitted' &&
+        request.resource.data.get('completedProjectsCount', null) == 0 &&
+        (!('rating' in request.resource.data) ||
+          (request.resource.data.rating is number &&
+            request.resource.data.rating >= 5 &&
+            request.resource.data.rating <= 5)) &&
+        // Field whitelist also blocks moderation/approval metadata
+        // (moderationVersion, minValidListingVersion, adminNotes, etc.).
+        request.resource.data.keys().hasOnly([
+          'id', 'uid', 'fullName', 'professionalDisplayName', 'avatarUrl', 'bio',
+          'city', 'country', 'expertiseAreas', 'servicesOffered', 'experienceSummary',
+          'portfolioSamples', 'preferredLanguage', 'availability', 'contactEmail',
+          'contactPhone', 'status', 'rating', 'completedProjectsCount', 'createdAt',
+          'updatedAt'
         ]);
       allow update: if isAdmin() || (
         isEmailVerified() &&
-        resource.data.uid == request.auth.uid &&
-        resource.data.status in ['submitted', 'rejected'] &&
-        request.resource.data.uid == resource.data.uid &&
-        request.resource.data.id == resource.data.id &&
-        request.resource.data.status == 'submitted' &&
-        request.resource.data.completedProjectsCount == resource.data.completedProjectsCount &&
-        request.resource.data.rating == resource.data.rating &&
-        request.resource.data.createdAt == resource.data.createdAt &&
+        resource.data.get('uid', null) == request.auth.uid &&
+        resource.data.get('status', '') in ['submitted', 'rejected'] &&
+        request.resource.data.get('uid', null) == resource.data.get('uid', null) &&
+        request.resource.data.get('id', null) == resource.data.get('id', null) &&
+        request.resource.data.get('status', '') == 'submitted' &&
+        request.resource.data.get('completedProjectsCount', null) == resource.data.get('completedProjectsCount', null) &&
+        request.resource.data.get('rating', null) == resource.data.get('rating', null) &&
+        request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'fullName', 'professionalDisplayName', 'avatarUrl', 'bio', 'city', 'country',
           'expertiseAreas', 'servicesOffered', 'experienceSummary', 'portfolioSamples',
@@ -925,27 +1051,31 @@ service cloud.firestore {
     match /online_provider_profiles/{providerId} {
       allow get: if isAdmin() ||
         (isOwner(providerId) && isEmailVerified()) ||
-        (resource != null && resource.data.status == 'approved');
+        (resource != null && resource.data.get('status', '') == 'approved');
       allow list: if isAdmin() ||
         (isOwner(providerId) && isEmailVerified()) ||
-        resource.data.status == 'approved';
+        resource.data.get('status', '') == 'approved';
       allow create, update, delete: if isAdmin();
     }
 
-    function isApprovedOnlineProvider(providerUid) {
-      let profilePath = /databases/$(database)/documents/online_provider_profiles/$(providerUid);
-      return providerUid is string &&
-        providerUid.size() > 0 &&
-        exists(profilePath) &&
-        get(profilePath).data.get('status', '') == 'approved';
+    // Provider profile lookup shared by listing access/create/update helpers.
+    // Resolves profile existence + one get() evaluation per check.
+    function getOnlineProviderProfile(providerUid) {
+      let validId = providerUid is string && providerUid.size() > 0 && providerUid.size() <= 128;
+      let targetId = validId ? providerUid : '__invalid__';
+      let profilePath = /databases/$(database)/documents/online_provider_profiles/$(targetId);
+      return validId && exists(profilePath) ? get(profilePath).data : null;
     }
 
-    function isListingEpochValidForProvider(listingData, providerUid) {
-      let profilePath = /databases/$(database)/documents/online_provider_profiles/$(providerUid);
-      return providerUid is string &&
-        providerUid.size() > 0 &&
-        exists(profilePath) &&
-        listingData.get('providerModerationVersion', 0) >= get(profilePath).data.get('minValidListingVersion', 0);
+    // Combined approved-profile + listing moderation epoch check using one
+    // profile get() (previously separate approved-status and epoch checks each
+    // fetched the same profile document).
+    function isApprovedProviderListingAccess(listingData, providerUid) {
+      let profile = getOnlineProviderProfile(providerUid);
+      return profile != null &&
+        profile.get('status', '') == 'approved' &&
+        listingData.get('providerModerationVersion', 0) >=
+          profile.get('minValidListingVersion', 0);
     }
 
     function isValidOnlineListingBase(data, listingId) {
@@ -966,39 +1096,53 @@ service cloud.firestore {
         data.startingPriceMWK >= 5000;
     }
 
+    // Provider-owned listing creation: single profile get() verifies approved
+    // status and exact moderationVersion stamp in the same check.
+    function isValidProviderOwnedListingCreate(data, listingId) {
+      let profile = getOnlineProviderProfile(request.auth.uid);
+      return profile != null &&
+        profile.get('status', '') == 'approved' &&
+        data.get('providerId', null) == request.auth.uid &&
+        isValidOnlineListingBase(data, listingId) &&
+        data.get('status', '') in ['active', 'paused', 'pending_approval'] &&
+        data.get('providerStatus', '') == 'approved' &&
+        data.get('providerModerationVersion', null) is int &&
+        data.get('providerModerationVersion', -1) == profile.get('moderationVersion', 0) &&
+        !data.keys().hasAny([
+          'adminNotes',
+          'rejectionReason',
+          'suspensionReason',
+          'approvedBy',
+          'approvedAt',
+          'reviewedBy',
+          'reviewedAt',
+          'providerRating'
+        ]);
+    }
+
     // Online Service Listings
     match /online_service_listings/{listingId} {
       // Public collection-list access is disabled; public catalogue reads are mediated server-side.
       // Email-verified owners (querying where providerId == auth.uid) and active admins retain list access.
-      allow list: if isAdmin() || (isOwner(resource.data.providerId) && isEmailVerified());
+      allow list: if isAdmin() || (
+        isEmailVerified() &&
+        isOwner(resource.data.get('providerId', ''))
+      );
       allow get: if isAdmin() ||
-        (resource != null && isOwner(resource.data.providerId) && isEmailVerified()) ||
         (resource != null &&
-          resource.data.status == 'active' &&
+          isOwner(resource.data.get('providerId', '')) &&
+          isEmailVerified()) ||
+        (resource != null &&
+          resource.data.get('status', '') == 'active' &&
           resource.data.get('providerStatus', '') == 'approved' &&
-          isApprovedOnlineProvider(resource.data.providerId) &&
-          isListingEpochValidForProvider(resource.data, resource.data.providerId));
+          isApprovedProviderListingAccess(
+            resource.data,
+            resource.data.get('providerId', '')
+          ));
       allow create: if (
         (isAdmin() && isValidOnlineListingBase(request.resource.data, listingId)) ||
         (isEmailVerified() &&
-          request.resource.data.providerId == request.auth.uid &&
-          isValidOnlineListingBase(request.resource.data, listingId) &&
-          isApprovedOnlineProvider(request.auth.uid) &&
-          request.resource.data.status in ['active', 'paused', 'pending_approval'] &&
-          request.resource.data.providerStatus == 'approved' &&
-          request.resource.data.providerModerationVersion is int &&
-          request.resource.data.providerModerationVersion ==
-            get(/databases/$(database)/documents/online_provider_profiles/$(request.auth.uid)).data.get('moderationVersion', 0) &&
-          !request.resource.data.keys().hasAny([
-            'adminNotes',
-            'rejectionReason',
-            'suspensionReason',
-            'approvedBy',
-            'approvedAt',
-            'reviewedBy',
-            'reviewedAt',
-            'providerRating'
-          ]))
+          isValidProviderOwnedListingCreate(request.resource.data, listingId))
       );
       allow update: if (
         (isAdmin() &&
@@ -1006,18 +1150,16 @@ service cloud.firestore {
           request.resource.data.providerId == resource.data.providerId &&
           request.resource.data.id == resource.data.id) ||
         (isEmailVerified() &&
-          resource.data.providerId == request.auth.uid &&
-          isApprovedOnlineProvider(request.auth.uid) &&
-          isListingEpochValidForProvider(resource.data, request.auth.uid) &&
+          resource.data.get('providerId', null) == request.auth.uid &&
+          isApprovedProviderListingAccess(resource.data, request.auth.uid) &&
           isValidOnlineListingBase(request.resource.data, listingId) &&
           request.resource.data.providerId == resource.data.providerId &&
           request.resource.data.id == resource.data.id &&
           request.resource.data.createdAt == resource.data.createdAt &&
-          resource.data.status != 'suspended' &&
-          request.resource.data.status in ['active', 'paused'] &&
-          ('providerStatus' in resource.data) &&
-          resource.data.providerStatus == 'approved' &&
-          request.resource.data.providerStatus == resource.data.providerStatus &&
+          resource.data.get('status', '') != 'suspended' &&
+          request.resource.data.get('status', '') in ['active', 'paused'] &&
+          resource.data.get('providerStatus', '') == 'approved' &&
+          request.resource.data.get('providerStatus', '') == resource.data.get('providerStatus', '') &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'providerName',
             'providerAvatarUrl',
@@ -1040,65 +1182,287 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // ---- Online Project Workflow Helpers ----
+    // Resolve referenced workflow documents with one exists()+get() and a
+    // safe placeholder path when the supplied id is missing/malformed.
+    function getOnlineProjectRequestData(requestId) {
+      let validId = requestId is string && requestId.size() > 0 && requestId.size() <= 128;
+      let targetId = validId ? requestId : '__invalid__';
+      let requestPath = /databases/$(database)/documents/online_project_requests/$(targetId);
+      return validId && exists(requestPath) ? get(requestPath).data : null;
+    }
+
+    function getOnlineQuotationData(quotationId) {
+      let validId = quotationId is string && quotationId.size() > 0 && quotationId.size() <= 128;
+      let targetId = validId ? quotationId : '__invalid__';
+      let quotationPath = /databases/$(database)/documents/online_quotations/$(targetId);
+      return validId && exists(quotationPath) ? get(quotationPath).data : null;
+    }
+
+    function getOnlineProjectData(projectId) {
+      let validId = projectId is string && projectId.size() > 0 && projectId.size() <= 128;
+      let targetId = validId ? projectId : '__invalid__';
+      let projectPath = /databases/$(database)/documents/online_projects/$(targetId);
+      return validId && exists(projectPath) ? get(projectPath).data : null;
+    }
+
+    function isValidOnlineProjectRequestCreate(data, requestId) {
+      return requestId is string &&
+        requestId.size() > 0 &&
+        requestId.size() <= 128 &&
+        data.keys().hasAll([
+          'id', 'providerId', 'customerId', 'customerName', 'title', 'description',
+          'deliverables', 'customerRequirements', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'listingId', 'providerId', 'providerName', 'customerId', 'customerName',
+          'customerPhone', 'title', 'description', 'deliverables', 'customerRequirements',
+          'deadline', 'preferredLanguage', 'budgetRangeMWK', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.get('id', null) == requestId &&
+        data.get('customerId', null) == request.auth.uid &&
+        data.get('providerId', '') is string &&
+        data.get('providerId', '').size() > 0 &&
+        data.get('title', '') is string &&
+        data.get('title', '').size() > 0 &&
+        data.get('description', '') is string &&
+        data.get('description', '').size() > 0 &&
+        data.get('deliverables', null) is list &&
+        data.get('status', '') == 'request_submitted';
+    }
+
+    function isValidOnlineProjectRequestUpdate(resData, reqData) {
+      let diff = reqData.diff(resData).affectedKeys();
+      let sameIdentity = reqData.get('id', null) == resData.get('id', null) &&
+        reqData.get('customerId', null) == resData.get('customerId', null) &&
+        reqData.get('providerId', null) == resData.get('providerId', null) &&
+        reqData.get('createdAt', null) == resData.get('createdAt', null);
+      return sameIdentity && (
+        // Customer can refine requirements without changing status, cancel,
+        // or accept a quotation (state transition only).
+        (resData.get('customerId', null) == request.auth.uid && (
+          (reqData.get('status', '') == resData.get('status', '') &&
+           diff.hasOnly([
+             'title', 'description', 'deliverables', 'customerRequirements',
+             'deadline', 'preferredLanguage', 'budgetRangeMWK', 'updatedAt'
+           ])) ||
+          (reqData.get('status', '') == 'cancelled' &&
+           diff.hasOnly(['status', 'updatedAt'])) ||
+          (reqData.get('status', '') == 'quotation_accepted' &&
+           resData.get('status', '') in ['request_submitted', 'quotation_pending'] &&
+           diff.hasOnly(['status', 'updatedAt']))
+        )) ||
+        // Provider can only move response/state fields, never accept on the
+        // customer's behalf.
+        (resData.get('providerId', null) == request.auth.uid &&
+         reqData.get('status', '') in ['quotation_pending', 'declined', 'awaiting_provider_response'] &&
+         diff.hasOnly(['status', 'updatedAt']))
+      );
+    }
+
+    function isValidOnlineQuotationCreate(data, quotationId) {
+      let requestData = getOnlineProjectRequestData(data.get('requestId', ''));
+      return requestData != null &&
+        quotationId is string &&
+        quotationId.size() > 0 &&
+        quotationId.size() <= 128 &&
+        data.get('id', null) == quotationId &&
+        data.get('status', '') == 'pending' &&
+        data.get('providerId', null) == request.auth.uid &&
+        requestData.get('providerId', null) == request.auth.uid &&
+        data.get('customerId', null) == requestData.get('customerId', null) &&
+        data.get('professionalFeeMWK', null) is number &&
+        data.get('professionalFeeMWK', 0) > 0 &&
+        data.get('tumaServiceFeeMWK', null) is number &&
+        data.get('tumaServiceFeeMWK', 0) >= 5000 &&
+        data.get('totalAmountMWK', null) is number &&
+        data.get('totalAmountMWK', 0) ==
+          data.get('professionalFeeMWK', 0) + data.get('tumaServiceFeeMWK', 0) &&
+        data.get('versionNumber', null) == 1 &&
+        data.keys().hasOnly([
+          'id', 'requestId', 'providerId', 'providerName', 'customerId',
+          'professionalFeeMWK', 'tumaServiceFeeMWK', 'totalAmountMWK',
+          'scopeOfWork', 'deliverables', 'estimatedCompletionDays',
+          'includedRevisions', 'validityExpiryDate', 'termsAndConditions',
+          'status', 'versionNumber', 'createdAt', 'updatedAt'
+        ]);
+    }
+
+    function isValidOnlineQuotationProviderUpdate(resData, reqData) {
+      let diff = reqData.diff(resData).affectedKeys();
+      return resData.get('providerId', null) == request.auth.uid &&
+        resData.get('status', '') == 'pending' &&
+        reqData.get('status', '') == 'pending' &&
+        reqData.get('id', null) == resData.get('id', null) &&
+        reqData.get('requestId', null) == resData.get('requestId', null) &&
+        reqData.get('providerId', null) == resData.get('providerId', null) &&
+        reqData.get('customerId', null) == resData.get('customerId', null) &&
+        reqData.get('createdAt', null) == resData.get('createdAt', null) &&
+        reqData.get('professionalFeeMWK', null) is number &&
+        reqData.get('professionalFeeMWK', 0) > 0 &&
+        reqData.get('tumaServiceFeeMWK', null) is number &&
+        reqData.get('tumaServiceFeeMWK', 0) >= 5000 &&
+        reqData.get('totalAmountMWK', 0) ==
+          reqData.get('professionalFeeMWK', 0) + reqData.get('tumaServiceFeeMWK', 0) &&
+        diff.hasOnly([
+          'professionalFeeMWK', 'tumaServiceFeeMWK', 'totalAmountMWK',
+          'scopeOfWork', 'deliverables', 'estimatedCompletionDays',
+          'includedRevisions', 'validityExpiryDate', 'termsAndConditions',
+          'versionNumber', 'updatedAt'
+        ]);
+    }
+
+    function isValidOnlineProjectCreate(data, projectId) {
+      let quotation = getOnlineQuotationData(data.get('quotationId', ''));
+      return quotation != null &&
+        projectId is string &&
+        projectId.size() > 0 &&
+        projectId.size() <= 128 &&
+        data.get('id', null) == projectId &&
+        data.get('customerId', null) == request.auth.uid &&
+        quotation.get('status', '') == 'pending' &&
+        quotation.get('customerId', null) == request.auth.uid &&
+        data.get('quotationId', null) == quotation.get('id', null) &&
+        data.get('requestId', null) == quotation.get('requestId', null) &&
+        data.get('providerId', null) == quotation.get('providerId', null) &&
+        data.get('professionalFeeMWK', null) == quotation.get('professionalFeeMWK', null) &&
+        data.get('tumaServiceFeeMWK', null) == quotation.get('tumaServiceFeeMWK', null) &&
+        data.get('totalAmountMWK', null) == quotation.get('totalAmountMWK', null) &&
+        data.get('maxRevisions', null) == quotation.get('includedRevisions', null) &&
+        data.get('status', '') == 'quotation_accepted' &&
+        data.get('revisionCount', null) == 0 &&
+        data.get('deliveries', null) is list &&
+        data.get('deliveries', [1]).size() == 0 &&
+        data.keys().hasOnly([
+          'id', 'requestId', 'quotationId', 'providerId', 'providerName',
+          'customerId', 'customerName', 'title', 'description', 'status',
+          'professionalFeeMWK', 'tumaServiceFeeMWK', 'totalAmountMWK',
+          'deliveries', 'revisionCount', 'maxRevisions', 'createdAt', 'updatedAt'
+        ]) &&
+        // Payment/escrow/provider-earnings fields are server-authoritative.
+        !data.keys().hasAny([
+          'paymentStatus', 'paymentReference', 'paymentVerifiedAt',
+          'providerEarnings', 'providerPayoutMWK', 'tumaCommissionMWK',
+          'transactionReference', 'payoutStatus', 'escrowStatus', 'paidAt'
+        ]);
+    }
+
+    function onlineProjectImmutableFieldsUnchanged(resData, reqData) {
+      return reqData.get('id', null) == resData.get('id', null) &&
+        reqData.get('requestId', null) == resData.get('requestId', null) &&
+        reqData.get('quotationId', null) == resData.get('quotationId', null) &&
+        reqData.get('providerId', null) == resData.get('providerId', null) &&
+        reqData.get('customerId', null) == resData.get('customerId', null) &&
+        reqData.get('professionalFeeMWK', null) == resData.get('professionalFeeMWK', null) &&
+        reqData.get('tumaServiceFeeMWK', null) == resData.get('tumaServiceFeeMWK', null) &&
+        reqData.get('totalAmountMWK', null) == resData.get('totalAmountMWK', null) &&
+        reqData.get('maxRevisions', null) == resData.get('maxRevisions', null) &&
+        reqData.get('createdAt', null) == resData.get('createdAt', null) &&
+        reqData.get('paymentStatus', null) == resData.get('paymentStatus', null) &&
+        reqData.get('providerEarnings', null) == resData.get('providerEarnings', null) &&
+        reqData.get('paymentReference', null) == resData.get('paymentReference', null) &&
+        reqData.get('transactionReference', null) == resData.get('transactionReference', null) &&
+        reqData.get('paymentVerifiedAt', null) == resData.get('paymentVerifiedAt', null) &&
+        reqData.get('payoutStatus', null) == resData.get('payoutStatus', null) &&
+        reqData.get('escrowStatus', null) == resData.get('escrowStatus', null) &&
+        reqData.get('paidAt', null) == resData.get('paidAt', null) &&
+        reqData.get('providerPayoutMWK', null) == resData.get('providerPayoutMWK', null) &&
+        reqData.get('tumaCommissionMWK', null) == resData.get('tumaCommissionMWK', null);
+    }
+
+    function canUpdateOnlineProject(resData, reqData) {
+      let callerIsAdmin = isAdmin();
+      let diff = reqData.diff(resData).affectedKeys();
+      let callerCanEdit = callerIsAdmin || (
+        isEmailVerified() &&
+        (resData.get('customerId', null) == request.auth.uid ||
+         resData.get('providerId', null) == request.auth.uid)
+      );
+      return callerCanEdit &&
+        onlineProjectImmutableFieldsUnchanged(resData, reqData) && (
+        callerIsAdmin ||
+        (
+          isEmailVerified() && (
+            // Provider delivery submission (status -> submitted_for_review)
+            (resData.get('providerId', null) == request.auth.uid &&
+             resData.get('status', '') in [
+               'quotation_accepted', 'project_approved', 'in_progress', 'revision_requested'
+             ] &&
+             reqData.get('status', '') in ['in_progress', 'submitted_for_review'] &&
+             diff.hasOnly(['deliveries', 'status', 'updatedAt'])) ||
+            // Customer revision request or delivery acceptance/completion
+            (resData.get('customerId', null) == request.auth.uid &&
+             resData.get('status', '') == 'submitted_for_review' && (
+               (reqData.get('status', '') == 'revision_requested' &&
+                resData.get('revisionCount', 0) < resData.get('maxRevisions', 0) &&
+                reqData.get('revisionCount', -1) == resData.get('revisionCount', 0) + 1 &&
+                diff.hasOnly(['deliveries', 'revisionCount', 'status', 'updatedAt'])) ||
+               (reqData.get('status', '') == 'completed' &&
+                reqData.get('revisionCount', null) == resData.get('revisionCount', null) &&
+                diff.hasOnly(['deliveries', 'status', 'completedAt', 'updatedAt']))
+             ))
+          )
+        )
+      );
+    }
+
+    function isValidOnlineProjectReviewCreate(data, reviewId) {
+      let project = getOnlineProjectData(data.get('projectId', ''));
+      return project != null &&
+        reviewId is string &&
+        reviewId.size() > 0 &&
+        reviewId.size() <= 128 &&
+        data.get('id', null) == reviewId &&
+        data.get('projectId', null) == project.get('id', null) &&
+        data.get('customerId', null) == request.auth.uid &&
+        project.get('customerId', null) == request.auth.uid &&
+        project.get('status', '') == 'completed' &&
+        data.get('providerId', null) == project.get('providerId', null) &&
+        data.get('rating', null) is number &&
+        data.get('rating', 0) >= 1 &&
+        data.get('rating', 0) <= 5 &&
+        data.get('feedbackText', '') is string &&
+        data.keys().hasOnly([
+          'id', 'projectId', 'providerId', 'customerId', 'customerName',
+          'rating', 'feedbackText', 'createdAt'
+        ]);
+    }
+
     // Online Project Requests
     match /online_project_requests/{requestId} {
-      allow read: if (
+      allow read: if isAdmin() || (
         isEmailVerified() &&
-        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid)
-      ) || isAdmin();
+        (resource.data.get('customerId', null) == request.auth.uid ||
+         resource.data.get('providerId', null) == request.auth.uid)
+      );
       allow create: if isEmailVerified() &&
-        request.resource.data.customerId == request.auth.uid &&
-        request.resource.data.status == 'request_submitted';
+        isValidOnlineProjectRequestCreate(request.resource.data, requestId);
       allow update: if isAdmin() || (
         isEmailVerified() &&
-        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid) &&
-        request.resource.data.id == resource.data.id &&
-        request.resource.data.customerId == resource.data.customerId &&
-        request.resource.data.providerId == resource.data.providerId &&
-        request.resource.data.createdAt == resource.data.createdAt &&
-        request.resource.data.status in ['request_submitted', 'awaiting_provider_response', 'quotation_pending', 'quotation_accepted', 'declined', 'cancelled'] &&
-        (
-          // Customer can cancel or update requirements
-          (resource.data.customerId == request.auth.uid &&
-           (request.resource.data.status == resource.data.status || request.resource.data.status == 'cancelled')) ||
-          // Provider can respond or decline
-          (resource.data.providerId == request.auth.uid &&
-           request.resource.data.status in ['quotation_pending', 'declined', 'awaiting_provider_response']) ||
-          // Quotation accepted state transition
-          (request.resource.data.status == 'quotation_accepted' && resource.data.status in ['request_submitted', 'quotation_pending'])
-        )
+        (resource.data.get('customerId', null) == request.auth.uid ||
+         resource.data.get('providerId', null) == request.auth.uid) &&
+        isValidOnlineProjectRequestUpdate(resource.data, request.resource.data)
       );
       allow delete: if false;
     }
 
     // Online Quotations (Enforces minimum K5,000 service fee)
     match /online_quotations/{quotationId} {
-      allow read: if (
+      allow read: if isAdmin() || (
         isEmailVerified() &&
-        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid)
-      ) || isAdmin();
+        (resource.data.get('customerId', null) == request.auth.uid ||
+         resource.data.get('providerId', null) == request.auth.uid)
+      );
       allow create: if isEmailVerified() &&
-        request.resource.data.providerId == request.auth.uid &&
-        request.resource.data.status == 'pending' &&
-        request.resource.data.professionalFeeMWK > 0 &&
-        request.resource.data.tumaServiceFeeMWK >= 5000 &&
-        request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK;
+        isValidOnlineQuotationCreate(request.resource.data, quotationId);
       allow update: if isAdmin() || (
         isEmailVerified() && (
-          (resource.data.customerId == request.auth.uid &&
-            resource.data.status == 'pending' &&
-            request.resource.data.status in ['accepted', 'declined', 'revision_requested'] &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
-          (resource.data.providerId == request.auth.uid &&
-            resource.data.status == 'pending' &&
-            request.resource.data.id == resource.data.id &&
-            request.resource.data.requestId == resource.data.requestId &&
-            request.resource.data.providerId == resource.data.providerId &&
-            request.resource.data.customerId == resource.data.customerId &&
-            request.resource.data.createdAt == resource.data.createdAt &&
-            request.resource.data.professionalFeeMWK > 0 &&
-            request.resource.data.tumaServiceFeeMWK >= 5000 &&
-            request.resource.data.totalAmountMWK == request.resource.data.professionalFeeMWK + request.resource.data.tumaServiceFeeMWK)
+          // Customer acceptance/decline/revision request changes status only.
+          (resource.data.get('customerId', null) == request.auth.uid &&
+           resource.data.get('status', '') == 'pending' &&
+           request.resource.data.get('status', '') in ['accepted', 'declined', 'revision_requested'] &&
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          isValidOnlineQuotationProviderUpdate(resource.data, request.resource.data)
         )
       );
       allow delete: if false;
@@ -1106,51 +1470,14 @@ service cloud.firestore {
 
     // Online Projects
     match /online_projects/{projectId} {
-      allow read: if (
+      allow read: if isAdmin() || (
         isEmailVerified() &&
-        (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid)
-      ) || isAdmin();
-      allow create: if isEmailVerified() &&
-        request.resource.data.customerId == request.auth.uid &&
-        exists(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)) &&
-        get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.customerId == request.auth.uid &&
-        get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.status == 'pending' &&
-        request.resource.data.professionalFeeMWK == get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.professionalFeeMWK &&
-        request.resource.data.tumaServiceFeeMWK == get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.tumaServiceFeeMWK &&
-        request.resource.data.totalAmountMWK == get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.totalAmountMWK &&
-        request.resource.data.maxRevisions == get(/databases/$(database)/documents/online_quotations/$(request.resource.data.quotationId)).data.includedRevisions &&
-        request.resource.data.status == 'quotation_accepted';
-      allow update: if isEmailVerified() && (
-        request.resource.data.id == resource.data.id &&
-        request.resource.data.requestId == resource.data.requestId &&
-        request.resource.data.quotationId == resource.data.quotationId &&
-        request.resource.data.providerId == resource.data.providerId &&
-        request.resource.data.customerId == resource.data.customerId &&
-        request.resource.data.professionalFeeMWK == resource.data.professionalFeeMWK &&
-        request.resource.data.tumaServiceFeeMWK == resource.data.tumaServiceFeeMWK &&
-        request.resource.data.totalAmountMWK == resource.data.totalAmountMWK &&
-        request.resource.data.maxRevisions == resource.data.maxRevisions &&
-        request.resource.data.createdAt == resource.data.createdAt &&
-        request.resource.data.get('paymentStatus', null) == resource.data.get('paymentStatus', null) &&
-        request.resource.data.get('providerEarnings', null) == resource.data.get('providerEarnings', null) &&
-        request.resource.data.get('paymentReference', null) == resource.data.get('paymentReference', null) &&
-        request.resource.data.get('transactionReference', null) == resource.data.get('transactionReference', null) &&
-        (
-          // Admin project management (cancellation, dispute triage, status override)
-          isAdmin() ||
-          // Provider transitions
-          (resource.data.providerId == request.auth.uid &&
-           resource.data.status in ['quotation_accepted', 'project_approved', 'in_progress', 'revision_requested'] &&
-           request.resource.data.status in ['in_progress', 'submitted_for_review']) ||
-          // Customer transitions
-          (resource.data.customerId == request.auth.uid &&
-           resource.data.status == 'submitted_for_review' &&
-           (
-             (request.resource.data.status == 'revision_requested' && resource.data.revisionCount < resource.data.maxRevisions && request.resource.data.revisionCount == resource.data.revisionCount + 1) ||
-             (request.resource.data.status == 'completed' && request.resource.data.revisionCount == resource.data.revisionCount)
-           ))
-        )
+        (resource.data.get('customerId', null) == request.auth.uid ||
+         resource.data.get('providerId', null) == request.auth.uid)
       );
+      allow create: if isEmailVerified() &&
+        isValidOnlineProjectCreate(request.resource.data, projectId);
+      allow update: if canUpdateOnlineProject(resource.data, request.resource.data);
       allow delete: if false;
     }
 
@@ -1158,33 +1485,89 @@ service cloud.firestore {
     match /online_project_reviews/{reviewId} {
       allow read: if true;
       allow create: if isEmailVerified() &&
-        request.resource.data.customerId == request.auth.uid &&
-        exists(/databases/$(database)/documents/online_projects/$(request.resource.data.projectId)) &&
-        get(/databases/$(database)/documents/online_projects/$(request.resource.data.projectId)).data.customerId == request.auth.uid &&
-        get(/databases/$(database)/documents/online_projects/$(request.resource.data.projectId)).data.status == 'completed';
+        isValidOnlineProjectReviewCreate(request.resource.data, reviewId);
       allow update, delete: if isAdmin();
+    }
+
+    // Client-created safety incident reports start in the ops-review queue;
+    // triage/resolution fields are server/admin-only.
+    function isValidNewIncidentReport(data) {
+      return data.keys().hasAll([
+          'reporterId', 'reporterRole', 'reporterName', 'taskId',
+          'incidentType', 'description', 'status'
+        ]) &&
+        data.keys().hasOnly([
+          'reporterId', 'reporterRole', 'reporterName', 'taskId',
+          'incidentType', 'description', 'status', 'createdAt'
+        ]) &&
+        data.get('reporterId', null) == request.auth.uid &&
+        data.get('reporterRole', '') in ['customer', 'runner'] &&
+        data.get('status', '') == 'pending_ops_review' &&
+        data.get('reporterName', '') is string &&
+        data.get('reporterName', '').size() > 0 &&
+        data.get('taskId', '') is string &&
+        data.get('taskId', '').size() > 0 &&
+        data.get('incidentType', '') is string &&
+        data.get('incidentType', '').size() > 0 &&
+        data.get('description', '') is string &&
+        data.get('description', '').size() > 0 &&
+        (!('createdAt' in data) || data.get('createdAt', null) is timestamp);
+    }
+
+    // Client-created runner rating appeals start in the ops-review queue;
+    // appeal decisions/resolution metadata are server/admin-only.
+    function isValidNewRatingAppeal(data) {
+      return data.keys().hasAll([
+          'runnerId', 'runnerName', 'taskId', 'taskReferenceCode',
+          'customerRating', 'customerFeedback', 'appealReason', 'status'
+        ]) &&
+        data.keys().hasOnly([
+          'runnerId', 'runnerName', 'taskId', 'taskReferenceCode',
+          'customerRating', 'customerFeedback', 'appealReason', 'status',
+          'submittedAt'
+        ]) &&
+        data.get('runnerId', null) == request.auth.uid &&
+        data.get('status', '') == 'pending_ops_review' &&
+        data.get('runnerName', '') is string &&
+        data.get('runnerName', '').size() > 0 &&
+        data.get('taskId', '') is string &&
+        data.get('taskId', '').size() > 0 &&
+        data.get('taskReferenceCode', '') is string &&
+        data.get('taskReferenceCode', '').size() > 0 &&
+        data.get('customerRating', null) is number &&
+        data.get('customerRating', 0) >= 1 &&
+        data.get('customerRating', 0) <= 5 &&
+        data.get('customerFeedback', '') is string &&
+        data.get('appealReason', '') is string &&
+        data.get('appealReason', '').size() > 0 &&
+        (!('submittedAt' in data) || data.get('submittedAt', null) is timestamp);
     }
 
     // Incident Reports Collection (Safety & Dispute Triage)
     match /incident_reports/{reportId} {
-      allow read: if (isEmailVerified() && resource.data.reporterId == request.auth.uid) || isAdmin();
-      allow create: if isEmailVerified() && request.resource.data.reporterId == request.auth.uid;
+      allow read: if isAdmin() || (
+        isEmailVerified() &&
+        resource.data.get('reporterId', null) == request.auth.uid
+      );
+      allow create: if isEmailVerified() &&
+        isValidNewIncidentReport(request.resource.data);
       allow update, delete: if isAdmin();
     }
 
     // Rating Appeals Collection (Runner Dispute Appeals)
     match /rating_appeals/{appealId} {
-      allow read: if (isEmailVerified() && resource.data.runnerId == request.auth.uid) || isAdmin();
-      allow create: if isEmailVerified() && request.resource.data.runnerId == request.auth.uid;
+      allow read: if isAdmin() || (
+        isEmailVerified() &&
+        resource.data.get('runnerId', null) == request.auth.uid
+      );
+      allow create: if isEmailVerified() &&
+        isValidNewRatingAppeal(request.resource.data);
       allow update, delete: if isAdmin();
     }
 
     // Administrator Audit Logs (Server-Side Write Only, Super Admin Read Only)
     match /admin_audit_logs/{logId} {
-      allow read: if isAuthenticated() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        getUserData().role == 'super_admin' &&
-        getUserData().accountStatus == 'active';
+      allow read: if isSuperAdmin();
       allow write: if false;
     }
 

@@ -135,7 +135,7 @@ export class OnlineServiceService {
       const contentType = response.headers.get('content-type') || '';
       if (response.ok && !contentType.toLowerCase().includes('application/json')) {
         throw new Error(
-          'Online service catalogue backend is unavailable. Please ensure the local Firebase Functions Emulator is running on port 5001.'
+          'Online service catalogue backend is unavailable. Please ensure the local API server is running on port 8888.'
         );
       }
 

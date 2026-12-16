@@ -8,10 +8,14 @@ import {
   type PilotEvaluationResult,
 } from '../../../data/demoPilotRegistry';
 import { PilotConfigService } from '../../../services/pilotConfig.service';
-import { TumaDraftStorage } from '../../../data/tumaDraftStorage';
+import { TumaDraftStorage, type CustomerSubmissionIntent } from '../../../data/tumaDraftStorage';
 import { useConnectionStatus } from '../../common/ConnectionStatusBanner';
 import { useAuth } from '../../../context/AuthContext';
-import { TaskFirestoreService } from '../../../services/taskFirestore.service';
+import {
+  createTaskIdempotencyKey,
+  TaskFirestoreService,
+  TaskRepositoryError,
+} from '../../../services/taskFirestore.service';
 import { PaymentService } from '../../../services/payment.service';
 import { PricingEngine } from '../../../services/pricing.service';
 import { TaskService } from '../../../services/task.service';
@@ -140,6 +144,16 @@ export function useHireRunnerWizard({
   const [createdDisplayPin, setCreatedDisplayPin] = useState<string>('');
   const [isProductionTask, setIsProductionTask] = useState(false);
   const [validationError, setValidationError] = useState('');
+  /**
+   * Set when the server rejects a booking with PRICE_CHANGED. Holds the two
+   * figures so the review screen can show the customer exactly what changed
+   * before they re-submit. Cleared as soon as they confirm or edit.
+   */
+  const [priceChangeNotice, setPriceChangeNotice] = useState<{
+    message: string;
+    authoritativeFareMWK?: number;
+    quotedFareMWK?: number;
+  } | null>(null);
   const [isOpeningCheckout, setIsOpeningCheckout] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [paymentNotice, setPaymentNotice] = useState('');
@@ -154,6 +168,26 @@ export function useHireRunnerWizard({
   const isProductionCustomer = Boolean(
     isAuthenticated && !isPrototypeSession && emailVerified
   );
+  const [unresolvedSubmission, setUnresolvedSubmission] = useState<CustomerSubmissionIntent | null>(() =>
+    isProductionCustomer && user?.uid ? TumaDraftStorage.getCustomerSubmissionIntent(user.uid) : null
+  );
+
+  useEffect(() => {
+    if (!isProductionCustomer || !user?.uid) {
+      setUnresolvedSubmission(null);
+      return;
+    }
+    const syncIntent = () => {
+      const intent = TumaDraftStorage.getCustomerSubmissionIntent(user.uid);
+      setUnresolvedSubmission(intent);
+      if (isOpen && intent) {
+        setStep(3);
+      }
+    };
+    syncIntent();
+    window.addEventListener('tuma_submission_intent_updated', syncIntent);
+    return () => window.removeEventListener('tuma_submission_intent_updated', syncIntent);
+  }, [isOpen, isProductionCustomer, user?.uid]);
 
   // Auto-populate customer contact details if authenticated customer
   useEffect(() => {
@@ -242,12 +276,15 @@ export function useHireRunnerWizard({
   const selectedCategoryDef = SERVICE_CATEGORIES.find((c) => c.id === category) || SERVICE_CATEGORIES[0];
   const purchaseCategory = isPurchaseCategory(category);
 
+  // The base service fee is priced at the platform minimum by the server and
+  // is NOT category-dependent. selectedCategoryDef.basePriceMWK is display
+  // copy only and is deliberately not passed here — passing it made the quote
+  // diverge from the server's charge on every booking.
   const fareInput = {
     category,
     city,
     travelDistance,
     urgency,
-    categoryBasePriceMWK: selectedCategoryDef.basePriceMWK,
   };
   const transparentFare = PricingEngine.calculateTransparentFare(fareInput);
   const serviceFeeTotal = transparentFare.serviceFeeTotal;
@@ -318,6 +355,12 @@ export function useHireRunnerWizard({
 
   // Draft helper methods
   const handleSaveDraft = () => {
+    if (isProductionCustomer && user?.uid && TumaDraftStorage.getCustomerSubmissionIntent(user.uid)) {
+      setValidationError(
+        'Your previous request may already have been received. Retry the original submission before making changes or starting another request. This helps prevent duplicate errands.'
+      );
+      return;
+    }
     const draft = TumaDraftStorage.saveCustomerDraft({
       category,
       city,
@@ -348,6 +391,12 @@ export function useHireRunnerWizard({
   };
 
   const handleLoadDraft = () => {
+    if (isProductionCustomer && user?.uid && TumaDraftStorage.getCustomerSubmissionIntent(user.uid)) {
+      setValidationError(
+        'Your previous request may already have been received. Retry the original submission before making changes or starting another request. This helps prevent duplicate errands.'
+      );
+      return;
+    }
     if (!savedDraft) return;
     applyDraft(savedDraft);
     setStep(1);
@@ -356,6 +405,12 @@ export function useHireRunnerWizard({
   };
 
   const handleDiscardDraft = () => {
+    if (isProductionCustomer && user?.uid && TumaDraftStorage.getCustomerSubmissionIntent(user.uid)) {
+      setValidationError(
+        'Your previous request may already have been received. Retry the original submission before making changes or starting another request. This helps prevent duplicate errands.'
+      );
+      return;
+    }
     TumaDraftStorage.clearCustomerDraft();
     setSavedDraft(null);
     setDraftMessage('Draft discarded from this device.');
@@ -439,12 +494,162 @@ export function useHireRunnerWizard({
     setStep(3);
   };
 
+  const executeSubmissionWithIntent = async (
+    customerUid: string,
+    creationInput: TaskCreationInput,
+    idempotencyKey: string,
+    submissionSnapshot: string
+  ) => {
+    setIsSubmitting(true);
+    setValidationError('');
+    setPriceChangeNotice(null);
+
+    try {
+      const canonicalTask = await TaskFirestoreService.createTask(creationInput, {
+        idempotencyKey,
+        timeoutMs: 30_000,
+      });
+      const resolvedPin = await TaskFirestoreService.getCustomerHandoverSecret(canonicalTask.id);
+
+      TumaDraftStorage.clearCustomerSubmissionIntent(customerUid);
+      TumaDraftStorage.clearCustomerDraft();
+      setUnresolvedSubmission(null);
+      setSavedDraft(null);
+
+      setCreatedCanonicalTask(canonicalTask);
+      setCreatedDisplayPin(resolvedPin || '');
+      setIsProductionTask(true);
+
+      if (onTaskCreated) {
+        const legacyTask = TaskService.buildTask({
+          title: canonicalTask.title,
+          category: canonicalTask.category,
+          description: canonicalTask.description,
+          pickupLocation: {
+            city: canonicalTask.cityHub,
+            area: canonicalTask.pickup.area,
+            landmark: canonicalTask.pickup.landmark,
+          },
+          dropoffLocation: {
+            city: canonicalTask.cityHub,
+            area: canonicalTask.destination.area,
+            landmark: canonicalTask.destination.landmark,
+          },
+          urgency: canonicalTask.urgency,
+          customerName: canonicalTask.customerName,
+          customerPhone: canonicalTask.customerPhone,
+          estimatedDistanceKm:
+            creationInput.travelDistanceRange === 'same_area'
+              ? 2
+              : creationInput.travelDistanceRange === 'short_trip'
+                ? 4
+                : creationInput.travelDistanceRange === 'medium_trip'
+                  ? 8
+                  : creationInput.travelDistanceRange === 'longer_trip'
+                    ? 15
+                    : 4.5,
+        });
+        legacyTask.id = canonicalTask.id;
+        legacyTask.securityPin = resolvedPin || '';
+        onTaskCreated(legacyTask);
+      }
+
+      setStep(4);
+    } catch (err) {
+      console.error('[HireRunnerModal] Task creation failed:', err);
+
+      // The server refused the booking because its authoritative fare differs
+      // from the figure this customer was shown. Nothing was committed, so we
+      // clear the pending intent and surface a re-confirm prompt. We must NOT
+      // silently retry with the new price — the customer has to see it.
+      if (err instanceof TaskRepositoryError && err.code === 'PRICE_CHANGED') {
+        TumaDraftStorage.clearCustomerSubmissionIntent(customerUid);
+        setUnresolvedSubmission(null);
+        setPriceChangeNotice({
+          message: err.message,
+          authoritativeFareMWK: (err.originalError as any)?.authoritativeFareMWK,
+          quotedFareMWK: (err.originalError as any)?.quotedFareMWK,
+        });
+        setStep(3);
+        return;
+      }
+
+      const isDefinitivePreCommitRejection =
+        err instanceof TaskRepositoryError &&
+        (err.code === 'INVALID_ARGUMENT' ||
+          err.code === 'UNAUTHENTICATED' ||
+          err.code === 'PERMISSION_DENIED');
+
+      if (isDefinitivePreCommitRejection) {
+        TumaDraftStorage.clearCustomerSubmissionIntent(customerUid);
+        setUnresolvedSubmission(null);
+        setValidationError(err.message);
+      } else {
+        const savedIntent = TumaDraftStorage.saveCustomerSubmissionIntent({
+          customerUid,
+          idempotencyKey,
+          snapshot: submissionSnapshot,
+          creationInput,
+          status: 'uncertain',
+        });
+        setUnresolvedSubmission(savedIntent);
+        setValidationError(
+          'Your previous request may already have been received. Retry the original submission before making changes or starting another request. This helps prevent duplicate errands.'
+        );
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRetryUnresolvedSubmission = async () => {
+    if (!isOnline) {
+      setValidationError(
+        'You are offline. Your previous request is still saved on this device. Retry the original submission when reconnected.'
+      );
+      return;
+    }
+    if (!isProductionCustomer || !user?.uid) {
+      setValidationError('Please sign in with your verified Customer account to retry your submission.');
+      return;
+    }
+    if (isSubmitting) return;
+
+    const activeIntent = TumaDraftStorage.getCustomerSubmissionIntent(user.uid);
+    if (!activeIntent) return;
+
+    let originalInput: TaskCreationInput;
+    try {
+      originalInput = activeIntent.creationInput ?? (JSON.parse(activeIntent.snapshot) as TaskCreationInput);
+    } catch {
+      setValidationError(
+        'The saved submission snapshot could not be read safely. Please contact TUMA support before creating a new errand.'
+      );
+      return;
+    }
+
+    await executeSubmissionWithIntent(
+      user.uid,
+      originalInput,
+      activeIntent.idempotencyKey,
+      activeIntent.snapshot
+    );
+  };
+
   // Final Errand Submission
   const handleSubmitErrand = async () => {
     if (!isOnline) {
       handleSaveDraft();
       setValidationError('You are offline. Your errand request has been saved as a draft on this device — not submitted. You can review and submit when reconnected.');
       return;
+    }
+
+    if (isProductionCustomer && user?.uid) {
+      const existingIntent = TumaDraftStorage.getCustomerSubmissionIntent(user.uid);
+      if (existingIntent) {
+        await handleRetryUnresolvedSubmission();
+        return;
+      }
     }
 
     const effectivePhone = customerPhone.trim() || profile?.phoneNumber || '';
@@ -480,9 +685,6 @@ export function useHireRunnerWizard({
         return;
       }
 
-      setIsSubmitting(true);
-      setValidationError('');
-
       const creationInput: TaskCreationInput = {
         customerId: user.uid,
         customerName: profile?.fullName || user.displayName || customerName.trim() || 'Valued Customer',
@@ -510,55 +712,34 @@ export function useHireRunnerWizard({
         isScheduled,
         preferredDate: isScheduled ? preferredDate : undefined,
         urgency,
+        // The exact figure shown on the review screen. Sent so the server can
+        // refuse the booking rather than charge a different amount.
+        estimatedFareMWK: serviceFeeTotal,
+        fareBreakdown: transparentFare,
         paymentPreference,
         hasItemBudget: hasEffectiveItemBudget,
         itemBudgetMWK: hasEffectiveItemBudget ? effectiveItemBudget : undefined,
         itemBudgetNote: hasEffectiveItemBudget && itemBudgetNote.trim() ? itemBudgetNote.trim() : undefined,
       };
 
-      try {
-        const canonicalTask = await TaskFirestoreService.createTask(creationInput);
-        const resolvedPin = await TaskFirestoreService.getCustomerHandoverSecret(canonicalTask.id);
+      const submissionSnapshot = JSON.stringify(creationInput);
+      const idempotencyKey = createTaskIdempotencyKey();
 
-        TumaDraftStorage.clearCustomerDraft();
-        setSavedDraft(null);
+      const pendingIntent = TumaDraftStorage.saveCustomerSubmissionIntent({
+        customerUid: user.uid,
+        idempotencyKey,
+        snapshot: submissionSnapshot,
+        creationInput,
+        status: 'pending',
+      });
+      setUnresolvedSubmission(pendingIntent);
 
-        setCreatedCanonicalTask(canonicalTask);
-        setCreatedDisplayPin(resolvedPin || '');
-        setIsProductionTask(true);
-
-        if (onTaskCreated) {
-          const legacyTask = TaskService.buildTask({
-            title: canonicalTask.title,
-            category: canonicalTask.category,
-            description: canonicalTask.description,
-            pickupLocation: {
-              city: canonicalTask.cityHub,
-              area: canonicalTask.pickup.area,
-              landmark: canonicalTask.pickup.landmark,
-            },
-            dropoffLocation: {
-              city: canonicalTask.cityHub,
-              area: canonicalTask.destination.area,
-              landmark: canonicalTask.destination.landmark,
-            },
-            urgency: canonicalTask.urgency,
-            customerName: canonicalTask.customerName,
-            customerPhone: canonicalTask.customerPhone,
-            estimatedDistanceKm: travelDistance === 'same_area' ? 2 : travelDistance === 'short_trip' ? 4 : travelDistance === 'medium_trip' ? 8 : travelDistance === 'longer_trip' ? 15 : 4.5,
-          });
-          legacyTask.id = canonicalTask.id;
-          legacyTask.securityPin = resolvedPin || '';
-          onTaskCreated(legacyTask);
-        }
-
-        setStep(4);
-      } catch (err) {
-        console.error('[HireRunnerModal] Task creation failed:', err);
-        setValidationError(err instanceof Error ? err.message : 'Failed to submit errand. Please check your connection and try again.');
-      } finally {
-        setIsSubmitting(false);
-      }
+      await executeSubmissionWithIntent(
+        user.uid,
+        creationInput,
+        idempotencyKey,
+        submissionSnapshot
+      );
       return;
     }
 
@@ -751,14 +932,18 @@ export function useHireRunnerWizard({
     isProductionTask,
     validationError,
     setValidationError,
+    priceChangeNotice,
+    setPriceChangeNotice,
     isOpeningCheckout,
     isCheckoutOpen,
     paymentNotice,
     copiedCode,
-    // draft storage
+    // draft storage & unresolved submission protection
     savedDraft,
     draftMessage,
     setDraftMessage,
+    unresolvedSubmission,
+    isSubmissionLocked: Boolean(unresolvedSubmission),
     handleSaveDraft,
     handleLoadDraft,
     handleDiscardDraft,
@@ -766,6 +951,7 @@ export function useHireRunnerWizard({
     handleProceedToLocations,
     handleProceedToReview,
     handleSubmitErrand,
+    handleRetryUnresolvedSubmission,
     handleTrackCurrentTask,
     handleStartPayChanguCheckout,
     handleCopyCodeAndPin,

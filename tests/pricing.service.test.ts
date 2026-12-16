@@ -40,6 +40,10 @@ describe('authoritative pricing', () => {
   });
 
   it('digital service pricing follows the approved MWK page tiers', () => {
+    // Current approved regime (functions/pricing-config.js): digital tasks
+    // price at the K5,000 minimum base with no transport fee, 80/20 split.
+    // (This previously expected a superseded K9,500 / 70-30 regime that
+    // exists nowhere in pricing-config.js.)
     const result = PricingEngine.calculateAuthoritativeFare({
       category: 'document_formatting',
       city: 'Lilongwe',
@@ -47,11 +51,27 @@ describe('authoritative pricing', () => {
       pageCount: 8,
     });
 
-    expect(result.baseServiceFeeMWK).toBe(9500);
-    expect(result.runnerEarningsMWK).toBe(6650);
-    expect(result.tumaCommissionMWK).toBe(2850);
-    expect(result.serviceFeeTotalMWK).toBe(9500);
+    expect(result.baseServiceFeeMWK).toBe(5000);
+    expect(result.runnerEarningsMWK).toBe(4000);
+    expect(result.tumaCommissionMWK).toBe(1000);
+    expect(result.serviceFeeTotalMWK).toBe(5000);
     expect(result.serviceFeeTotalMWK).toBe(result.runnerEarningsMWK + result.tumaCommissionMWK);
+  });
+
+  it('server engine charges handling surcharges identically to the client', () => {
+    const task = {
+      category: 'grocery_market',
+      travelDistanceRange: 'medium_trip' as const,
+      urgency: 'express' as const,
+      cargoWeightKg: 16,
+      additionalStopsCount: 1,
+    };
+    const clientFare = PricingEngine.calculateAuthoritativeFare(task);
+    const serverFare = calculateAuthoritativeServiceFare(task);
+
+    expect(serverFare.complexityAdjustmentFeeMWK).toBe(6250 + 3750);
+    expect(serverFare.serviceFeeTotalMWK).toBe(clientFare.serviceFeeTotalMWK);
+    expect(serverFare.runnerEarningsMWK).toBe(clientFare.runnerEarningsMWK);
   });
 
   it('Firebase payment pricing stays aligned with the client pricing engine', () => {

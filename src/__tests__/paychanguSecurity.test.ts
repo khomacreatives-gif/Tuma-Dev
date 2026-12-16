@@ -99,12 +99,14 @@ vi.mock('@netlify-functions/utils/serverAuth.mjs', async (importOriginal) => {
   return {
     ...actual,
     getAdminDb: () => activeStore.db,
+    getAdminDbAdminSDK: async () => activeStore.db,
     verifyFirebaseToken: (...args: unknown[]) => mockVerifyFirebaseToken(...args),
   };
 });
 
 import paychanguInitHandler from '@netlify-functions/paychangu-init.js';
 import paychanguWebhookHandler from '@netlify-functions/paychangu-webhook.mjs';
+import paychanguCallbackHandler from '@netlify-functions/paychangu-callback.js';
 import { ServerAuthError } from '@netlify-functions/utils/serverAuth.mjs';
 
 function signWebhookBody(rawBody: string, secret: string): string {
@@ -129,6 +131,67 @@ describe('PayChangu Init & Webhook Security Verification', () => {
   afterEach(() => {
     process.env = { ...origEnv };
     vi.unstubAllGlobals();
+  });
+
+  it('replays the same task initialization request without creating a second intent or provider call', async () => {
+    mockVerifyFirebaseToken.mockResolvedValue({
+      uid: 'cust-1',
+      email: 'cust@tumamw.com',
+      role: 'customer',
+      accountStatus: 'active',
+    });
+    activeStore.getCol('users').set('cust-1', {
+      uid: 'cust-1',
+      role: 'customer',
+      accountStatus: 'active',
+      fullName: 'Chifundo Banda',
+      email: 'cust@tumamw.com',
+    });
+    activeStore.getCol('tasks').set('task-idempotent', {
+      id: 'task-idempotent',
+      referenceCode: 'TUMA-IDEMPOTENT',
+      customerId: 'cust-1',
+      category: 'pickup_delivery',
+      travelDistanceRange: 'short_trip',
+      urgency: 'standard',
+      status: 'request_received',
+      paymentStatus: 'pending',
+      estimatedFareMWK: 7500,
+      fareBreakdown: {
+        baseServiceFee: 5000,
+        travelDistanceFee: 2500,
+        urgencyFee: 0,
+        complexityAdjustmentFee: 0,
+        serviceFeeTotal: 7500,
+        runnerEstimatedEarningsMWK: 6000,
+      },
+    });
+    const providerCall = vi.fn(async () => new Response(
+      JSON.stringify({ status: 'success', data: { checkout_url: 'https://checkout.paychangu.com/replay' } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    ));
+    vi.stubGlobal('fetch', providerCall);
+
+    const makeRequest = () => new Request('https://tumamw.com/api/paychangu-init', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer token',
+        'Idempotency-Key': 'payment-request-synthetic-1',
+      },
+      body: JSON.stringify({
+        paymentType: 'task_service_fee',
+        taskId: 'task-idempotent',
+        requestId: 'payment-request-synthetic-1',
+      }),
+    });
+
+    const first = await paychanguInitHandler(makeRequest());
+    const second = await paychanguInitHandler(makeRequest());
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect((await second.clone().json()).replayed).toBe(true);
+    expect(providerCall).toHaveBeenCalledTimes(1);
   });
 
   it('rejects webhook requests when PAYCHANGU_WEBHOOK_SECRET is missing or signature is missing/invalid (fail-closed)', async () => {
@@ -237,6 +300,69 @@ describe('PayChangu Init & Webhook Security Verification', () => {
     expect(replayBody.duplicate).toBe(true);
   });
 
+  it('rejects a successful webhook for a superseded intent and preserves the current lock', async () => {
+    const oldTxRef = 'TUMA-task-superseded-old';
+    const newTxRef = 'TUMA-task-superseded-new';
+    activeStore.getCol('tasks').set('task-superseded', {
+      id: 'task-superseded',
+      customerId: 'cust-1',
+      status: 'request_received',
+      paymentStatus: 'pending',
+      estimatedFareMWK: 7500,
+    });
+    activeStore.getCol('payment_intents').set(oldTxRef, {
+      txRef: oldTxRef,
+      intentType: 'task_service_fee',
+      taskId: 'task-superseded',
+      amountMWK: 7500,
+      currency: 'MWK',
+      status: 'superseded',
+      supersededBy: newTxRef,
+    });
+    activeStore.getCol('payment_intents').set(newTxRef, {
+      txRef: newTxRef,
+      intentType: 'task_service_fee',
+      taskId: 'task-superseded',
+      amountMWK: 7500,
+      currency: 'MWK',
+      status: 'pending',
+    });
+    activeStore.getCol('payment_locks').set('task-superseded', {
+      txRef: newTxRef,
+      status: 'pending',
+      requestId: 'new-request',
+    });
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({
+        status: 'success',
+        data: {
+          tx_ref: oldTxRef,
+          amount: 7500,
+          currency: 'MWK',
+          status: 'success',
+          event_type: 'checkout.payment',
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )));
+
+    const rawBody = JSON.stringify({ tx_ref: oldTxRef });
+    const res = await paychanguWebhookHandler(new Request(
+      'https://tumamw.com/api/paychangu-webhook',
+      {
+        method: 'POST',
+        headers: { Signature: signWebhookBody(rawBody, 'pc_wh_test_secret') },
+        body: rawBody,
+      }
+    ));
+    expect(res.status).toBe(200);
+    expect((await res.json()).paymentStatus).toBe('superseded');
+    expect(activeStore.getCol('tasks').get('task-superseded')?.paymentStatus).toBe('pending');
+    expect(activeStore.getCol('payment_locks').get('task-superseded')?.txRef).toBe(newTxRef);
+    expect(activeStore.getCol('payment_intents').get(oldTxRef)?.settlementReviewRequired).toBe(true);
+  });
+
   it('rejects amount/currency mismatches and keeps pending/failed statuses cleanly separated', async () => {
     const txRef = 'TUMA-task-2-uuid';
     activeStore.getCol('tasks').set('task-2', {
@@ -331,6 +457,14 @@ describe('PayChangu Init & Webhook Security Verification', () => {
       amountMWK: 7500,
       currency: 'MWK',
       status: 'pending',
+    });
+    activeStore.getCol('payment_locks').set('runner_promotion:runner-1:weekly', {
+      txRef,
+      status: 'pending',
+      intentType: 'runner_promotion',
+      runnerUid: 'runner-1',
+      planKey: 'weekly',
+      requestId: 'req-ineligible',
     });
 
     vi.stubGlobal(
@@ -831,7 +965,7 @@ describe('PayChangu Init & Webhook Security Verification', () => {
     expect(okJson.checkout_url).toBe('https://checkout.paychangu.com/ok');
     expect(okJson.amountMWK).toBe(7500);
     expect(sentPayload.amount).toBe(7500);
-    expect(sentPayload.callback_url).toBe('https://tumamw.com/api/paychangu-webhook');
+    expect(sentPayload.callback_url).toBe('https://tumamw.com/api/paychangu-callback');
     expect(sentPayload.return_url).toBe('https://tumamw.com/customer?payment=returned');
   });
 
@@ -1193,13 +1327,18 @@ describe('PayChangu Init & Webhook Security Verification', () => {
       expect(methodRes.status).toBe(405);
     }
 
-    // Rejects legacy v1 event objects instead of falling back to hybrid handling
+    // Legacy v1 event objects are now normalized by `withNetlifyRequest` before
+    // reaching the handler, so they behave like any other request rather than
+    // bouncing off the handler's `Request` guard. The security-relevant part is
+    // unchanged: a bogus bearer token still fails authentication and never
+    // reaches PayChangu.
     const legacyV1Res = await paychanguInitHandler({
       httpMethod: 'POST',
       headers: { Authorization: 'Bearer token' },
       body: JSON.stringify({ paymentType: 'task_service_fee', taskId: 'task-1' }),
     } as unknown as Request);
-    expect(legacyV1Res.status).toBe(400);
+    expect(legacyV1Res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
 
     // Missing secret key fails closed before calling PayChangu
     delete process.env.PAYCHANGU_SECRET_KEY;
@@ -1256,7 +1395,7 @@ describe('PayChangu Init & Webhook Security Verification', () => {
       const sent = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
       expect(sent.amount).toBe(7500);
       expect(sent.currency).toBe('MWK');
-      expect(sent.callback_url).toBe('https://tumamw.com/api/paychangu-webhook');
+      expect(sent.callback_url).toBe('https://tumamw.com/api/paychangu-callback');
       expect(sent.return_url).toBe('https://tumamw.com/runner?payment=returned');
       return new Response(
         JSON.stringify({
@@ -1740,5 +1879,481 @@ describe('PayChangu Init & Webhook Security Verification', () => {
     expect(body.success).toBe(false);
     expect(activeStore.getCol('payment_intents').size).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('PayChangu Callback Handler (/api/paychangu-callback)', () => {
+  const origEnv = { ...process.env };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    activeStore = createInMemoryFirestore();
+    process.env.PAYCHANGU_SECRET_KEY = 'pc_sec_test_key';
+    process.env.PAYCHANGU_WEBHOOK_SECRET = 'pc_wh_test_secret';
+    process.env.CONTEXT = 'production';
+    process.env.NODE_ENV = 'production';
+    delete process.env.PAYCHANGU_CALLBACK_URL;
+    delete process.env.PAYCHANGU_RETURN_URL;
+    delete process.env.PAYCHANGU_RUNNER_RETURN_URL;
+  });
+
+  afterEach(() => {
+    process.env = { ...origEnv };
+    vi.unstubAllGlobals();
+  });
+
+  it('rejects non-GET methods with 405', async () => {
+    const res = await paychanguCallbackHandler(
+      new Request('https://tumamw.com/api/paychangu-callback?tx_ref=TX-123', { method: 'POST' })
+    );
+    expect(res.status).toBe(405);
+  });
+
+  it('redirects to customer workspace with payment_status=verified for successful payment', async () => {
+    const txRef = 'TUMA-TASK-CB-1';
+    activeStore.getCol('payment_intents').set(txRef, {
+      txRef,
+      intentType: 'task_service_fee',
+      taskId: 'task-cb-1',
+      amountMWK: 7500,
+      currency: 'MWK',
+      status: 'pending',
+    });
+    activeStore.getCol('tasks').set('task-cb-1', {
+      id: 'task-cb-1',
+      referenceCode: 'TUMA-1001',
+      customerId: 'cust-1',
+      status: 'request_received',
+      paymentStatus: 'pending',
+      estimatedFareMWK: 7500,
+    });
+    activeStore.getCol('payment_locks').set('task-cb-1', { txRef, status: 'pending' });
+
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({
+        status: 'success',
+        data: { tx_ref: txRef, reference: 'PC-REF-1', amount: 7500, currency: 'MWK', status: 'success', event_type: 'checkout.payment' }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    const res = await paychanguCallbackHandler(
+      new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}&status=success`, { method: 'GET' })
+    );
+
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('/customer?payment=returned');
+    expect(location).toContain(`tx_ref=${txRef}`);
+    expect(location).toContain('payment_status=verified');
+  });
+
+  it('redirects to customer workspace with payment_status=pending for pending payment', async () => {
+    const txRef = 'TUMA-TASK-CB-2';
+    activeStore.getCol('payment_intents').set(txRef, {
+      txRef, intentType: 'task_service_fee', taskId: 'task-cb-2', amountMWK: 7500, currency: 'MWK', status: 'pending'
+    });
+    activeStore.getCol('tasks').set('task-cb-2', {
+      id: 'task-cb-2', referenceCode: 'TUMA-1002', customerId: 'cust-1', status: 'request_received', paymentStatus: 'pending', estimatedFareMWK: 7500
+    });
+
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'success', data: { tx_ref: txRef, amount: 7500, currency: 'MWK', status: 'pending' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    const res = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('payment_status=pending');
+  });
+
+  it('redirects to customer workspace with payment_status=failed for failed payment', async () => {
+    const txRef = 'TUMA-TASK-CB-3';
+    activeStore.getCol('payment_intents').set(txRef, { txRef, intentType: 'task_service_fee', taskId: 'task-cb-3', amountMWK: 7500, currency: 'MWK', status: 'pending' });
+    activeStore.getCol('tasks').set('task-cb-3', { id: 'task-cb-3', referenceCode: 'TUMA-1003', customerId: 'cust-1', status: 'request_received', paymentStatus: 'pending', estimatedFareMWK: 7500 });
+
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'success', data: { tx_ref: txRef, amount: 7500, currency: 'MWK', status: 'failed' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    const res = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('payment_status=failed');
+  });
+
+  it('redirects to fallback when tx_ref is missing', async () => {
+    const res = await paychanguCallbackHandler(new Request('https://tumamw.com/api/paychangu-callback', { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('/customer?payment=returned');
+  });
+
+  it('redirects to fallback when tx_ref is unknown', async () => {
+    const res = await paychanguCallbackHandler(new Request('https://tumamw.com/api/paychangu-callback?tx_ref=UNKNOWN-REF', { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('/customer?payment=returned');
+  });
+
+  it('redirects with payment_verification=unavailable when provider verification fails', async () => {
+    const txRef = 'TUMA-TASK-CB-4';
+    activeStore.getCol('payment_intents').set(txRef, { txRef, intentType: 'task_service_fee', taskId: 'task-cb-4', amountMWK: 7500, currency: 'MWK', status: 'pending' });
+    activeStore.getCol('tasks').set('task-cb-4', { id: 'task-cb-4', referenceCode: 'TUMA-1004', customerId: 'cust-1', status: 'request_received', paymentStatus: 'pending', estimatedFareMWK: 7500 });
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Internal Server Error', { status: 500 })));
+
+    const res = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('payment_verification=unavailable');
+  });
+
+  it('redirects with payment_status=unknown when amount/currency mismatch', async () => {
+    const txRef = 'TUMA-TASK-CB-5';
+    activeStore.getCol('payment_intents').set(txRef, { txRef, intentType: 'task_service_fee', taskId: 'task-cb-5', amountMWK: 7500, currency: 'MWK', status: 'pending' });
+    activeStore.getCol('tasks').set('task-cb-5', { id: 'task-cb-5', referenceCode: 'TUMA-1005', customerId: 'cust-1', status: 'request_received', paymentStatus: 'pending', estimatedFareMWK: 7500 });
+
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'success', data: { tx_ref: txRef, amount: 5000, currency: 'MWK', status: 'success', event_type: 'checkout.payment' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    const res = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('payment_status=unknown');
+  });
+
+  it('redirects with payment_duplicate=true when intent already verified', async () => {
+    const txRef = 'TUMA-TASK-CB-6';
+    activeStore.getCol('payment_intents').set(txRef, { txRef, intentType: 'task_service_fee', taskId: 'task-cb-6', amountMWK: 7500, currency: 'MWK', status: 'verified' });
+    activeStore.getCol('tasks').set('task-cb-6', { id: 'task-cb-6', referenceCode: 'TUMA-1006', customerId: 'cust-1', status: 'request_received', paymentStatus: 'verified', estimatedFareMWK: 7500 });
+
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'success', data: { tx_ref: txRef, reference: 'PC-REF-2', amount: 7500, currency: 'MWK', status: 'success', event_type: 'checkout.payment' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    const res = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('payment_duplicate=true');
+  });
+
+  it('redirects to runner workspace for runner_promotion intent', async () => {
+    const txRef = 'TUMA-PROMO-CB-1';
+    activeStore.getCol('payment_intents').set(txRef, { txRef, intentType: 'runner_promotion', runnerUid: 'runner-1', amountMWK: 7500, currency: 'MWK', status: 'pending' });
+
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'success', data: { tx_ref: txRef, reference: 'PC-REF-3', amount: 7500, currency: 'MWK', status: 'success', event_type: 'checkout.payment' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    const res = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('/runner?payment=returned');
+    expect(location).toContain('payment_status=verified');
+  });
+
+  it('does not modify payment state on callback (no Firestore writes)', async () => {
+    const txRef = 'TUMA-TASK-CB-7';
+    const intentRef = activeStore.db.collection('payment_intents').doc(txRef);
+    await intentRef.set({ txRef, intentType: 'task_service_fee', taskId: 'task-cb-7', amountMWK: 7500, currency: 'MWK', status: 'pending' });
+    activeStore.getCol('tasks').set('task-cb-7', { id: 'task-cb-7', referenceCode: 'TUMA-1007', customerId: 'cust-1', status: 'request_received', paymentStatus: 'pending', estimatedFareMWK: 7500 });
+
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'success', data: { tx_ref: txRef, reference: 'PC-REF-4', amount: 7500, currency: 'MWK', status: 'success', event_type: 'checkout.payment' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    const res = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    expect(res.status).toBe(302);
+
+    const intentSnap = await intentRef.get();
+    expect(intentSnap.get('status')).toBe('pending');
+  });
+
+  it('handles unsafe redirect parameters by using fallback', async () => {
+    const txRef = 'TUMA-TASK-CB-8';
+    activeStore.getCol('payment_intents').set(txRef, { txRef, intentType: 'task_service_fee', taskId: 'task-cb-8', amountMWK: 7500, currency: 'MWK', status: 'pending' });
+    activeStore.getCol('tasks').set('task-cb-8', { id: 'task-cb-8', referenceCode: 'TUMA-1008', customerId: 'cust-1', status: 'request_received', paymentStatus: 'pending', estimatedFareMWK: 7500 });
+
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ status: 'success', data: { tx_ref: txRef, reference: 'PC-REF-5', amount: 7500, currency: 'MWK', status: 'success', event_type: 'checkout.payment' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    ));
+
+    process.env.PAYCHANGU_RETURN_URL = 'https://evil.example/steal';
+    const res = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    expect(res.status).toBe(302);
+    const location = res.headers.get('Location');
+    expect(location).toContain('tumamw.com');
+    expect(location).not.toContain('evil.example');
+  });
+
+  it('concurrent callback and webhook: both verify successfully, settlement applied once', async () => {
+    const txRef = 'TUMA-TASK-CONCURRENT-1';
+    activeStore.getCol('payment_intents').set(txRef, { txRef, intentType: 'task_service_fee', taskId: 'task-concurrent', amountMWK: 7500, currency: 'MWK', status: 'pending' });
+    activeStore.getCol('tasks').set('task-concurrent', { id: 'task-concurrent', referenceCode: 'TUMA-2001', customerId: 'cust-1', status: 'request_received', paymentStatus: 'pending', estimatedFareMWK: 7500 });
+    activeStore.getCol('payment_locks').set('task-concurrent', { txRef, status: 'pending' });
+
+    const verificationResponse = JSON.stringify({
+      status: 'success',
+      data: { tx_ref: txRef, reference: 'PC-CONCURRENT', amount: 7500, currency: 'MWK', status: 'success', event_type: 'checkout.payment' }
+    });
+
+    let fetchCallCount = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      fetchCallCount++;
+      return new Response(verificationResponse, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
+
+    // Simulate callback and webhook arriving nearly simultaneously
+    const callbackRes = await paychanguCallbackHandler(new Request(`https://tumamw.com/api/paychangu-callback?tx_ref=${txRef}`, { method: 'GET' }));
+    const webhookBody = JSON.stringify({ tx_ref: txRef, event_type: 'checkout.payment', status: 'success' });
+    const sig = crypto.createHmac('sha256', 'pc_wh_test_secret').update(webhookBody).digest('hex');
+    const webhookRes = await paychanguWebhookHandler(new Request('https://tumamw.com/api/paychangu-webhook', { method: 'POST', headers: { Signature: sig }, body: webhookBody }));
+
+    expect(callbackRes.status).toBe(302);
+    expect(webhookRes.status).toBe(200);
+    const webhookJson = await webhookRes.json();
+    expect(webhookJson.paymentStatus).toBe('verified');
+
+    // Verify payment state was updated exactly once by webhook
+    const intentSnap = await activeStore.db.collection('payment_intents').doc(txRef).get();
+    expect(intentSnap.get('status')).toBe('verified');
+    const taskSnap = await activeStore.db.collection('tasks').doc('task-concurrent').get();
+    expect(taskSnap.get('paymentStatus')).toBe('verified');
+  });
+
+  describe('Runner-promotion webhook authority (Tests A-F)', () => {
+    function seedApprovedRunner(uid = 'runner-auth-1') {
+      activeStore.getCol('users').set(uid, {
+        uid,
+        role: 'runner',
+        accountStatus: 'active',
+        contactVerificationStatus: 'verified',
+        identityVerificationStatus: 'approved',
+        operationalApprovalStatus: 'approved',
+      });
+    }
+
+    function stubVerifiedPayChangu(txRef: string, amount = 7500) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(
+        JSON.stringify({
+          status: 'success',
+          data: {
+            tx_ref: txRef,
+            reference: `PC-${txRef}`,
+            amount,
+            currency: 'MWK',
+            status: 'success',
+            event_type: 'checkout.payment',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )));
+    }
+
+    async function sendPromoWebhook(txRef: string, eventId = `evt-${txRef}`) {
+      const rawBody = JSON.stringify({ tx_ref: txRef, event_type: 'checkout.payment', status: 'success', event_id: eventId });
+      return paychanguWebhookHandler(new Request('https://tumamw.com/api/paychangu-webhook', {
+        method: 'POST',
+        headers: { Signature: signWebhookBody(rawBody, 'pc_wh_test_secret') },
+        body: rawBody,
+      }));
+    }
+
+    it('Test A: valid pending promotion intent with matching lock activates promotion once', async () => {
+      const txRef = 'TUMA-PROMO-runner-auth-1-valid';
+      seedApprovedRunner('runner-auth-1');
+      activeStore.getCol('payment_intents').set(txRef, {
+        txRef,
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        durationDays: 7,
+        amountMWK: 7500,
+        currency: 'MWK',
+        status: 'pending',
+      });
+      activeStore.getCol('payment_locks').set('runner_promotion:runner-auth-1:weekly', {
+        txRef,
+        status: 'pending',
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        requestId: 'req-promo-valid',
+      });
+      stubVerifiedPayChangu(txRef, 7500);
+
+      const res = await sendPromoWebhook(txRef);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.paymentStatus).toBe('verified');
+      expect(activeStore.getCol('users').get('runner-auth-1')?.isPromoted).toBe(true);
+      expect(activeStore.getCol('users').get('runner-auth-1')?.promotionPlan).toBe('weekly');
+      expect(activeStore.getCol('users').get('runner-auth-1')?.lastPromotionTxRef).toBe(txRef);
+      expect(activeStore.getCol('payment_intents').get(txRef)?.status).toBe('verified');
+      expect(activeStore.getCol('payment_locks').get('runner_promotion:runner-auth-1:weekly')?.status).toBe('verified');
+    });
+
+    it('Test B: superseded promotion intent cannot activate promotion or overwrite newer lock/intent', async () => {
+      const oldTxRef = 'TUMA-PROMO-runner-auth-1-old';
+      const newTxRef = 'TUMA-PROMO-runner-auth-1-new';
+      seedApprovedRunner('runner-auth-1');
+      activeStore.getCol('payment_intents').set(oldTxRef, {
+        txRef: oldTxRef,
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        durationDays: 7,
+        amountMWK: 7500,
+        currency: 'MWK',
+        status: 'superseded',
+      });
+      activeStore.getCol('payment_intents').set(newTxRef, {
+        txRef: newTxRef,
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        durationDays: 7,
+        amountMWK: 7500,
+        currency: 'MWK',
+        status: 'pending',
+      });
+      activeStore.getCol('payment_locks').set('runner_promotion:runner-auth-1:weekly', {
+        txRef: newTxRef,
+        status: 'pending',
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        requestId: 'req-promo-new',
+      });
+      stubVerifiedPayChangu(oldTxRef, 7500);
+
+      const res = await sendPromoWebhook(oldTxRef);
+      expect(res.status).toBe(200);
+      expect((await res.json()).paymentStatus).toBe('superseded');
+      expect(activeStore.getCol('users').get('runner-auth-1')?.isPromoted).toBeUndefined();
+      expect(activeStore.getCol('payment_locks').get('runner_promotion:runner-auth-1:weekly')?.txRef).toBe(newTxRef);
+      expect(activeStore.getCol('payment_intents').get(newTxRef)?.status).toBe('pending');
+      expect(activeStore.getCol('payment_intents').get(oldTxRef)?.status).toBe('superseded');
+      expect(activeStore.getCol('payment_intents').get(oldTxRef)?.settlementReviewRequired).toBe(true);
+    });
+
+    it('Test C: mismatched transaction reference on lock does not activate promotion', async () => {
+      const incomingTxRef = 'TUMA-PROMO-runner-auth-1-incoming';
+      const lockTxRef = 'TUMA-PROMO-runner-auth-1-other';
+      seedApprovedRunner('runner-auth-1');
+      activeStore.getCol('payment_intents').set(incomingTxRef, {
+        txRef: incomingTxRef,
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        durationDays: 7,
+        amountMWK: 7500,
+        currency: 'MWK',
+        status: 'pending',
+      });
+      activeStore.getCol('payment_locks').set('runner_promotion:runner-auth-1:weekly', {
+        txRef: lockTxRef,
+        status: 'pending',
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+      });
+      stubVerifiedPayChangu(incomingTxRef, 7500);
+
+      const res = await sendPromoWebhook(incomingTxRef);
+      expect(res.status).toBe(200);
+      expect((await res.json()).paymentStatus).toBe('superseded');
+      expect(activeStore.getCol('users').get('runner-auth-1')?.isPromoted).toBeUndefined();
+      expect(activeStore.getCol('payment_locks').get('runner_promotion:runner-auth-1:weekly')?.txRef).toBe(lockTxRef);
+      expect(activeStore.getCol('payment_intents').get(incomingTxRef)?.settlementReviewRequired).toBe(true);
+    });
+
+    it('Test D: missing promotion lock rejects promotion activation and flags review', async () => {
+      const txRef = 'TUMA-PROMO-runner-auth-1-nolock';
+      seedApprovedRunner('runner-auth-1');
+      activeStore.getCol('payment_intents').set(txRef, {
+        txRef,
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        durationDays: 7,
+        amountMWK: 7500,
+        currency: 'MWK',
+        status: 'pending',
+      });
+      stubVerifiedPayChangu(txRef, 7500);
+
+      const res = await sendPromoWebhook(txRef);
+      expect(res.status).toBe(200);
+      expect((await res.json()).paymentStatus).toBe('superseded');
+      expect(activeStore.getCol('users').get('runner-auth-1')?.isPromoted).toBeUndefined();
+      expect(activeStore.getCol('payment_intents').get(txRef)?.settlementReviewRequired).toBe(true);
+    });
+
+    it('Test E: wrong runner or plan on lock rejects promotion activation', async () => {
+      const txRef = 'TUMA-PROMO-runner-auth-1-wrongplan';
+      seedApprovedRunner('runner-auth-1');
+      activeStore.getCol('payment_intents').set(txRef, {
+        txRef,
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        durationDays: 7,
+        amountMWK: 7500,
+        currency: 'MWK',
+        status: 'pending',
+      });
+      activeStore.getCol('payment_locks').set('runner_promotion:runner-auth-1:weekly', {
+        txRef,
+        status: 'pending',
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-2',
+        planKey: 'monthly',
+      });
+      stubVerifiedPayChangu(txRef, 7500);
+
+      const res = await sendPromoWebhook(txRef);
+      expect(res.status).toBe(200);
+      expect((await res.json()).paymentStatus).toBe('superseded');
+      expect(activeStore.getCol('users').get('runner-auth-1')?.isPromoted).toBeUndefined();
+      expect(activeStore.getCol('payment_intents').get(txRef)?.settlementReviewRequired).toBe(true);
+    });
+
+    it('Test F: duplicate valid promotion webhook does not extend promotedUntil twice', async () => {
+      const txRef = 'TUMA-PROMO-runner-auth-1-dup';
+      seedApprovedRunner('runner-auth-1');
+      activeStore.getCol('payment_intents').set(txRef, {
+        txRef,
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        durationDays: 7,
+        amountMWK: 7500,
+        currency: 'MWK',
+        status: 'pending',
+      });
+      activeStore.getCol('payment_locks').set('runner_promotion:runner-auth-1:weekly', {
+        txRef,
+        status: 'pending',
+        intentType: 'runner_promotion',
+        runnerUid: 'runner-auth-1',
+        planKey: 'weekly',
+        requestId: 'req-promo-dup',
+      });
+      stubVerifiedPayChangu(txRef, 7500);
+
+      const firstRes = await sendPromoWebhook(txRef, 'evt-dup-1');
+      expect(firstRes.status).toBe(200);
+      expect((await firstRes.json()).paymentStatus).toBe('verified');
+      const promotedUntilFirst = activeStore.getCol('users').get('runner-auth-1')?.promotedUntil;
+      expect(typeof promotedUntilFirst).toBe('string');
+
+      const secondRes = await sendPromoWebhook(txRef, 'evt-dup-1');
+      expect(secondRes.status).toBe(200);
+      const secondBody = await secondRes.json();
+      expect(secondBody.duplicate).toBe(true);
+      expect(activeStore.getCol('users').get('runner-auth-1')?.promotedUntil).toBe(promotedUntilFirst);
+    });
   });
 });

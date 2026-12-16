@@ -123,6 +123,11 @@ describe('Super Admin Authorization, Session Hardening & Bootstrap', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     installMockBrowserStorage();
+    // Emulator-injected project env (GCLOUD_PROJECT etc. under
+    // emulators:exec) would conflict with the bootstrap test's target.
+    for (const key of ['GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT', 'GCP_PROJECT', 'FIREBASE_CONFIG', 'FIREBASE_PROJECT_ID']) {
+      delete process.env[key];
+    }
   });
 
   it('authorizes strictly active, non-demo super_admin profiles and rejects all other roles/statuses', () => {
@@ -170,7 +175,7 @@ describe('Super Admin Authorization, Session Hardening & Bootstrap', () => {
   });
 
   it('blocks demo authentication for administrator roles and discards tampered admin localStorage sessions', () => {
-    for (const role of ['admin', 'operations_admin', 'super_admin'] as const) {
+    for (const role of ['admin', 'operations_admin', 'super_admin', 'financial_admin'] as const) {
       expect(() => AuthService.signInDemo(role, 'Fake Admin', 'fake@tumamw.com')).toThrow(
         /Demo sessions cannot grant administrator access/i
       );
@@ -208,18 +213,18 @@ describe('Super Admin Authorization, Session Hardening & Bootstrap', () => {
   });
 
   it('initiates Firebase password reset only after server confirmation and reports delivery status truthfully', async () => {
-    mockHttpsCallable.mockImplementation(() => async () => ({
-      data: {
-        success: true,
-        targetUid: 'ops-uid-9',
-        email: 'ops9@tumamw.com',
-        fullName: 'Ops Nine',
-        role: 'operations_admin',
-        accountStatus: 'active',
-        previousRole: 'customer',
-        auditId: 'audit-99',
-      },
-    }));
+    // AdminManagementService now calls /api/admin-management directly
+    // (Netlify-only); mock fetch instead of the old Firebase callable.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      success: true,
+      targetUid: 'ops-uid-9',
+      email: 'ops9@tumamw.com',
+      fullName: 'Ops Nine',
+      role: 'operations_admin',
+      accountStatus: 'active',
+      previousRole: 'customer',
+      auditId: 'audit-99',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
 
     const resultOk = await AdminManagementService.assignAdminRole('ops9@tumamw.com', 'operations_admin', {
       sendPasswordReset: true,
@@ -236,6 +241,7 @@ describe('Super Admin Authorization, Session Hardening & Bootstrap', () => {
     expect(resultFail.success).toBe(true);
     expect(resultFail.passwordResetInitiated).toBe(false);
     expect(resultFail.passwordResetError).toMatch(/Email\/Password/i);
+    vi.unstubAllGlobals();
   });
 
   it('bootstraps info@tumamw.com idempotently without hardcoded passwords and preserves non-role profile fields', async () => {

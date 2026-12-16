@@ -1,5 +1,4 @@
-import { httpsCallable } from 'firebase/functions';
-import { auth, functions } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import { AuthService } from './auth.service';
 import type { OpsAdminRole } from '../lib/opsAuthorization';
 import type { AccountStatus } from '../types';
@@ -60,15 +59,10 @@ export interface UpdateAdminStatusResult {
   passwordResetError?: string;
 }
 
-function isFunctionsEndpointUnavailable(error: unknown): boolean {
-  const code = typeof error === 'object' && error !== null ? String((error as { code?: unknown }).code || '') : '';
-  return (
-    code === 'functions/not-found' ||
-    code === 'functions/unavailable' ||
-    code === 'functions/internal'
-  );
-}
-
+// Netlify-only: admin management goes straight to /api/admin-management.
+// (Previously a Firebase callable was primary with Netlify fallback on
+// not-found/unavailable/internal — that could double-execute non-idempotent
+// POSTs if the callable committed and then errored.)
 async function getVerifiedIdToken(): Promise<string> {
   const currentUser = auth.currentUser;
   if (!currentUser || currentUser.uid.startsWith('demo-')) {
@@ -134,16 +128,7 @@ async function tryInitiateFirebasePasswordReset(
 export class AdminManagementService {
   public static async listAdmins(): Promise<ListAdminAccountsResponse> {
     await getVerifiedIdToken();
-    try {
-      const callable = httpsCallable<void, ListAdminAccountsResponse>(functions, 'listAdminAccounts');
-      const response = await callable();
-      return response.data;
-    } catch (error) {
-      if (isFunctionsEndpointUnavailable(error)) {
-        return callNetlifyAdminApi<ListAdminAccountsResponse>('GET');
-      }
-      throw error;
-    }
+    return callNetlifyAdminApi<ListAdminAccountsResponse>('GET');
   }
 
   public static async assignAdminRole(
@@ -154,23 +139,9 @@ export class AdminManagementService {
     await getVerifiedIdToken();
     const normalizedEmail = email.trim().toLowerCase();
 
-    let serverResult: Omit<AssignAdminRoleResult, 'passwordResetInitiated' | 'passwordResetError'>;
-    try {
-      const callable = httpsCallable<
-        { email: string; role: OpsAdminRole },
-        Omit<AssignAdminRoleResult, 'passwordResetInitiated' | 'passwordResetError'>
-      >(functions, 'assignAdminRole');
-      const response = await callable({ email: normalizedEmail, role });
-      serverResult = response.data;
-    } catch (error) {
-      if (isFunctionsEndpointUnavailable(error)) {
-        serverResult = await callNetlifyAdminApi<
-          Omit<AssignAdminRoleResult, 'passwordResetInitiated' | 'passwordResetError'>
-        >('POST', { email: normalizedEmail, role });
-      } else {
-        throw error;
-      }
-    }
+    const serverResult = await callNetlifyAdminApi<
+      Omit<AssignAdminRoleResult, 'passwordResetInitiated' | 'passwordResetError'>
+    >('POST', { email: normalizedEmail, role });
 
     if (!options.sendPasswordReset) {
       return {
@@ -194,23 +165,9 @@ export class AdminManagementService {
   ): Promise<UpdateAdminStatusResult> {
     await getVerifiedIdToken();
 
-    let serverResult: Omit<UpdateAdminStatusResult, 'passwordResetInitiated' | 'passwordResetError'>;
-    try {
-      const callable = httpsCallable<
-        { targetUid: string; accountStatus: 'active' | 'disabled' },
-        Omit<UpdateAdminStatusResult, 'passwordResetInitiated' | 'passwordResetError'>
-      >(functions, 'updateAdminAccountStatus');
-      const response = await callable({ targetUid, accountStatus });
-      serverResult = response.data;
-    } catch (error) {
-      if (isFunctionsEndpointUnavailable(error)) {
-        serverResult = await callNetlifyAdminApi<
-          Omit<UpdateAdminStatusResult, 'passwordResetInitiated' | 'passwordResetError'>
-        >('PATCH', { targetUid, accountStatus });
-      } else {
-        throw error;
-      }
-    }
+    const serverResult = await callNetlifyAdminApi<
+      Omit<UpdateAdminStatusResult, 'passwordResetInitiated' | 'passwordResetError'>
+    >('PATCH', { targetUid, accountStatus });
 
     if (accountStatus === 'active' && options.sendPasswordResetOnReactivate && serverResult.email) {
       const resetOutcome = await tryInitiateFirebasePasswordReset(serverResult.email);

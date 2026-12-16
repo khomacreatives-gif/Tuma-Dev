@@ -170,7 +170,7 @@ export function RunnerWorkspaceModal({
       user.uid,
       (tasks) => {
         const mapped = tasks.map((t) => toRunnerDashboardTask(t));
-        const active = mapped.find((t) => t.progressStatus !== 'completed') || null;
+        const active = mapped.find((t) => t.progressStatus !== 'completed' && t.progressStatus !== 'cancelled') || null;
         const completed = mapped.filter((t) => t.progressStatus === 'completed');
         setActiveRunnerTask(active);
         setCompletedTasks(completed);

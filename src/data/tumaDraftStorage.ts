@@ -6,7 +6,20 @@ import {
   RunnerTaskNoteDraft,
   RunnerTransportOption,
 } from '../types';
+import type { TaskCreationInput } from '../types/task';
 import { isDemoModeAllowed } from '../lib/workspaceAccess';
+
+export interface CustomerSubmissionIntent {
+  customerUid: string;
+  idempotencyKey: string;
+  snapshot: string;
+  creationInput?: TaskCreationInput;
+  status: 'pending' | 'uncertain';
+  createdAt: string;
+  updatedAt: string;
+  taskId?: string;
+  referenceCode?: string;
+}
 
 export interface RunnerApplicationDraft {
   step: 0 | 1 | 2 | 3 | 4;
@@ -45,6 +58,7 @@ export interface OnlineProviderApplicationDraft {
 }
 
 const CUSTOMER_DRAFT_KEY = 'tuma_customer_request_draft_v1';
+const CUSTOMER_SUBMISSION_INTENT_KEY = 'tuma_customer_submission_intent_v1';
 const RUNNER_APP_DRAFT_KEY = 'tuma_runner_application_draft_v1';
 const ONLINE_PROVIDER_DRAFT_KEY = 'tuma_online_provider_draft_v1';
 const RUNNER_DRAFT_PREFIX = 'tuma_runner_task_draft_';
@@ -147,6 +161,87 @@ export const TumaDraftStorage = {
     try {
       localStorage.removeItem(CUSTOMER_DRAFT_KEY);
       window.dispatchEvent(new CustomEvent('tuma_draft_updated'));
+    } catch {
+      // ignore
+    }
+  },
+
+  saveCustomerSubmissionIntent(intent: {
+    customerUid: string;
+    idempotencyKey: string;
+    snapshot: string;
+    creationInput?: TaskCreationInput;
+    status: 'pending' | 'uncertain';
+    taskId?: string;
+    referenceCode?: string;
+  }): CustomerSubmissionIntent {
+    const nowIso = new Date().toISOString();
+    let map: Record<string, CustomerSubmissionIntent> = {};
+    try {
+      const raw = localStorage.getItem(CUSTOMER_SUBMISSION_INTENT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          map = parsed as Record<string, CustomerSubmissionIntent>;
+        }
+      }
+    } catch {
+      map = {};
+    }
+
+    const existing = map[intent.customerUid];
+    const saved: CustomerSubmissionIntent = {
+      customerUid: intent.customerUid,
+      idempotencyKey: intent.idempotencyKey,
+      snapshot: intent.snapshot,
+      ...(intent.creationInput ? { creationInput: intent.creationInput } : existing?.creationInput ? { creationInput: existing.creationInput } : {}),
+      status: intent.status,
+      createdAt: existing?.idempotencyKey === intent.idempotencyKey && existing?.createdAt ? existing.createdAt : nowIso,
+      updatedAt: nowIso,
+      ...(intent.taskId ? { taskId: intent.taskId } : {}),
+      ...(intent.referenceCode ? { referenceCode: intent.referenceCode } : {}),
+    };
+    map[intent.customerUid] = saved;
+    try {
+      localStorage.setItem(CUSTOMER_SUBMISSION_INTENT_KEY, JSON.stringify(map));
+      window.dispatchEvent(new CustomEvent('tuma_submission_intent_updated', { detail: { customerUid: intent.customerUid } }));
+      window.dispatchEvent(new CustomEvent('tuma_draft_updated'));
+    } catch {
+      // Storage error safeguard
+    }
+    return saved;
+  },
+
+  getCustomerSubmissionIntent(customerUid?: string): CustomerSubmissionIntent | null {
+    if (!customerUid) return null;
+    try {
+      const raw = localStorage.getItem(CUSTOMER_SUBMISSION_INTENT_KEY);
+      if (!raw) return null;
+      const map = JSON.parse(raw) as Record<string, CustomerSubmissionIntent>;
+      const intent = map?.[customerUid];
+      if (!intent || intent.customerUid !== customerUid) return null;
+      return intent;
+    } catch {
+      return null;
+    }
+  },
+
+  clearCustomerSubmissionIntent(customerUid: string): void {
+    if (!customerUid) return;
+    try {
+      const raw = localStorage.getItem(CUSTOMER_SUBMISSION_INTENT_KEY);
+      if (!raw) return;
+      const map = JSON.parse(raw) as Record<string, CustomerSubmissionIntent>;
+      if (map && typeof map === 'object' && customerUid in map) {
+        delete map[customerUid];
+        if (Object.keys(map).length === 0) {
+          localStorage.removeItem(CUSTOMER_SUBMISSION_INTENT_KEY);
+        } else {
+          localStorage.setItem(CUSTOMER_SUBMISSION_INTENT_KEY, JSON.stringify(map));
+        }
+        window.dispatchEvent(new CustomEvent('tuma_submission_intent_updated', { detail: { customerUid } }));
+        window.dispatchEvent(new CustomEvent('tuma_draft_updated'));
+      }
     } catch {
       // ignore
     }

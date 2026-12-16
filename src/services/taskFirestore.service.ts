@@ -67,6 +67,7 @@ import {
   ClarificationAuditDocument,
   ClarificationChannel,
   UserProfile,
+  UserRole,
 } from '../types';
 import { PilotConfigService } from './pilotConfig.service';
 import {
@@ -106,6 +107,26 @@ export interface TaskCancellationParams {
   note?: string;
 }
 
+export interface TaskCreationRequestOptions {
+  idempotencyKey?: string;
+  timeoutMs?: number;
+}
+
+export function createTaskIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  throw new Error('A secure idempotency key generator is unavailable in this browser.');
+}
+
 // ==========================================
 // ERROR TAXONOMY
 // ==========================================
@@ -119,7 +140,12 @@ export type TaskRepositoryErrorCode =
   | 'UNAUTHENTICATED'
   | 'NETWORK_ERROR'
   | 'ALREADY_EXISTS'
+  | 'IDEMPOTENCY_PAYLOAD_CONFLICT'
+  | 'IDEMPOTENCY_CUSTOMER_CONFLICT'
+  | 'IDEMPOTENCY_REPLAY_ERROR'
   | 'ABORTED'
+  | 'UNCERTAIN_SUBMISSION'
+  | 'PRICE_CHANGED'
   | 'FIRESTORE_ERROR';
 
 export class TaskRepositoryError extends Error {
@@ -212,8 +238,11 @@ function mapFirestoreError(err: unknown, defaultMsg: string): TaskRepositoryErro
 // ==========================================
 
 /**
- * Computes a secure SHA-256 hash for PIN verification
- * Stored in public task document instead of plaintext PIN
+ * Computes a SHA-256 hash for PIN verification where WebCrypto is
+ * available. The djb2 fallback below is NOT cryptographic and only exists
+ * for non-secure-context environments; authoritative PIN verification is
+ * server-side (secrets/handover_verification), so this helper is only used
+ * for legacy public-hash tasks and the tracking-modal pre-check.
  */
 export async function computePinHash(pin: string): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
@@ -454,7 +483,10 @@ export class TaskFirestoreService {
    * - Server computes authoritative fare, generates CSPRNG PIN, stores PIN hash on `/tasks/{taskId}`,
    *   and isolates plaintext PIN strictly inside `/tasks/{taskId}/secrets/handover`.
    */
-  public static async createTask(input: TaskCreationInput): Promise<TumaTask> {
+  public static async createTask(
+    input: TaskCreationInput,
+    options: TaskCreationRequestOptions = {}
+  ): Promise<TumaTask> {
     try {
       const currentUser = auth.currentUser;
       if (!currentUser) {
@@ -514,14 +546,8 @@ export class TaskFirestoreService {
         );
       }
 
-      const idToken = await currentUser.getIdToken();
-      const response = await fetch('/api/tasks-create', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
+      const idempotencyKey = options.idempotencyKey || createTaskIdempotencyKey();
+      const requestBody = {
           cityHub: input.cityHub,
           category: input.category,
           categoryTitle: input.categoryTitle,
@@ -541,8 +567,45 @@ export class TaskFirestoreService {
           hasItemBudget: input.hasItemBudget,
           itemBudgetMWK: input.itemBudgetMWK,
           itemBudgetNote: input.itemBudgetNote,
-        }),
-      });
+          // The figure the customer was shown on the review screen. The server
+          // recomputes the authoritative fare and rejects the booking with
+          // PRICE_CHANGED if the two disagree, so a customer is never charged
+          // an amount they did not see. Never trusted as the charge itself.
+          quotedFareMWK: input.estimatedFareMWK,
+      };
+
+      const idToken = await currentUser.getIdToken();
+      const timeoutMs = Number.isFinite(options.timeoutMs)
+        ? Math.max(1000, Math.min(options.timeoutMs as number, 30_000))
+        : 30_000;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      let response: Response;
+      try {
+        response = await fetch('/api/tasks-create', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+            'Idempotency-Key': idempotencyKey,
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (controller.signal.aborted) {
+          throw new TaskRepositoryError(
+            'UNCERTAIN_SUBMISSION',
+            'The connection was interrupted, so TUMA could not confirm whether the task was received. Retry the same submission instead of creating a new request.'
+          );
+        }
+        throw new TaskRepositoryError(
+          'NETWORK_ERROR',
+          'Unable to reach TUMA right now. The submission result is uncertain. Retry the same submission instead of creating a new request.'
+        );
+      } finally {
+        clearTimeout(timeout);
+      }
 
       const payload = await response.json().catch(() => null);
       if (!response.ok || !payload?.success || !payload?.task) {
@@ -557,6 +620,24 @@ export class TaskFirestoreService {
         }
         if (response.status === 400) {
           throw new TaskRepositoryError('INVALID_ARGUMENT', message);
+        }
+        if (response.status === 409) {
+          if (payload?.error === 'PRICE_CHANGED') {
+            throw new TaskRepositoryError('PRICE_CHANGED', message, {
+              authoritativeFareMWK: payload?.authoritativeFareMWK,
+              quotedFareMWK: payload?.quotedFareMWK,
+            });
+          }
+          if (payload?.error === 'IDEMPOTENCY_PAYLOAD_CONFLICT') {
+            throw new TaskRepositoryError('IDEMPOTENCY_PAYLOAD_CONFLICT', message);
+          }
+          if (payload?.error === 'IDEMPOTENCY_CUSTOMER_CONFLICT') {
+            throw new TaskRepositoryError('IDEMPOTENCY_CUSTOMER_CONFLICT', message);
+          }
+          throw new TaskRepositoryError('ALREADY_EXISTS', message);
+        }
+        if (response.status === 500 && payload?.error === 'IDEMPOTENCY_REPLAY_ERROR') {
+          throw new TaskRepositoryError('IDEMPOTENCY_REPLAY_ERROR', message);
         }
         if (response.status === 503) {
           throw new TaskRepositoryError('NETWORK_ERROR', message);
@@ -2136,7 +2217,19 @@ export class TaskFirestoreService {
 
     const existingEvents = Array.isArray(currentTask.handoverEvents) ? currentTask.handoverEvents : [];
 
-    if (expectedHash && inputHash === expectedHash) {
+    // Server-created tasks carry no public hash (the hash lives in the
+    // server-only secrets/handover_verification subcollection). Previously
+    // this fell into the mismatch branch, incremented failedPinAttempts on
+    // every attempt, and locked the errand after 3 *correct* PINs. Fail
+    // without penalising the attempt and point at server verification.
+    if (!expectedHash) {
+      return {
+        success: false,
+        error: 'This handover must be verified on the server. Please use the runner PIN entry to verify.',
+      };
+    }
+
+    if (inputHash === expectedHash) {
       // PIN Verified Successfully!
       const updatedEvents: HandoverEvent[] = [
         ...existingEvents,
@@ -2749,7 +2842,7 @@ export class TaskFirestoreService {
       channel?: ClarificationChannel;
       actorUid: string;
       actorName: string;
-      actorRole: 'operations_admin' | 'super_admin' | 'admin';
+      actorRole: UserRole;
     }
   ): Promise<TumaTask> {
     if (!taskId) {
@@ -2916,7 +3009,7 @@ export class TaskFirestoreService {
       channel?: ClarificationChannel;
       actorUid: string;
       actorName: string;
-      actorRole: 'operations_admin' | 'super_admin' | 'admin';
+      actorRole: UserRole;
     }
   ): Promise<TumaTask> {
     if (!taskId) {

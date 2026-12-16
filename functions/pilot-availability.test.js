@@ -146,7 +146,8 @@ test('evaluatePilotAvailability fails closed on missing/malformed config and val
       dropoffArea: 'Zomba City Centre',
       category: catId,
       preferredTime: '14:00',
-      preferredDate: '2026-11-22',
+      // 2026-11-23 is a Monday; 2026-11-22 is a Sunday (closed day).
+      preferredDate: '2026-11-23',
       isScheduled: true,
       referenceDate: refDate,
     });
@@ -172,7 +173,7 @@ test('evaluatePilotAvailability fails closed on missing/malformed config and val
     dropoffArea: 'Old Town',
     category: 'grocery_market',
     preferredTime: '21:30',
-    preferredDate: '2026-11-22',
+    preferredDate: '2026-11-23',
     isScheduled: true,
     referenceDate: refDate,
   });

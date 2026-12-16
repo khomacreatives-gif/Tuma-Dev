@@ -20,6 +20,7 @@ import {
   type PostAuthTarget,
 } from './lib/useWorkspaceRouting';
 import { isActiveOpsAdminProfile } from './lib/opsAuthorization';
+import { isDemoModeAllowed } from './lib/workspaceAccess';
 
 // Performance Optimization: Lazy-load modal overlays to drastically reduce initial bundle size for low-data conditions
 const HireRunnerModal = lazy(() =>
@@ -132,12 +133,24 @@ function AppContent() {
 
   if (isAdminRoute) {
     return (
-      <AdminDashboardView
-        onReturnToHome={() => {
-          setIsAdminRoute(false);
-          window.history.pushState({}, '', '/');
-        }}
-      />
+      <>
+        <AdminDashboardView
+          onReturnToHome={() => {
+            setIsAdminRoute(false);
+            window.history.pushState({}, '', '/');
+          }}
+          onOpenRunnerApplications={() => setActivePortalModal('admin')}
+        />
+        {activePortalModal === 'admin' && (
+          <Suspense fallback={null}>
+            <AdminPortalModal
+              isOpen={activePortalModal === 'admin'}
+              onClose={() => setActivePortalModal(null)}
+              initialTab="applications"
+            />
+          </Suspense>
+        )}
+      </>
     );
   }
 
@@ -281,7 +294,7 @@ function AppContent() {
         onOpenPortalModal={handleOpenPortalModal}
         onOpenTrackModal={() => handleOpenTracking()}
         onOpenTrustCentre={(tab) => handleOpenTrustCentre(tab)}
-        onOpenKhomaModal={() => setIsKhomaModalOpen(true)}
+        onOpenKhomaModal={isDemoModeAllowed() ? () => setIsKhomaModalOpen(true) : undefined}
       />
 
       {/* Ask Tuma AI Assistant Widget */}
@@ -395,6 +408,7 @@ function AppContent() {
             onOpenHireModal={() => handleOpenHireModal()}
             onOpenApplyModal={() => setIsApplyModalOpen(true)}
             onOpenAuthModal={(mode) => handleOpenAuthModal(mode)}
+            onOpenAdminPortal={() => handleOpenPortalModal('admin')}
           />
         )}
 

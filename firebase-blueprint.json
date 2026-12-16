@@ -6,7 +6,7 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
-        "role": { "type": "string", "enum": ["customer", "runner", "admin", "operations_admin", "super_admin"] },
+        "role": { "type": "string", "enum": ["customer", "runner", "admin", "operations_admin", "super_admin", "financial_admin"] },
         "fullName": { "type": "string" },
         "email": { "type": "string" },
         "phoneNumber": { "type": "string" },

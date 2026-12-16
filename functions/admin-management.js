@@ -1,6 +1,6 @@
 const crypto = require('node:crypto');
 
-const VALID_ADMIN_ROLES = ['admin', 'operations_admin', 'super_admin'];
+const VALID_ADMIN_ROLES = ['admin', 'operations_admin', 'super_admin', 'financial_admin'];
 const VALID_ADMIN_STATUSES = ['active', 'disabled', 'suspended'];
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 

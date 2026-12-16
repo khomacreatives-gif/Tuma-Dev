@@ -21,6 +21,85 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 export const DEFAULT_SUPER_ADMIN_EMAIL = 'info@tumamw.com';
 export const PRODUCTION_PROJECT_ID = 'tumaapp-2dbae';
 
+const PROJECT_ENV_KEYS = ['FIREBASE_PROJECT_ID', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT', 'GCP_PROJECT'] as const;
+const EXECUTION_MODE = 'deployed';
+let ownedAdminApp: ReturnType<typeof initializeApp> | null = null;
+let ownedAdminIdentity: { projectId: string; fingerprint: string; mode: string } | null = null;
+
+function normalizeProjectId(value: string, source: string): string {
+  const projectId = value.trim();
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(projectId)) {
+    throw new Error(`${source} contains a malformed project ID; refusing to continue.`);
+  }
+  return projectId;
+}
+
+function configuredProjectIds(): string[] {
+  const configured: string[] = [];
+  for (const key of PROJECT_ENV_KEYS) {
+    const value = process.env[key];
+    if (value === undefined) continue;
+    if (!value.trim()) throw new Error(`${key} is present but empty; refusing to continue.`);
+    configured.push(normalizeProjectId(value, key));
+  }
+  const rawConfig = process.env.FIREBASE_CONFIG;
+  if (rawConfig !== undefined) {
+    let config: unknown;
+    try { config = JSON.parse(rawConfig); } catch { throw new Error('FIREBASE_CONFIG is invalid; refusing to continue.'); }
+    if (!config || typeof config !== 'object' || Array.isArray(config) || typeof (config as any).projectId !== 'string' || !(config as any).projectId.trim()) {
+      throw new Error('FIREBASE_CONFIG must contain a nonempty projectId; refusing to continue.');
+    }
+    configured.push(normalizeProjectId((config as any).projectId, 'FIREBASE_CONFIG.projectId'));
+  }
+  return configured;
+}
+
+function assertDeployedMode(): void {
+  if (process.env.FIREBASE_AUTH_EMULATOR_HOST !== undefined || process.env.FIRESTORE_EMULATOR_HOST !== undefined || process.env.TUMA_EMULATOR_INTEGRATION_TEST_MODE === 'true') {
+    throw new Error('Firebase emulator configuration is not supported by this CLI; refusing to continue.');
+  }
+}
+
+function credentialFingerprint(projectId: string, email: string, privateKey: string): string {
+  return crypto.createHash('sha256').update(JSON.stringify([projectId, email, crypto.createHash('sha256').update(privateKey).digest('hex')])).digest('hex');
+}
+
+function resolveVerifiedProjectId(
+  db: { app?: { options?: { projectId?: string } } },
+  targetProjectId: string
+): string {
+  const appProjectId = db?.app?.options?.projectId?.trim() || '';
+  const envProjectIds = configuredProjectIds();
+
+  if (db?.app && !appProjectId) {
+    throw new Error('Firebase Admin app project identity is missing; refusing to continue.');
+  }
+
+  const projectIds = [...(appProjectId ? [appProjectId] : []), ...envProjectIds];
+  if (projectIds.length === 0) {
+    throw new Error('Firebase project identity could not be verified; refusing to continue.');
+  }
+
+  const uniqueProjectIds = [...new Set(projectIds)];
+  if (uniqueProjectIds.length !== 1) {
+    throw new Error('Firebase project identity sources conflict; refusing to continue.');
+  }
+
+  const actualProjectId = uniqueProjectIds[0];
+  if (actualProjectId === 'demo-tumaapp' || targetProjectId === 'demo-tumaapp') {
+    throw new Error('Emulator project is not permitted by this CLI.');
+  }
+  if (actualProjectId === PRODUCTION_PROJECT_ID || targetProjectId === PRODUCTION_PROJECT_ID) {
+    throw new Error(
+      `CRITICAL SAFETY LOCKOUT: Attempted to run Super Admin bootstrap against production Firebase project (${PRODUCTION_PROJECT_ID}). Operations against production are strictly prohibited.`
+    );
+  }
+  if (actualProjectId !== targetProjectId) {
+    throw new Error('Project ID mismatch: Firebase project identity does not match the explicitly requested target.');
+  }
+  return actualProjectId;
+}
+
 export interface BootstrapOptions {
   email?: string;
   createIfMissing?: boolean;
@@ -69,16 +148,6 @@ export async function runSuperAdminBootstrap(
   },
   options: BootstrapOptions = {}
 ): Promise<BootstrapResult> {
-  const targetProjectId = (options.targetProjectId || '').trim();
-  const credentialsProjectId = deps.db?.app?.options?.projectId || process.env.GCLOUD_PROJECT || process.env.FIREBASE_PROJECT_ID || '';
-  const resolvedProjectId = credentialsProjectId || targetProjectId;
-
-  if (resolvedProjectId === PRODUCTION_PROJECT_ID || targetProjectId === PRODUCTION_PROJECT_ID) {
-    throw new Error(
-      `CRITICAL SAFETY LOCKOUT: Attempted to run Super Admin bootstrap against production Firebase project (${PRODUCTION_PROJECT_ID}). Operations against production are strictly prohibited.`
-    );
-  }
-
   const targetEmail = (options.email || DEFAULT_SUPER_ADMIN_EMAIL).trim().toLowerCase();
   if (targetEmail !== DEFAULT_SUPER_ADMIN_EMAIL) {
     throw new Error(
@@ -86,17 +155,13 @@ export async function runSuperAdminBootstrap(
     );
   }
 
+  const targetProjectId = (options.targetProjectId || '').trim();
+
   if (!targetProjectId) {
-    throw new Error(
-      'Explicit target project ID is required (e.g. --project tuma-staging).'
-    );
+    throw new Error('Explicit target project ID is required (e.g. --project tuma-staging).');
   }
 
-  if (credentialsProjectId && credentialsProjectId !== targetProjectId) {
-    throw new Error(
-      `Project ID mismatch: Credentials resolved to "${credentialsProjectId}" but explicit target project is "${targetProjectId}".`
-    );
-  }
+  resolveVerifiedProjectId(deps.db, targetProjectId);
 
   if (!options.confirm && !options.dryRun) {
     throw new Error(
@@ -246,18 +311,84 @@ export async function runSuperAdminBootstrap(
   };
 }
 
-function initAdmin() {
-  if (getApps().length === 0) {
-    const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-    if (rawSa) {
-      initializeApp({ credential: cert(JSON.parse(rawSa)) });
-    } else {
-      initializeApp();
+export function initAdmin(targetProjectId: string) {
+  assertDeployedMode();
+  const normalizedTarget = targetProjectId.trim();
+  if (!normalizedTarget) {
+    throw new Error('Explicit target project ID is required (e.g. --project tuma-staging).');
+  }
+
+  const apps = getApps();
+  if (apps.length && !(apps.length === 1 && apps[0] === ownedAdminApp && ownedAdminIdentity)) {
+    throw new Error('Existing Firebase Admin app identity is unknown; refusing to continue.');
+  }
+  const rawValue = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const rawSa = rawValue === undefined ? undefined : rawValue.trim();
+  let verifiedProjectId = '';
+  let serviceAccount: Record<string, unknown> | undefined;
+  let serviceAccountCredential: ReturnType<typeof cert> | undefined;
+
+  if (rawValue !== undefined) {
+    if (!rawSa) throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is empty; refusing to continue.');
+    try {
+      serviceAccount = JSON.parse(rawSa) as Record<string, unknown>;
+    } catch {
+      throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is invalid JSON; refusing to continue.');
+    }
+    if (
+      typeof serviceAccount.project_id !== 'string' || !serviceAccount.project_id.trim() ||
+      typeof serviceAccount.client_email !== 'string' || !serviceAccount.client_email.trim() ||
+      typeof serviceAccount.private_key !== 'string' || !serviceAccount.private_key.trim()
+    ) {
+      throw new Error('Service-account JSON is missing required identity fields; refusing to continue.');
+    }
+    serviceAccount.project_id = normalizeProjectId(serviceAccount.project_id as string, 'Service-account project_id');
+    try {
+      serviceAccountCredential = cert(serviceAccount as Parameters<typeof cert>[0]);
+    } catch {
+      throw new Error('Service-account credentials are invalid; refusing to continue.');
     }
   }
+
+  if (rawValue !== undefined) {
+    const credentialProjectId = serviceAccount!.project_id as string;
+    verifiedProjectId = credentialProjectId;
+    if (configuredProjectIds().some((projectId) => projectId !== verifiedProjectId)) {
+      throw new Error('Service-account project identity conflicts with configured project identity; refusing to continue.');
+    }
+    if (verifiedProjectId === PRODUCTION_PROJECT_ID || normalizedTarget === PRODUCTION_PROJECT_ID) {
+      throw new Error(`CRITICAL SAFETY LOCKOUT: Attempted to run Super Admin bootstrap against production Firebase project (${PRODUCTION_PROJECT_ID}). Operations against production are strictly prohibited.`);
+    }
+    if (verifiedProjectId !== normalizedTarget) {
+      throw new Error('Service-account project identity does not match the explicitly requested target.');
+    }
+  } else {
+    const uniqueIds = [...new Set(configuredProjectIds())];
+    if (uniqueIds.length !== 1) throw new Error('Application Default Credentials project identity is missing or conflicting; refusing to continue.');
+    verifiedProjectId = uniqueIds[0];
+  }
+  if (verifiedProjectId === 'demo-tumaapp') throw new Error('Emulator project is not permitted by this CLI.');
+  if (verifiedProjectId === PRODUCTION_PROJECT_ID || normalizedTarget === PRODUCTION_PROJECT_ID) {
+    throw new Error(`CRITICAL SAFETY LOCKOUT: Attempted to run Super Admin bootstrap against production Firebase project (${PRODUCTION_PROJECT_ID}). Operations against production are strictly prohibited.`);
+  }
+  if (verifiedProjectId !== normalizedTarget) throw new Error('Firebase project identity does not match the explicitly requested target.');
+  const fingerprint = rawValue === undefined ? '' : credentialFingerprint(verifiedProjectId, serviceAccount!.client_email as string, serviceAccount!.private_key as string);
+  if (apps.length) {
+    if (apps.length === 1 && apps[0] === ownedAdminApp && ownedAdminIdentity && fingerprint && ownedAdminIdentity.projectId === verifiedProjectId && ownedAdminIdentity.fingerprint === fingerprint && ownedAdminIdentity.mode === EXECUTION_MODE) {
+      // This module privately initialized and verified the app earlier in this process.
+    } else {
+      throw new Error('Existing Firebase Admin app identity is unknown or does not match; refusing to continue.');
+    }
+  } else {
+    let createdApp: ReturnType<typeof initializeApp>;
+    try { createdApp = rawValue === undefined ? initializeApp({ projectId: verifiedProjectId }) : initializeApp({ credential: serviceAccountCredential!, projectId: verifiedProjectId }); }
+    catch { ownedAdminApp = null; ownedAdminIdentity = null; throw new Error('Firebase Admin app initialization failed; refusing to continue.'); }
+    ownedAdminApp = createdApp;
+    ownedAdminIdentity = { projectId: verifiedProjectId, fingerprint, mode: EXECUTION_MODE };
+  }
   return {
-    authAdmin: getAuth(),
-    db: getFirestore(),
+    authAdmin: getAuth(ownedAdminApp!),
+    db: getFirestore(ownedAdminApp!),
     serverTimestamp: () => FieldValue.serverTimestamp(),
   };
 }
@@ -280,7 +411,12 @@ if (isDirectExecution) {
     targetProjectId = argv[projIdx + 1].trim();
   }
 
-  const deps = initAdmin();
+  if (targetProjectId === PRODUCTION_PROJECT_ID) {
+    console.error(`[TUMA Bootstrap] Failed: CRITICAL SAFETY LOCKOUT: Attempted to run Super Admin bootstrap against production Firebase project (${PRODUCTION_PROJECT_ID}). Operations against production are strictly prohibited.`);
+    process.exit(1);
+  }
+
+  const deps = initAdmin(targetProjectId);
   runSuperAdminBootstrap(deps, {
     email: DEFAULT_SUPER_ADMIN_EMAIL,
     dryRun,

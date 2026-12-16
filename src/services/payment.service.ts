@@ -153,6 +153,101 @@ async function loadPayChanguScript(): Promise<void> {
 }
 
 export class PaymentService {
+  // Maps scope → most recently generated request ID (persists across calls even if sessionStorage fails)
+  private static _lastGeneratedRequestIdMap = new Map<string, string>();
+  private static _fallbackCounter = 0;
+
+  private static buildStorageKey(scope: string): string {
+    return `tuma-pay-request:${scope}`;
+  }
+
+  private static generateRequestId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    PaymentService._fallbackCounter += 1;
+    return `req-${Date.now()}-${PaymentService._fallbackCounter}`;
+  }
+
+  private static getStableRequestId(scope: string): string {
+    const key = PaymentService.buildStorageKey(scope);
+
+    // 1. Try to recover a persisted value from sessionStorage first (survives page reloads).
+    try {
+      const existing = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(key) : null;
+      if (existing) {
+        PaymentService._lastGeneratedRequestIdMap.set(scope, existing);
+        return existing;
+      }
+    } catch {
+      // sessionStorage read failed; fall through to in-memory map
+    }
+
+    // 2. Reuse in-memory ID if present (critical when sessionStorage.setItem/getItem fails).
+    const inMemory = PaymentService._lastGeneratedRequestIdMap.get(scope);
+    if (inMemory) {
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(key, inMemory);
+        }
+      } catch {
+        // Ignore storage write failure; in-memory ID remains authoritative for this session
+      }
+      return inMemory;
+    }
+
+    // 3. No cached ID anywhere -> generate a new ID and persist in both memory and sessionStorage.
+    const requestId = PaymentService.generateRequestId();
+    PaymentService._lastGeneratedRequestIdMap.set(scope, requestId);
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(key, requestId);
+      }
+    } catch {
+      // Ignore storage write failure; _lastGeneratedRequestIdMap preserves requestId for retries
+    }
+    return requestId;
+  }
+
+  private static clearRequestId(scope: string): void {
+    PaymentService._lastGeneratedRequestIdMap.delete(scope);
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(PaymentService.buildStorageKey(scope));
+      }
+    } catch {
+      // Ignore storage removal failure
+    }
+  }
+
+  private static shouldRotateAfterFailure(
+    status: number,
+    data: { error?: unknown; message?: unknown } | null
+  ): boolean {
+    const errorCode = typeof data?.error === 'string' ? data.error : '';
+    const message = typeof data?.message === 'string' ? data.message : '';
+
+    // Rotate only when the server explicitly confirms the request ID was superseded
+    // (and cannot be replayed) or the task payment is already resolved/paid.
+    if (status === 409) {
+      if (
+        errorCode === 'INITIALIZATION_SUPERSEDED' ||
+        errorCode === 'PROMOTION_INITIALIZATION_SUPERSEDED' ||
+        /superseded/i.test(message)
+      ) {
+        return true;
+      }
+      // "Payment initialization is already in progress for this request." must NOT rotate.
+      return false;
+    }
+
+    if (status === 400 && /already been paid/i.test(message)) {
+      return true;
+    }
+
+    return false;
+  }
+
   public static async openPayChanguCheckout(
     input: PayChanguCheckoutInput
   ): Promise<{ txRef: string; amountMWK: number; redirected?: boolean }> {
@@ -167,16 +262,20 @@ export class PaymentService {
       import.meta.env.VITE_PAYCHANGU_RETURN_URL?.trim() || `${origin}/customer?payment=returned`;
     const callbackUrl = import.meta.env.VITE_PAYCHANGU_CALLBACK_URL?.trim();
     const publicKey = import.meta.env.VITE_PAYCHANGU_PUBLIC_KEY?.trim();
+    const scope = `task:${currentUser.uid}:${input.taskId}`;
+    const requestId = PaymentService.getStableRequestId(scope);
 
     const res = await fetch('/api/paychangu-init', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
+        'Idempotency-Key': requestId,
       },
       body: JSON.stringify({
         paymentType: 'task_service_fee',
         taskId: input.taskId,
+        requestId,
         return_url: returnUrl,
         meta: {
           uuid: input.taskId,
@@ -187,6 +286,9 @@ export class PaymentService {
 
     const data = await res.json();
     if (!res.ok || !data?.success) {
+      if (PaymentService.shouldRotateAfterFailure(res.status, data)) {
+        PaymentService.clearRequestId(scope);
+      }
       throw new Error(data?.message || 'Could not initialize PayChangu payment.');
     }
 
@@ -228,16 +330,20 @@ export class PaymentService {
     const token = await currentUser.getIdToken();
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://tumamw.com';
     const returnUrl = `${origin}/runner?payment=returned`;
+    const scope = `runner-promo:${currentUser.uid}:${input.planKey}`;
+    const requestId = PaymentService.getStableRequestId(scope);
 
     const res = await fetch('/api/paychangu-init', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
+        'Idempotency-Key': requestId,
       },
       body: JSON.stringify({
         paymentType: 'runner_promotion',
         planKey: input.planKey,
+        requestId,
         return_url: returnUrl,
         ...(input.runnerName ? { runnerName: input.runnerName } : {}),
         ...(input.runnerEmail ? { runnerEmail: input.runnerEmail } : {}),
@@ -246,6 +352,9 @@ export class PaymentService {
 
     const data = await res.json();
     if (!res.ok || !data?.success || typeof data.checkout_url !== 'string' || !data.checkout_url.startsWith('https://')) {
+      if (!res.ok && PaymentService.shouldRotateAfterFailure(res.status, data)) {
+        PaymentService.clearRequestId(scope);
+      }
       throw new Error(data?.message || 'Could not initialize PayChangu promotion checkout.');
     }
 

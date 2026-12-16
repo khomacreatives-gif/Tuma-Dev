@@ -12,7 +12,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
   let mockTransactionUpdates: Array<{ refPath: string; data: Record<string, unknown> }>;
 
   const mockVerifyToken = vi.fn();
-  let mockGetDb: () => unknown;
+  let mockGetAdminTransactionDb: () => unknown;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -87,7 +87,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
       }),
     };
 
-    mockGetDb = () => mockDb;
+    mockGetAdminTransactionDb = () => mockDb;
 
     mockVerifyToken.mockResolvedValue({
       uid: runnerUid,
@@ -115,7 +115,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
   it('1. Successfully claims an available task for an eligible runner and atomically updates task and runner', async () => {
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId, transportMethod: 'Bicycle' }));
@@ -143,7 +143,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     );
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -160,7 +160,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     );
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -175,7 +175,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     if (mockRunnerDoc) mockRunnerDoc.operationalApprovalStatus = 'pending';
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -192,7 +192,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     if (mockRunnerDoc) mockRunnerDoc.accountStatus = 'suspended';
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -209,7 +209,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     if (mockRunnerDoc) mockRunnerDoc.availability = 'offline';
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -237,7 +237,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
 
       const handler = createTasksClaimHandler({
         verifyToken: mockVerifyToken,
-        getDb: mockGetDb,
+        getAdminTransactionDb: mockGetAdminTransactionDb,
       });
 
       const res = await handler(makeRequest({ taskId }));
@@ -255,7 +255,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     if (mockRunnerDoc) mockRunnerDoc.cityHub = 'Blantyre';
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -272,7 +272,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     if (mockRunnerDoc) mockRunnerDoc.activeTaskId = 'other_active_task_999';
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -289,7 +289,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     if (mockTaskDoc) mockTaskDoc.assignedRunnerId = 'other_runner_uid_777';
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -305,7 +305,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     if (mockTaskDoc) mockTaskDoc.status = 'in_progress';
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -324,7 +324,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     }
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -352,7 +352,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
 
       const handler = createTasksClaimHandler({
         verifyToken: mockVerifyToken,
-        getDb: mockGetDb,
+        getAdminTransactionDb: mockGetAdminTransactionDb,
       });
 
       const res = await handler(makeRequest({ taskId }));
@@ -381,7 +381,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
 
       const handler = createTasksClaimHandler({
         verifyToken: mockVerifyToken,
-        getDb: mockGetDb,
+        getAdminTransactionDb: mockGetAdminTransactionDb,
       });
 
       const res = await handler(makeRequest({ taskId }));
@@ -394,6 +394,26 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     }
   });
 
+  it('repeated claim of the same already assigned task is a safe replay without duplicate writes', async () => {
+    const handler = createTasksClaimHandler({
+      verifyToken: mockVerifyToken,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
+    });
+
+    const first = await handler(makeRequest({ taskId }));
+    expect(first.status).toBe(200);
+    expect(mockTransactionUpdates).toHaveLength(2);
+
+    mockTransactionUpdates = [];
+    const second = await handler(makeRequest({ taskId }));
+    const data = await second.json();
+
+    expect(second.status).toBe(200);
+    expect(data.success).toBe(true);
+    expect(data.task.replayed).toBe(true);
+    expect(mockTransactionUpdates).toHaveLength(0);
+  });
+
   it('12. Permits cash_on_completion task claim without verified payment status', async () => {
     if (mockTaskDoc) {
       mockTaskDoc.paymentPreference = 'cash_on_completion';
@@ -401,7 +421,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     }
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));
@@ -424,7 +444,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
 
       const handler = createTasksClaimHandler({
         verifyToken: mockVerifyToken,
-        getDb: mockGetDb,
+        getAdminTransactionDb: mockGetAdminTransactionDb,
       });
 
       const res = await handler(makeRequest({ taskId }));
@@ -440,7 +460,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
   it('13. Derives runner UID exclusively from auth token and ignores client-supplied spoofed UID', async () => {
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     // Client maliciously sends attacker_uid in payload
@@ -457,7 +477,7 @@ describe('Authoritative Runner Task Claim Netlify Function (/api/tasks-claim)', 
     mockTaskDoc = null;
     const handler = createTasksClaimHandler({
       verifyToken: mockVerifyToken,
-      getDb: mockGetDb,
+      getAdminTransactionDb: mockGetAdminTransactionDb,
     });
 
     const res = await handler(makeRequest({ taskId }));

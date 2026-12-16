@@ -5,12 +5,16 @@ export const ALLOWED_OPS_ADMIN_ROLES = [
   'admin',
   'operations_admin',
   'super_admin',
+  // Category-scoped (financial support tickets only) — see
+  // AdminDashboardView filtering and the claim-support-ticket handler.
+  'financial_admin',
 ] as const;
 
 export const ADMIN_ASSIGNABLE_ROLES = [
   'admin',
   'operations_admin',
   'super_admin',
+  'financial_admin',
 ] as const;
 
 export type OpsAdminRole = (typeof ALLOWED_OPS_ADMIN_ROLES)[number];

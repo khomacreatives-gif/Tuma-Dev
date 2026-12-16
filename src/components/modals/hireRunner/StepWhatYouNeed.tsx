@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { SERVICE_CATEGORIES } from '../../../data/tumaData';
 import { PilotRegistry } from '../../../data/demoPilotRegistry';
-import { formatMWK } from '../../../lib/utils';
+import { formatMWK, MINIMUM_SERVICE_FEE_MWK } from '../../../lib/utils';
 import type { HireRunnerWizard } from './useHireRunnerWizard';
 
 export interface StepWhatYouNeedProps {
@@ -114,7 +114,7 @@ export function StepWhatYouNeed({ wizard }: StepWhatYouNeedProps) {
                   <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">{cat.shortDesc}</p>
                   <div className="mt-1.5 flex items-center justify-between text-[11px]">
                     <span className="font-extrabold text-emerald-700">
-                      Starts from {formatMWK(cat.basePriceMWK)}
+                      Starts from {formatMWK(MINIMUM_SERVICE_FEE_MWK)}
                     </span>
                     {isCategoryAllowed ? (
                       <span className="text-[10px] text-emerald-800 font-semibold">
