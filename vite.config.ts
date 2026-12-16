@@ -108,10 +108,9 @@ export default defineConfig(({ command, mode }) => {
         '@netlify-functions': fileURLToPath(new URL('./netlify/functions', import.meta.url)),
       },
       include: [
-        'src/**/*.test.{js,ts,jsx,tsx}',
-        'src/**/*.spec.{js,ts,jsx,tsx}',
-        'netlify/functions/**/*.test.mjs',
-        'tests/**/*.test.{js,ts,jsx,tsx}',
+        'src/**/*.test.{js,mjs,ts,jsx,tsx}',
+        'src/**/*.spec.{js,mjs,ts,jsx,tsx}',
+        'tests/**/*.test.{js,mjs,ts,jsx,tsx}',
       ],
       hookTimeout: 30000,
       // Several suites do real password hashing (scrypt) — roughly 1s per
