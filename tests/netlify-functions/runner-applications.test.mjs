@@ -10,9 +10,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createRunnerApplicationsHandler } from './runner-applications.mjs';
-import { ServerAuthError } from './utils/serverAuth.mjs';
-import { createFirestore, buildStructuredQuery } from './utils/firestoreRest.mjs';
+import { createRunnerApplicationsHandler } from '@netlify-functions/runner-applications.mjs';
+import { ServerAuthError } from '@netlify-functions/utils/serverAuth.mjs';
+import { createFirestore, buildStructuredQuery } from '@netlify-functions/utils/firestoreRest.mjs';
 
 const adminAuthUser = {
   uid: 'admin-uid',
