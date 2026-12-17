@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeployedAdminIdentityFingerprint } from './adminIdentityFingerprint.mjs';
-import { getMatchingCachedAdminDb } from './cachedAdminDbIdentity.mjs';
+import { createDeployedAdminIdentityFingerprint } from '../../netlify/functions/utils/adminIdentityFingerprint.mjs';
+import { getMatchingCachedAdminDb } from '../../netlify/functions/utils/cachedAdminDbIdentity.mjs';
 
 const mocks = vi.hoisted(() => ({
   initializeApp: vi.fn(),
@@ -36,7 +36,7 @@ function deployedEnv(overrides = {}) {
 
 async function loadAuth() {
   vi.resetModules();
-  return import('./serverAuth.mjs');
+  return import('../../netlify/functions/utils/serverAuth.mjs');
 }
 
 async function initializedDeployedClient() {

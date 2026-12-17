@@ -4,8 +4,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createListPublicRunnerProfilesHandler } from './list-public-runner-profiles.mjs';
-import { ServerAuthError } from './utils/serverAuth.mjs';
+import { createListPublicRunnerProfilesHandler } from '../../netlify/functions/list-public-runner-profiles.mjs';
+import { ServerAuthError } from '../../netlify/functions/utils/serverAuth.mjs';
 
 const defaultAuthUser = {
   uid: 'customer-uid',

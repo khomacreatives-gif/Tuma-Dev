@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createDeployedAdminIdentityFingerprint,
   createEmulatorAdminIdentityFingerprint,
-} from './adminIdentityFingerprint.mjs';
+} from '../../netlify/functions/utils/adminIdentityFingerprint.mjs';
 
 const PROJECT = 'tuma-prod';
 const EMAIL = 'admin@tuma.test';

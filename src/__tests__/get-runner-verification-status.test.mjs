@@ -4,8 +4,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createGetRunnerVerificationStatusHandler } from './get-runner-verification-status.mjs';
-import { ServerAuthError } from './utils/serverAuth.mjs';
+import { createGetRunnerVerificationStatusHandler } from '../../netlify/functions/get-runner-verification-status.mjs';
+import { ServerAuthError } from '../../netlify/functions/utils/serverAuth.mjs';
 
 const defaultAuthUser = {
   uid: 'runner-uid',

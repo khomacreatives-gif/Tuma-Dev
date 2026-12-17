@@ -3,7 +3,7 @@
  *
  * Run with:
  *   firebase emulators:exec --project demo-tumaapp --only firestore \
- *     "vitest run --no-file-parallelism netlify/functions/runner-application-review.emulator.test.mjs"
+ *     "vitest run --no-file-parallelism src/__tests__/runner-application-review.emulator.test.mjs"
  *
  * Unlike runner-application-review.test.mjs (mocked), this uses the real
  * Firebase Admin SDK Firestore transaction against the emulator, proving
@@ -14,8 +14,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createRunnerApplicationReviewHandler } from './runner-application-review.mjs';
-import { getAdminDbAdminSDK } from './utils/serverAuth.mjs';
+import { createRunnerApplicationReviewHandler } from '../../netlify/functions/runner-application-review.mjs';
+import { getAdminDbAdminSDK } from '../../netlify/functions/utils/serverAuth.mjs';
 
 const PROJECT_ID = 'demo-tumaapp';
 const RUN = `${Date.now()}`;
