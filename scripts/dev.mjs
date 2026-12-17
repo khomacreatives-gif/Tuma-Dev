@@ -13,8 +13,8 @@
  * Netlify Dev mounts functions at their config.path, and vite.config.ts
  * proxies /api/* to it (Netlify's SPA rewrite swallows Vite's HMR client).
  *
- * Ask Tuma runs fully offline (built-in responder in ask-tuma.mjs) — no
- * Ollama or any other model service to warm up or keep alive.
+ * Ask Tuma calls Gemini server-side (netlify/functions/ask-tuma.mjs) using
+ * GEMINI_API_KEY from the function environment; no local model service is used.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';

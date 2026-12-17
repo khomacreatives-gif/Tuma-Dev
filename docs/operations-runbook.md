@@ -230,7 +230,8 @@ Functions only. Never prefix with `VITE_` — that ships them to the browser.
 | `DIDIT_API_KEY` | didit-session | Identity sessions refuse |
 | `DIDIT_WEBHOOK_SECRET` | didit-webhook | Webhook refuses |
 | `DIDIT_WEBHOOK_SECRET_PREVIOUS` | didit-webhook | Only needed during rotation |
-| `TUMA_AI_BASE_URL` / `TUMA_AI_MODEL` | ask-tuma | Assistant returns unavailable |
+| `GEMINI_API_KEY` | ask-tuma | Assistant returns 503 `ai-not-configured` |
+| `GEMINI_MODEL` | ask-tuma (optional) | Defaults to `gemini-3.6-flash` |
 
 Rotating a webhook secret: set the new value in `*_WEBHOOK_SECRET`, move the old
 one to `*_WEBHOOK_SECRET_PREVIOUS`, deploy, wait until the provider's dashboard

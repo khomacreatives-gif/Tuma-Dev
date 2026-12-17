@@ -16,10 +16,8 @@
 #   ./scripts/dev.sh          start the stack
 #   ./scripts/dev.sh --stop   stop everything and clear the function cache
 #
-# Note on Ollama: the first ask-tuma request pays the model load cost (~30s on
-# CPU), which exceeds Netlify's local 30s Lambda timeout. Run
-#   curl http://127.0.0.1:11434/api/generate -d '{"model":"qwen2.5-coder:3b","prompt":"hi","stream":false}'
-# once beforehand to warm the model.
+# Ask Tuma calls Gemini server-side (netlify/functions/ask-tuma.mjs). Set
+# GEMINI_API_KEY in .env for local development; no local model service is used.
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -59,8 +57,8 @@ if [ ! -f .env ]; then
   exit 1
 fi
 
-if ! command -v ollama >/dev/null 2>&1; then
-  echo "NOTE: ollama not found — ask-tuma will use its labelled FAQ fallback."
+if ! grep -q '^GEMINI_API_KEY=.' .env 2>/dev/null; then
+  echo "NOTE: GEMINI_API_KEY is not set in .env — ask-tuma will return HTTP 503 until configured."
 fi
 
 wait_for_port() {

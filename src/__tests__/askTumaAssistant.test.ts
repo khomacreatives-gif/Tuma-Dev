@@ -4,11 +4,22 @@ import {
   MAX_MESSAGE_LENGTH,
   buildTumaSystemInstruction,
   createAskTumaHandler,
+  resolveGeminiModel,
   sanitizeConversationHistory,
 } from '@netlify-functions/ask-tuma.mjs';
 
-// Ask Tuma is fully independent: the handler answers from its built-in
-// deterministic responder. No model stub is needed (or accepted) anymore.
+// Server-side tests inject a deterministic Gemini stub. Production uses the
+// real @google/genai client with the key held in GEMINI_API_KEY.
+const TEST_API_KEY = 'test-api-key';
+const TEST_MODEL = AI_MODEL_DEFAULT;
+
+function createStubHandler(reply = 'Moni! I can help with your TUMA question.') {
+  return createAskTumaHandler({
+    apiKey: TEST_API_KEY,
+    model: TEST_MODEL,
+    generateReply: async () => reply,
+  });
+}
 
 const mockAddDoc = vi.fn(async () => ({ id: 'ticket-123' }));
 const mockCollection = vi.fn((_db: unknown, name: string) => ({ name }));
@@ -50,8 +61,8 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     vi.clearAllMocks();
   });
 
-  it('answers via the built-in responder (no external model)', async () => {
-    const handler = createAskTumaHandler();
+  it('answers via Gemini with a TUMA-grounded reply', async () => {
+    const handler = createStubHandler('TUMA errands start from MWK 5,000 in Lilongwe and other hubs.');
 
     const res = await handler(
       makePostRequest({
@@ -70,8 +81,17 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     expect(data.degraded).toBe(false);
   });
 
-  it('answers express questions from built-in facts regardless of history', async () => {
-    const handler = createAskTumaHandler();
+  it('sends sanitized alternating history ending in the current user turn to Gemini', async () => {
+    const calls: Array<{ apiKey: string; model: string; systemInstruction: string; contents: unknown }> = [];
+    const handler = createAskTumaHandler({
+      apiKey: TEST_API_KEY,
+      model: 'gemini-test-model',
+      generateReply: async (params) => {
+        calls.push(params);
+        return 'Express errands add a MWK 2,500 urgency fee.';
+      },
+    });
+
     const res = await handler(
       makePostRequest({
         message: 'What if I choose express delivery?',
@@ -80,6 +100,7 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
           { sender: 'ai', text: 'Moni! Welcome to Ask Tuma.' },
           { sender: 'user', text: 'What is the base service fee?' },
           { sender: 'ai', text: 'The minimum base service fee is MWK 5,000.' },
+          { role: 'user', text: '   ' },
         ],
       })
     );
@@ -87,11 +108,23 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.reply).toContain('MWK 2,500');
+    expect(data.model).toBe('gemini-test-model');
     expect(data.degraded).toBe(false);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].apiKey).toBe(TEST_API_KEY);
+    expect(calls[0].systemInstruction).toContain('current user role is "customer"');
+    expect(calls[0].contents).toEqual([
+      { role: 'user', parts: [{ text: 'What is the base service fee?' }] },
+      { role: 'model', parts: [{ text: 'The minimum base service fee is MWK 5,000.' }] },
+      { role: 'user', parts: [{ text: 'What if I choose express delivery?' }] },
+    ]);
   });
 
-  it('always answers offline — there is no unreachable-model path', async () => {
-    const handler = createAskTumaHandler();
+  it('returns a Gemini reply and the configured model name', async () => {
+    const handler = createStubHandler(
+      'To become a runner, complete Didit verification and wait for separate TUMA Operations approval.'
+    );
 
     const res = await handler(makePostRequest({ message: 'How do I become a runner?' }));
     expect(res.status).toBe(200);
@@ -103,8 +136,52 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     expect(data.model).toBe(AI_MODEL_DEFAULT);
   });
 
+  it('returns a clean 503 JSON error when GEMINI_API_KEY is missing', async () => {
+    const originalKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+
+    try {
+      const handler = createAskTumaHandler({
+        generateReply: async () => 'should not be called',
+      });
+      const res = await handler(makePostRequest({ message: 'How do I become a runner?' }));
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('content-type')).toContain('application/json');
+      const data = await res.json();
+      expect(data.success).toBe(false);
+      expect(data.error).toBe('ai-not-configured');
+      expect(JSON.stringify(data)).not.toContain('GEMINI_API_KEY');
+    } finally {
+      if (originalKey === undefined) {
+        delete process.env.GEMINI_API_KEY;
+      } else {
+        process.env.GEMINI_API_KEY = originalKey;
+      }
+    }
+  });
+
+  it('returns a clean 502 JSON error when Gemini fails without leaking upstream details', async () => {
+    const handler = createAskTumaHandler({
+      apiKey: 'super-secret-api-key',
+      generateReply: async () => {
+        throw new Error('upstream failed with api_key super-secret-api-key');
+      },
+    });
+
+    const res = await handler(makePostRequest({ message: 'How do I become a runner?' }));
+    expect(res.status).toBe(502);
+    expect(res.headers.get('content-type')).toContain('application/json');
+    const body = await res.text();
+    expect(body).not.toContain('super-secret-api-key');
+    expect(body).not.toContain('upstream failed');
+    const data = JSON.parse(body);
+    expect(data.success).toBe(false);
+    expect(data.error).toBe('ai-unavailable');
+  });
+
   it('rejects empty, oversized, malformed JSON, and non-POST requests with 400/405', async () => {
-    const handler = createAskTumaHandler();
+    const handler = createStubHandler();
 
     const getRes = await handler(new Request('https://tumamw.com/api/ask-tuma', { method: 'GET' }));
     expect(getRes.status).toBe(405);
@@ -123,30 +200,30 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     ).rejects.toMatchObject({ status: 400, code: 'invalid-argument' });
   });
 
-  it('returns a built-in reply', async () => {
-    const handler = createAskTumaHandler();
-    const res = await handler(makePostRequest({ message: 'How do I become a runner?' }));
-    expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(data.success).toBe(true);
-    expect(data.reply).toContain('runner');
-    expect(data.model).toBe(AI_MODEL_DEFAULT);
-  });
-
   it('never exposes provider secrets or vendor names', async () => {
-    const handler = createAskTumaHandler();
+    const handler = createStubHandler('Physical deliveries use a 4-digit handover PIN.');
     const res = await handler(makePostRequest({ message: 'Explain handover PINs' }));
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).not.toContain('GEMINI');
     expect(body).not.toContain('api_key');
+    expect(body).not.toContain(TEST_API_KEY);
     expect(JSON.parse(body).reply).toContain('4-digit');
   });
 
   it('protects against exposing private user or system data to the AI provider', async () => {
-    const handler = createAskTumaHandler();
+    let sentPayload = '';
+    const handler = createAskTumaHandler({
+      apiKey: TEST_API_KEY,
+      model: TEST_MODEL,
+      generateReply: async (params) => {
+        sentPayload = JSON.stringify(params);
+        return 'I cannot see live errands. Please use Escalate to Operations Admin.';
+      },
+    });
 
-    // Even if extra PII fields are passed in the HTTP payload, the built-in responder never echoes them.
+    // Even if extra PII fields are passed in the HTTP payload, only the sanitized
+    // role, message and conversation turns are sent to the model.
     const response = await handler(
       makePostRequest({
         message: 'Where is my errand?',
@@ -163,6 +240,10 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
     expect(serializedResponse).not.toContain('private@example.com');
     expect(serializedResponse).not.toContain('+265999000111');
     expect(serializedResponse).not.toContain('task-secret-pin-1234');
+    expect(sentPayload).not.toContain('private-uid-999');
+    expect(sentPayload).not.toContain('private@example.com');
+    expect(sentPayload).not.toContain('+265999000111');
+    expect(sentPayload).not.toContain('task-secret-pin-1234');
 
     // Client helper only forwards role + message + sanitized user/ai history
     const mockFetch = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -273,7 +354,32 @@ describe('Ask Tuma AI Assistant — Server Endpoint & Client Service', () => {
 
   it('normalizes history edge cases and builds role-specific instructions cleanly', () => {
     expect(sanitizeConversationHistory([{ sender: 'ai', text: 'Greeting only' }])).toEqual([]);
+    expect(
+      sanitizeConversationHistory([
+        { role: 'model', text: 'Greeting' },
+        { role: 'user', text: 'Hi' },
+        { role: 'model', text: 'Hello' },
+        { role: 'user', text: 'How much?' },
+      ])
+    ).toEqual([
+      { role: 'user', parts: [{ text: 'Hi' }] },
+      { role: 'model', parts: [{ text: 'Hello' }] },
+      { role: 'user', parts: [{ text: 'How much?' }] },
+    ]);
+    expect(
+      sanitizeConversationHistory([
+        { role: 'user', text: 'First' },
+        { role: 'model', text: 'Reply' },
+      ])
+    ).toEqual([{ role: 'user', parts: [{ text: 'First' }] }]);
     expect(buildTumaSystemInstruction('runner')).toContain('current user role is "runner"');
     expect(buildTumaSystemInstruction('unknown_role')).toContain('current user role is "visitor"');
+  });
+
+  it('resolves the Gemini model from GEMINI_MODEL with the documented default', () => {
+    expect(resolveGeminiModel({})).toBe(AI_MODEL_DEFAULT);
+    expect(AI_MODEL_DEFAULT).toBe('gemini-3.6-flash');
+    expect(resolveGeminiModel({ GEMINI_MODEL: '  custom-gemini  ' })).toBe('custom-gemini');
+    expect(resolveGeminiModel({ GEMINI_MODEL: '   ' })).toBe(AI_MODEL_DEFAULT);
   });
 });

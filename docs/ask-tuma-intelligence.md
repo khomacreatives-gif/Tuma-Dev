@@ -12,8 +12,9 @@
 
 ---
 
-## 2. Offline Information Retrieval
-* **Integration:** `netlify/functions/ask-tuma.mjs` is fully self-contained — answers come from its built-in deterministic responder only. It calls no external AI service (no Ollama, no Gemini, no Google Search, no API keys or `TUMA_AI_*` env vars) and needs no model warm-up.
+## 2. AI Information Retrieval
+* **Integration:** `netlify/functions/ask-tuma.mjs` calls Gemini server-side through `@google/genai`. Required server env: `GEMINI_API_KEY`; optional `GEMINI_MODEL` (defaults to `gemini-3.6-flash`). The API key never reaches the browser; the client only calls `/api/ask-tuma`.
+* **Grounding:** Answers are guided by `buildTumaSystemInstruction`, which contains the verified TUMA facts below and forbids inventing live order, payment, account or database state.
 * **Retrieval Hierarchy:**
   1. **Priority 1 (Official TUMA Information):** TUMA platform facts, pricing rules, and safety protocols take precedence.
   2. **Priority 2 (Human Support):** Account-specific or live-record questions are routed to authenticated Operations support or `support@tumamw.com`.
