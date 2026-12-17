@@ -3,7 +3,7 @@
  *
  * Run with:
  *   firebase emulators:exec --project demo-tumaapp --only firestore \
- *     "vitest run --no-file-parallelism netlify/functions/runner-applications.emulator.test.mjs"
+ *     "vitest run --no-file-parallelism tests/netlify/runner-applications.emulator.test.mjs"
  *
  * Unlike runner-applications.test.mjs (mocked), this exercises the real
  * Firestore REST helper (netlify/functions/utils/firestoreRest.mjs) against
@@ -15,8 +15,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createRunnerApplicationsHandler } from './runner-applications.mjs';
-import { createFirestore } from './utils/firestoreRest.mjs';
+import { createRunnerApplicationsHandler } from '../../netlify/functions/runner-applications.mjs';
+import { createFirestore } from '../../netlify/functions/utils/firestoreRest.mjs';
 
 const PROJECT_ID = 'demo-tumaapp';
 const RUN = `${Date.now()}`;

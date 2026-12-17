@@ -10,8 +10,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createRunnerApplicationReviewHandler } from './runner-application-review.mjs';
-import { ServerAuthError } from './utils/serverAuth.mjs';
+import { createRunnerApplicationReviewHandler } from '../../netlify/functions/runner-application-review.mjs';
+import { ServerAuthError } from '../../netlify/functions/utils/serverAuth.mjs';
 
 const ADMIN_UID = 'admin-uid-1';
 
